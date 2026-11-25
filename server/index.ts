@@ -38,7 +38,9 @@ import {
   type PlanningEntryType,
   type PlatformAuditLog,
   type PlatformTask,
+  type ProviderQuoteLineItem,
   type ProviderRequestStage,
+  type ProviderScheduleStep,
   type ProviderServiceOffer,
   type ProviderServiceRequest,
   type ProviderUser,
@@ -52,9 +54,17 @@ import {
   type TaskStatus,
   type UserAccountStatus,
 } from './db.js';
-import { getCahierCollections, registerCahierModules } from './cahierModules.js';
+import { getCahierCollections, pushPlatformNotification, registerCahierModules } from './cahierModules.js';
+import { getEmployeeAvatar, registerEmployeesModule, syncEmployeeAvatar } from './employeesModule.js';
 import { getMarketingCampaignsList, registerMarketingModule } from './marketingModule.js';
 import { getTeamsCollections, registerTeamsModule } from './teamsModule.js';
+import { registerProviderChatModule } from './providerChatModule.js';
+import { registerInstructorChatModule } from './instructorChatModule.js';
+import { registerOrganizerPortalModule } from './organizerPortalModule.js';
+import { registerTrainingManagerPortalModule } from './trainingManagerPortalModule.js';
+import { registerPublicShowcaseModule } from './publicShowcaseModule.js';
+import { registerAiAssistantModule } from './aiAssistantModule.js';
+import { registerLearningStudioModule } from './learningStudioModule.js';
 import {
   attachPersistenceMiddleware,
   loadServerSnapshot,
@@ -693,8 +703,28 @@ function syncProviderRequestToCrm(reqItem: ProviderServiceRequest, provider: Pro
   const htAmount = Math.round(reqItem.amountFcfa / 1.18);
 
   if (reqItem.stage === 'DEVIS_ENVOYE' || reqItem.stage === 'COMMANDE_CONFIRMEE') {
-    const kind = reqItem.stage === 'DEVIS_ENVOYE' ? 'PURCHASE_ORDER' : 'PURCHASE_ORDER';
+    const kind = 'PURCHASE_ORDER';
     const docNumber = reqItem.orderNumber || reqItem.quoteNumber || `PRV-${Date.now().toString().slice(-4)}`;
+    const crmLines =
+      Array.isArray(reqItem.quoteItems) && reqItem.quoteItems.length > 0
+        ? reqItem.quoteItems.map((qi, idx) => ({
+            id: `l-prv-${Date.now()}-${idx + 1}`,
+            label: qi.details ? `${qi.label} (${qi.details})` : qi.label,
+            quantity: Math.max(1, Number(qi.quantity || 1)),
+            deliveredQuantity: 0,
+            unitPrice: Math.round(Number(qi.unitPriceFcfa || 0) / 1.18),
+            vatRate: 18,
+          }))
+        : [
+            {
+              id: `l-prv-${Date.now()}`,
+              label: `${reqItem.offerTitle} — ${reqItem.eventType}`,
+              quantity: 1,
+              deliveredQuantity: 0,
+              unitPrice: htAmount,
+              vatRate: 18,
+            },
+          ];
     if (!doc) {
       doc = {
         id: `doc-prv-${Date.now()}`,
@@ -706,16 +736,7 @@ function syncProviderRequestToCrm(reqItem: ProviderServiceRequest, provider: Pro
         contactId: supplierContact.id,
         contactName: provider.companyName,
         status: reqItem.stage === 'COMMANDE_CONFIRMEE' ? 'VALIDATED' : 'DRAFT',
-        lines: [
-          {
-            id: `l-prv-${Date.now()}`,
-            label: `${reqItem.offerTitle} — ${reqItem.eventType}`,
-            quantity: 1,
-            deliveredQuantity: 0,
-            unitPrice: htAmount,
-            vatRate: 18,
-          },
-        ],
+        lines: crmLines,
         payments: [],
         notes: `Synchronisé depuis Espace Prestataires (${provider.name})`,
         linkedProviderRequestId: reqItem.id,
@@ -724,6 +745,9 @@ function syncProviderRequestToCrm(reqItem: ProviderServiceRequest, provider: Pro
     } else {
       doc.number = docNumber;
       doc.status = reqItem.stage === 'COMMANDE_CONFIRMEE' ? 'VALIDATED' : doc.status;
+      if (Array.isArray(reqItem.quoteItems) && reqItem.quoteItems.length > 0) {
+        doc.lines = crmLines;
+      }
     }
   }
 
@@ -806,6 +830,26 @@ async function createServer(): Promise<void> {
     return { valid: false };
   }
 
+  function sanitizeAvatarInput(val: unknown): { valid: boolean; clear?: boolean; value?: string } {
+    if (val === '' || val === null) {
+      return { valid: true, clear: true, value: undefined };
+    }
+    if (typeof val !== 'string') {
+      return { valid: false };
+    }
+    const trimmed = val.trim();
+    if (!trimmed) return { valid: true, clear: true, value: undefined };
+    if (
+      (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(trimmed) && trimmed.length <= 7_000_000) ||
+      trimmed.startsWith('/src/assets/images/') ||
+      trimmed.startsWith('/assets/') ||
+      (trimmed.startsWith('https://') && trimmed.length <= 1000)
+    ) {
+      return { valid: true, value: trimmed };
+    }
+    return { valid: false };
+  }
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
@@ -829,7 +873,7 @@ async function createServer(): Promise<void> {
         subtitle: u.title,
         organizationId: u.organizationId,
         organizationName: u.organizationName,
-        avatarUrl: u.avatarUrl,
+        avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
         status: u.status ?? ('ACTIVE' as UserAccountStatus),
       })),
       ...store.accountingUsers.map((u) => ({
@@ -841,7 +885,7 @@ async function createServer(): Promise<void> {
         subtitle: u.role === 'ACCOUNTANT' ? 'Directeur Administratif & Financier' : u.role === 'OWNER' ? 'Propriétaire / Direction' : 'Audit Externe (Lecture seule)',
         organizationId: u.organizationId,
         organizationName: u.organizationName,
-        avatarUrl: u.avatarUrl,
+        avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
         status: u.status ?? ('ACTIVE' as UserAccountStatus),
       })),
       ...store.learnerUsers.map((u) => ({
@@ -1071,6 +1115,8 @@ async function createServer(): Promise<void> {
 
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = displayName?.trim() || cleanEmail.split('@')[0];
+    const sanitizedGooglePhoto = photoUrl ? sanitizeAvatarInput(photoUrl) : { valid: true, value: undefined };
+    const safePhotoUrl = sanitizedGooglePhoto.valid ? sanitizedGooglePhoto.value : undefined;
     const token = crypto.randomBytes(24).toString('hex');
     const nowIso = new Date().toISOString();
 
@@ -1086,7 +1132,7 @@ async function createServer(): Promise<void> {
           role: 'OWNER',
           title: 'Direction · Compte Google vérifié',
           passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: photoUrl || undefined,
+          avatarUrl: safePhotoUrl,
           status: 'ACTIVE',
           createdAt: nowIso,
           lastLoginAt: nowIso,
@@ -1094,7 +1140,7 @@ async function createServer(): Promise<void> {
         store.intranetUsers.push(user);
       } else {
         user.lastLoginAt = nowIso;
-        if (photoUrl && !user.avatarUrl) user.avatarUrl = photoUrl;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
       }
       intranetSessions.set(token, { id: token, user, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_intranet_session', token);
@@ -1110,6 +1156,7 @@ async function createServer(): Promise<void> {
           organizationId: user.organizationId,
           organizationName: user.organizationName,
           subtitle: user.title,
+          avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
         },
       });
     }
@@ -1125,7 +1172,7 @@ async function createServer(): Promise<void> {
           name: cleanName,
           role: 'OWNER',
           passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: photoUrl || undefined,
+          avatarUrl: safePhotoUrl,
           status: 'ACTIVE',
           createdAt: nowIso,
           lastLoginAt: nowIso,
@@ -1133,6 +1180,7 @@ async function createServer(): Promise<void> {
         store.accountingUsers.push(user);
       } else {
         user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
       }
       accountingSessions.set(token, { id: token, user, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_acc_session', token);
@@ -1148,6 +1196,7 @@ async function createServer(): Promise<void> {
           organizationId: user.organizationId,
           organizationName: user.organizationName,
           subtitle: 'Comptabilité SYSCOHADA · Google',
+          avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
         },
       });
     }
@@ -1162,7 +1211,7 @@ async function createServer(): Promise<void> {
           companyName: 'Teranga Prestige Digital',
           jobTitle: 'Apprenant B2B',
           passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: photoUrl || undefined,
+          avatarUrl: safePhotoUrl,
           status: 'ACTIVE',
           createdAt: nowIso,
           lastLoginAt: nowIso,
@@ -1170,6 +1219,7 @@ async function createServer(): Promise<void> {
         store.learnerUsers.push(user);
       } else {
         user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
       }
       learnerSessions.set(token, { id: token, user, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_learner_session', token);
@@ -1185,6 +1235,7 @@ async function createServer(): Promise<void> {
           organizationId: user.companyName,
           organizationName: user.companyName,
           subtitle: user.jobTitle,
+          avatarUrl: user.avatarUrl,
         },
       });
     }
@@ -1199,7 +1250,7 @@ async function createServer(): Promise<void> {
           specialty: 'Formateur Expert',
           city: 'Dakar',
           passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: photoUrl || undefined,
+          avatarUrl: safePhotoUrl,
           status: 'ACTIVE',
           createdAt: nowIso,
           lastLoginAt: nowIso,
@@ -1207,6 +1258,7 @@ async function createServer(): Promise<void> {
         store.instructorUsers.push(user);
       } else {
         user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
       }
       instructorSessions.set(token, { id: token, user, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_instructor_session', token);
@@ -1222,6 +1274,7 @@ async function createServer(): Promise<void> {
           organizationId: user.city,
           organizationName: `Formateur · ${user.city}`,
           subtitle: user.specialty,
+          avatarUrl: user.avatarUrl,
         },
       });
     }
@@ -1237,7 +1290,7 @@ async function createServer(): Promise<void> {
           roleTitle: 'Prestataire Référencé',
           city: 'Dakar',
           passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: photoUrl || undefined,
+          avatarUrl: safePhotoUrl,
           status: 'ACTIVE',
           createdAt: nowIso,
           lastLoginAt: nowIso,
@@ -1245,6 +1298,7 @@ async function createServer(): Promise<void> {
         store.providerUsers.push(user);
       } else {
         user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
       }
       providerSessions.set(token, { id: token, user, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_provider_session', token);
@@ -1260,6 +1314,8 @@ async function createServer(): Promise<void> {
           organizationId: user.companyName,
           organizationName: user.companyName,
           subtitle: user.roleTitle,
+          avatarUrl: user.avatarUrl,
+          companyLogoUrl: user.companyLogoUrl,
         },
       });
     }
@@ -1274,7 +1330,7 @@ async function createServer(): Promise<void> {
         role: 'SUPERADMIN',
         title: 'Super Administrateur Plateforme',
         passwordHash: simpleHash(`google-${Date.now()}`),
-        avatarUrl: photoUrl || undefined,
+        avatarUrl: safePhotoUrl,
         status: 'ACTIVE',
         createdAt: nowIso,
         lastLoginAt: nowIso,
@@ -1282,6 +1338,7 @@ async function createServer(): Promise<void> {
       store.superadminUsers.push(user);
     } else {
       user.lastLoginAt = nowIso;
+      if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
     }
     superadminSessions.set(token, { id: token, user, createdAt: Date.now() });
     setSessionCookie(res, 'tpd_superadmin_session', token);
@@ -1297,13 +1354,86 @@ async function createServer(): Promise<void> {
         organizationId: 'tpd-superadmin',
         organizationName: 'Administration Plateforme',
         subtitle: user.title,
+        avatarUrl: user.avatarUrl,
       },
     });
+  });
+
+  app.patch('/api/profile/avatar', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+
+    const { avatarUrl } = req.body as { avatarUrl?: string | null };
+    const check = sanitizeAvatarInput(avatarUrl);
+    if (!check.valid) {
+      return res.status(400).json({ error: 'Format de photo de profil invalide (PNG, JPG ou WebP requis).' });
+    }
+
+    const nextAvatar = check.clear ? undefined : check.value;
+
+    if (actor.space === 'intranet') {
+      const user = store.intranetUsers.find((u) => u.id === actor.id);
+      if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
+      user.avatarUrl = nextAvatar;
+      syncEmployeeAvatar(user.id, user.email, nextAvatar);
+    } else if (actor.space === 'accounting') {
+      const user = store.accountingUsers.find((u) => u.id === actor.id);
+      if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
+      user.avatarUrl = nextAvatar;
+      syncEmployeeAvatar(user.id, user.email, nextAvatar);
+    } else if (actor.space === 'learner') {
+      const user = store.learnerUsers.find((u) => u.id === actor.id);
+      if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
+      user.avatarUrl = nextAvatar;
+      syncEmployeeAvatar(user.id, user.email, nextAvatar);
+    } else if (actor.space === 'instructor') {
+      const user = store.instructorUsers.find((u) => u.id === actor.id);
+      if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
+      user.avatarUrl = nextAvatar;
+      store.instructorCourses.forEach((c) => {
+        if (c.instructorId === user.id) {
+          c.instructorAvatarUrl = nextAvatar;
+        }
+      });
+    } else if (actor.space === 'provider') {
+      const user = store.providerUsers.find((u) => u.id === actor.id);
+      if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
+      user.avatarUrl = nextAvatar;
+      store.providerOffers.forEach((o) => {
+        if (o.providerId === user.id) {
+          o.providerAvatarUrl = nextAvatar;
+        }
+      });
+    } else if (actor.space === 'superadmin') {
+      const user = store.superadminUsers.find((u) => u.id === actor.id);
+      if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
+      user.avatarUrl = nextAvatar;
+    }
+
+    scheduleServerSave();
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: nextAvatar ? 'PROFILE_AVATAR_UPDATED' : 'PROFILE_AVATAR_REMOVED',
+      targetType: 'USER',
+      targetId: actor.id,
+      targetLabel: `${actor.name} (${actor.email})`,
+      details: nextAvatar
+        ? `Photo de profil mise à jour dans l’espace ${actor.space}.`
+        : `Photo de profil supprimée dans l’espace ${actor.space}.`,
+      severity: 'INFO',
+    });
+
+    return res.json({ avatarUrl: nextAvatar });
   });
 
   app.get('/api/persistence/snapshot', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin : données opérationnelles isolées.' });
+    }
 
     const cahier = getCahierCollections();
     const campaigns = getMarketingCampaignsList();
@@ -1323,12 +1453,21 @@ async function createServer(): Promise<void> {
       teamsChannels: teams.teamsConversations.filter((ch) => ch.organizationId === actor.organizationId || ch.memberIds.includes(actor.id)).slice(0, 40),
       teamsMessages: teams.teamsMessages.slice(0, 80),
       leaveRequests: cahier.leaveRequests.filter((l) => l.organizationId === actor.organizationId || l.userId === actor.id).slice(0, 60),
+      courses: store.instructorCourses
+        .filter((c) => actor.space === 'intranet' || c.instructorId === actor.id)
+        .slice(0, 40),
+      serviceOffers: store.providerOffers
+        .filter((o) => actor.space === 'intranet' || o.providerId === actor.id)
+        .slice(0, 40),
     });
   });
 
   app.post('/api/persistence/hydrate', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin : données opérationnelles isolées.' });
+    }
 
     const body = req.body as {
       crmContacts?: Array<{ id: string; name: string; company: string; sector: string; email?: string; phone?: string; stage: string; estimatedValueFcfa?: number }>;
@@ -1337,6 +1476,8 @@ async function createServer(): Promise<void> {
       missions?: Array<{ id: string; reference: string; title: string; destination: string; agentName: string; startDate: string; endDate: string; totalFcfa: number; status: string }>;
       planningEvents?: Array<{ id: string; title: string; eventType: string; status: string; date: string; startHour: number; durationHours: number; location: string }>;
       gedDocuments?: Array<{ id: string; title: string; category: string; fileName: string; mimeType: string; sizeBytes: number; version: number; confidentiality: string }>;
+      courses?: Array<{ id: string; title: string; category: string; pricingModel: string; priceFcfa: number; level: string; modality: string; estimatedDuration: string; description: string; status: string }>;
+      serviceOffers?: Array<{ id: string; title: string; category: string; priceFcfa: number; locationZone: string; capacityGuests: number; description: string; status: string }>;
     };
 
     const cahier = getCahierCollections();
@@ -1502,6 +1643,83 @@ async function createServer(): Promise<void> {
       }
     }
 
+    if (Array.isArray(body.courses)) {
+      for (const rc of body.courses) {
+        const existing = store.instructorCourses.find((c) => c.id === rc.id);
+        if (existing) {
+          existing.title = rc.title || existing.title;
+          existing.description = rc.description || existing.description;
+          if (rc.status === 'PUBLISHED' || rc.status === 'DRAFT' || rc.status === 'ARCHIVED') {
+            existing.status = rc.status;
+          }
+        } else {
+          store.instructorCourses.unshift({
+            id: rc.id,
+            instructorId: actor.id,
+            instructorName: actor.name,
+            title: rc.title,
+            category: rc.category || 'Formations & Masterclasses',
+            pricingModel: (['ONE_TIME', 'B2B_LICENSE', 'SUBSCRIPTION', 'FREE'].includes(rc.pricingModel)
+              ? rc.pricingModel
+              : 'ONE_TIME') as InstructorCourse['pricingModel'],
+            priceFcfa: Number(rc.priceFcfa || 0),
+            description: rc.description || '',
+            level: (['TOUS_NIVEAUX', 'DEBUTANT', 'INTERMEDIAIRE', 'AVANCE'].includes(rc.level)
+              ? rc.level
+              : 'TOUS_NIVEAUX') as InstructorCourse['level'],
+            estimatedDuration: rc.estimatedDuration || '4h 00min',
+            modality: (['EN_LIGNE', 'HYBRIDE', 'PRESENTIEL'].includes(rc.modality)
+              ? rc.modality
+              : 'EN_LIGNE') as InstructorCourse['modality'],
+            chapters: [],
+            images: [],
+            status: (['PUBLISHED', 'DRAFT', 'ARCHIVED'].includes(rc.status)
+              ? rc.status
+              : 'DRAFT') as InstructorCourse['status'],
+            enrolledCount: 0,
+            completionRate: 0,
+            rating: 5.0,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(body.serviceOffers)) {
+      for (const ro of body.serviceOffers) {
+        const existing = store.providerOffers.find((o) => o.id === ro.id);
+        if (existing) {
+          existing.title = ro.title || existing.title;
+          existing.description = ro.description || existing.description;
+          if (ro.status === 'PUBLISHED' || ro.status === 'DRAFT' || ro.status === 'ARCHIVED') {
+            existing.status = ro.status;
+          }
+        } else {
+          store.providerOffers.unshift({
+            id: ro.id,
+            providerId: actor.id,
+            providerName: actor.name,
+            companyName: actor.organizationName,
+            title: ro.title,
+            category: ro.category || 'Traiteur & Gastronomie',
+            priceFcfa: Number(ro.priceFcfa || 0),
+            description: ro.description || '',
+            locationZone: ro.locationZone || 'Dakar, Sénégal',
+            capacityGuests: Number(ro.capacityGuests || 100),
+            includedServices: [],
+            images: [],
+            status: (['PUBLISHED', 'DRAFT', 'ARCHIVED'].includes(ro.status)
+              ? ro.status
+              : 'DRAFT') as ProviderServiceOffer['status'],
+            requestsCount: 0,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
     scheduleServerSave();
     return res.json({ ok: true });
   });
@@ -1573,6 +1791,7 @@ async function createServer(): Promise<void> {
         email: user.email,
         name: user.name,
         role: user.role,
+        avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
       },
     });
   });
@@ -1595,6 +1814,7 @@ async function createServer(): Promise<void> {
         email: user.email,
         name: user.name,
         role: user.role,
+        avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
       },
     });
   });
@@ -1811,6 +2031,7 @@ async function createServer(): Promise<void> {
         name: user.name,
         role: user.role,
         title: user.title,
+        avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
       },
     });
   });
@@ -1834,6 +2055,7 @@ async function createServer(): Promise<void> {
         name: user.name,
         role: user.role,
         title: user.title,
+        avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
       },
     });
   });
@@ -1856,6 +2078,7 @@ async function createServer(): Promise<void> {
         email: u.email,
         role: u.role,
         title: u.title,
+        avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
       }));
 
     return res.json({ channels, messages, topics, members });
@@ -2077,6 +2300,7 @@ async function createServer(): Promise<void> {
         name: learner.name,
         companyName: learner.companyName,
         jobTitle: learner.jobTitle,
+        avatarUrl: learner.avatarUrl || getEmployeeAvatar(learner.id, learner.email),
       },
     });
   });
@@ -2098,6 +2322,7 @@ async function createServer(): Promise<void> {
         name: learner.name,
         companyName: learner.companyName,
         jobTitle: learner.jobTitle,
+        avatarUrl: learner.avatarUrl || getEmployeeAvatar(learner.id, learner.email),
       },
     });
   });
@@ -2492,9 +2717,9 @@ async function createServer(): Promise<void> {
     if (!instructor) return res.status(401).json({ error: 'Authentification formateur requise.' });
     const body = req.body as { avatarUrl?: string | null };
     if (body.avatarUrl !== undefined) {
-      const check = sanitizeImageInput(body.avatarUrl);
+      const check = sanitizeAvatarInput(body.avatarUrl);
       if (!check.valid) {
-        return res.status(400).json({ error: 'Format d’image invalide (PNG, JPG, WebP ou SVG ≤ 5 Mo).' });
+        return res.status(400).json({ error: 'Format de photo de profil invalide (PNG, JPG ou WebP ≤ 5 Mo).' });
       }
       instructor.avatarUrl = check.clear ? undefined : check.value;
       store.instructorCourses.forEach((c) => {
@@ -2553,7 +2778,6 @@ async function createServer(): Promise<void> {
 
   function buildTrainingRequestsOverviewForActor(actor: ActiveActor): TrainingRequestsOverviewPayload {
     const isGlobalRole =
-      actor.space === 'superadmin' ||
       actor.space === 'instructor' ||
       (actor.space === 'intranet' &&
         (actor.role === 'OWNER' || actor.role === 'DIRECTION' || actor.role === 'MANAGER'));
@@ -2568,8 +2792,7 @@ async function createServer(): Promise<void> {
 
     const requests: TrainingRequestRecord[] = visibleRaw.map((r) => {
       let canManage = false;
-      if (actor.space === 'superadmin') canManage = true;
-      else if (actor.space === 'instructor') canManage = r.instructorId === actor.id;
+      if (actor.space === 'instructor') canManage = r.instructorId === actor.id;
       else if (
         actor.space === 'intranet' &&
         (actor.role === 'OWNER' || actor.role === 'DIRECTION' || actor.role === 'MANAGER')
@@ -3107,6 +3330,9 @@ async function createServer(): Promise<void> {
   app.get('/api/training-requests/stream', (req: Request, res: Response) => {
     const actor = resolveSseActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise pour le flux temps réel.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin.' });
+    }
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -3152,12 +3378,18 @@ async function createServer(): Promise<void> {
   app.get('/api/training-requests', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin.' });
+    }
     return res.json(buildTrainingRequestsOverviewForActor(actor));
   });
 
   app.post('/api/training-requests', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin.' });
+    }
 
     const {
       title,
@@ -3251,20 +3483,20 @@ async function createServer(): Promise<void> {
   app.patch('/api/training-requests/:requestId/claim', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin.' });
+    }
 
     const reqItem = store.trainingRequests.find((r) => r.id === req.params.requestId);
     if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
 
     const bodyInstructorId = (req.body as { instructorId?: string })?.instructorId;
-    let targetInstructor = actor.space === 'instructor'
+    const targetInstructor = actor.space === 'instructor'
       ? store.instructorUsers.find((u) => u.id === actor.id)
       : store.instructorUsers.find((u) => u.id === bodyInstructorId);
 
-    if (!targetInstructor && actor.space === 'superadmin' && store.instructorUsers[0]) {
-      targetInstructor = store.instructorUsers[0];
-    }
     if (!targetInstructor) {
-      return res.status(403).json({ error: 'Seul un formateur certifié ou un Superadmin peut affecter la demande.' });
+      return res.status(403).json({ error: 'Seul un formateur certifié ou un responsable autorisé peut affecter la demande.' });
     }
 
     const now = new Date().toISOString();
@@ -3293,18 +3525,20 @@ async function createServer(): Promise<void> {
   app.patch('/api/training-requests/:requestId/stage', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin.' });
+    }
 
     const reqItem = store.trainingRequests.find((r) => r.id === req.params.requestId);
     if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
 
-    const isSuper = actor.space === 'superadmin';
     const isManager =
       actor.space === 'intranet' &&
       (actor.role === 'OWNER' || actor.role === 'DIRECTION' || actor.role === 'MANAGER');
     const isAssignedInstructor = actor.space === 'instructor' && reqItem.instructorId === actor.id;
     const isRequester = reqItem.requesterUserId === actor.id;
 
-    if (!isSuper && !isManager && !isAssignedInstructor && !isRequester) {
+    if (!isManager && !isAssignedInstructor && !isRequester) {
       return res.status(403).json({ error: 'Permissions insuffisantes sur cette demande.' });
     }
 
@@ -3348,7 +3582,7 @@ async function createServer(): Promise<void> {
     const now = new Date().toISOString();
     const seq = store.trainingRequests.length + 50;
 
-    if (instructorId && (isSuper || isManager)) {
+    if (instructorId && isManager) {
       const targetInst = store.instructorUsers.find((u) => u.id === instructorId);
       if (targetInst) {
         reqItem.instructorId = targetInst.id;
@@ -3449,6 +3683,9 @@ async function createServer(): Promise<void> {
   app.post('/api/training-requests/:requestId/messages', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin.' });
+    }
 
     const reqItem = store.trainingRequests.find((r) => r.id === req.params.requestId);
     if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
@@ -3462,9 +3699,7 @@ async function createServer(): Promise<void> {
     const roleLabel =
       actor.space === 'instructor'
         ? 'Formateur'
-        : actor.space === 'superadmin'
-          ? 'Superadmin'
-          : actor.role || 'Client';
+        : actor.role || 'Client';
 
     const message = {
       id: `trm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -3589,9 +3824,9 @@ async function createServer(): Promise<void> {
     const body = req.body as { avatarUrl?: string | null; companyLogoUrl?: string | null };
 
     if (body.avatarUrl !== undefined) {
-      const check = sanitizeImageInput(body.avatarUrl);
+      const check = sanitizeAvatarInput(body.avatarUrl);
       if (!check.valid) {
-        return res.status(400).json({ error: 'Format photo de profil invalide.' });
+        return res.status(400).json({ error: 'Format photo de profil invalide (PNG, JPG ou WebP ≤ 5 Mo).' });
       }
       provider.avatarUrl = check.clear ? undefined : check.value;
     }
@@ -3642,7 +3877,9 @@ async function createServer(): Promise<void> {
     if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
 
     const offers = store.providerOffers.filter((o) => o.providerId === provider.id);
-    const requests = store.providerRequests.filter((r) => r.providerId === provider.id);
+    const requests = store.providerRequests.filter(
+      (r) => r.providerId === provider.id && r.stage !== 'RECUE_ORGANISATEUR',
+    );
 
     return res.json({
       provider: {
@@ -3670,6 +3907,8 @@ async function createServer(): Promise<void> {
     }
 
     const now = new Date().toISOString();
+    // Providers cannot publish directly to the public Vitrine; offers go to DRAFT or PENDING_VALIDATION.
+    const nextStatus = payload.status === 'DRAFT' ? 'DRAFT' : 'PENDING_VALIDATION';
     const created: ProviderServiceOffer = {
       id: `po-${Date.now()}`,
       providerId: provider.id,
@@ -3686,13 +3925,26 @@ async function createServer(): Promise<void> {
       capacityGuests: Number(payload.capacityGuests ?? 100),
       includedServices: Array.isArray(payload.includedServices) ? payload.includedServices : [],
       images: Array.isArray(payload.images) ? payload.images.slice(0, 4) : [],
-      status: payload.status || 'PUBLISHED',
+      status: nextStatus,
+      submittedAt: nextStatus === 'PENDING_VALIDATION' ? now : undefined,
       requestsCount: 0,
       createdAt: now,
       updatedAt: now,
     };
 
     store.providerOffers.unshift(created);
+    if (nextStatus === 'PENDING_VALIDATION') {
+      pushPlatformNotification({
+        userId: 'int-u-2',
+        organizationId: 'tpd-demo-intranet',
+        title: `Nouvelle offre prestataire à valider (${provider.companyName})`,
+        message: `${provider.name} (${provider.companyName}) a soumis « ${created.title} » pour validation et publication sur le site vitrine.`,
+        category: 'SYSTEME',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL'],
+        targetSection: 'events',
+      });
+    }
     return res.status(201).json({ offer: created });
   });
 
@@ -3711,6 +3963,14 @@ async function createServer(): Promise<void> {
       return res.status(400).json({ error: 'Le nom de l’événement / prestation est obligatoire.' });
     }
 
+    const now = new Date().toISOString();
+    const nextStatus =
+      payload.status === 'DRAFT'
+        ? 'DRAFT'
+        : payload.status === 'ARCHIVED'
+        ? 'ARCHIVED'
+        : 'PENDING_VALIDATION';
+
     const updated: ProviderServiceOffer = {
       ...existing,
       title: payload.title.trim(),
@@ -3724,11 +3984,25 @@ async function createServer(): Promise<void> {
         ? payload.includedServices
         : existing.includedServices,
       images: Array.isArray(payload.images) ? payload.images.slice(0, 4) : existing.images,
-      status: payload.status || existing.status,
-      updatedAt: new Date().toISOString(),
+      status: nextStatus,
+      submittedAt: nextStatus === 'PENDING_VALIDATION' ? now : existing.submittedAt,
+      rejectionReason: nextStatus === 'PENDING_VALIDATION' ? undefined : existing.rejectionReason,
+      updatedAt: now,
     };
 
     store.providerOffers[idx] = updated;
+    if (nextStatus === 'PENDING_VALIDATION') {
+      pushPlatformNotification({
+        userId: 'int-u-2',
+        organizationId: 'tpd-demo-intranet',
+        title: `Offre prestataire soumise pour validation (${provider.companyName})`,
+        message: `${provider.name} a mis à jour « ${updated.title} » et demande sa validation pour le site vitrine.`,
+        category: 'SYSTEME',
+        priority: 'NORMALE',
+        channelsSent: ['IN_APP'],
+        targetSection: 'events',
+      });
+    }
     return res.json({ offer: updated });
   });
 
@@ -3741,13 +4015,35 @@ async function createServer(): Promise<void> {
     );
     if (!offer) return res.status(404).json({ error: 'Prestation introuvable.' });
 
-    const { status } = req.body as { status?: 'PUBLISHED' | 'DRAFT' | 'ARCHIVED' };
-    if (!status || !['PUBLISHED', 'DRAFT', 'ARCHIVED'].includes(status)) {
+    const { status } = req.body as {
+      status?: 'PUBLISHED' | 'PENDING_VALIDATION' | 'DRAFT' | 'ARCHIVED';
+    };
+    if (status === 'PUBLISHED') {
+      return res.status(403).json({
+        error: 'La publication sur le site vitrine doit être validée par le Responsable Événementiel.',
+      });
+    }
+    if (!status || !['PENDING_VALIDATION', 'DRAFT', 'ARCHIVED'].includes(status)) {
       return res.status(400).json({ error: 'Statut invalide.' });
     }
 
+    const now = new Date().toISOString();
     offer.status = status;
-    offer.updatedAt = new Date().toISOString();
+    if (status === 'PENDING_VALIDATION') {
+      offer.submittedAt = now;
+      offer.rejectionReason = undefined;
+      pushPlatformNotification({
+        userId: 'int-u-2',
+        organizationId: 'tpd-demo-intranet',
+        title: `Offre en attente de validation Vitrine (${provider.companyName})`,
+        message: `${provider.name} a soumis « ${offer.title} » pour publication sur le site vitrine.`,
+        category: 'SYSTEME',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP'],
+        targetSection: 'events',
+      });
+    }
+    offer.updatedAt = now;
     return res.json({ offer });
   });
 
@@ -3856,22 +4152,88 @@ async function createServer(): Promise<void> {
       (r) => r.id === req.params.requestId && r.providerId === provider.id,
     );
     if (!reqItem) return res.status(404).json({ error: 'Demande introuvable.' });
+    if (reqItem.stage === 'RECUE_ORGANISATEUR') {
+      return res.status(403).json({
+        error: 'Cette demande doit d’abord être transmise par le Responsable Événementiel.',
+      });
+    }
 
-    const { stage, amountFcfa, notes } = req.body as {
+    const { stage, amountFcfa, notes, quoteItems, schedulePlan } = req.body as {
       stage?: ProviderRequestStage;
       amountFcfa?: number;
       notes?: string;
+      quoteItems?: ProviderQuoteLineItem[];
+      schedulePlan?: ProviderScheduleStep[];
     };
-    if (!stage) return res.status(400).json({ error: 'Nouvel état requis.' });
+    const nextStage = stage || reqItem.stage;
 
     const seq = store.providerRequests.length + 10;
-    reqItem.stage = stage;
-    if (typeof amountFcfa === 'number' && amountFcfa > 0) reqItem.amountFcfa = amountFcfa;
     if (notes !== undefined) reqItem.notes = notes.trim();
+    if (Array.isArray(quoteItems)) {
+      reqItem.quoteItems = quoteItems
+        .filter((item) => item && typeof item.label === 'string' && item.label.trim())
+        .map((item, idx) => {
+          const quantity = Math.max(1, Math.round(Number(item.quantity || 1)));
+          const unitPriceFcfa = Math.max(0, Math.round(Number(item.unitPriceFcfa || 0)));
+          return {
+            id: item.id || `qi-${Date.now()}-${idx + 1}`,
+            label: item.label.trim(),
+            details: item.details?.trim() || undefined,
+            quantity,
+            unitPriceFcfa,
+            totalFcfa: quantity * unitPriceFcfa,
+          };
+        });
+    }
+
+    const itemsSum =
+      Array.isArray(reqItem.quoteItems) && reqItem.quoteItems.length > 0
+        ? reqItem.quoteItems.reduce((s, item) => s + item.totalFcfa, 0)
+        : 0;
+    if (itemsSum > 0) {
+      reqItem.providerTotalFcfa = itemsSum;
+      reqItem.amountFcfa = itemsSum;
+    } else if (typeof amountFcfa === 'number' && amountFcfa > 0) {
+      reqItem.providerTotalFcfa = Math.round(amountFcfa);
+      reqItem.amountFcfa = Math.round(amountFcfa);
+    }
+
+    if (nextStage === 'DEVIS_ENVOYE' && (reqItem.providerTotalFcfa || reqItem.amountFcfa) <= 0) {
+      return res.status(400).json({
+        error: 'Veuillez saisir au moins un poste de devis avec un montant supérieur à 0 FCFA.',
+      });
+    }
+
+    reqItem.stage = nextStage;
+    if (Array.isArray(schedulePlan)) {
+      reqItem.schedulePlan = schedulePlan
+        .filter((step) => step && typeof step.title === 'string' && step.title.trim())
+        .map((step, idx) => ({
+          id: step.id || `sch-${Date.now()}-${idx + 1}`,
+          timeSlot: (step.timeSlot || `Étape ${idx + 1}`).trim(),
+          phaseLabel: (step.phaseLabel || 'Exécution').trim(),
+          title: step.title.trim(),
+          ownerRole: (step.ownerRole || 'Chef de projet').trim(),
+          tasks: (step.tasks || '').trim(),
+          checkpoint: (step.checkpoint || '').trim(),
+        }));
+    }
     reqItem.updatedAt = new Date().toISOString();
 
-    if (stage === 'DEVIS_ENVOYE' && !reqItem.quoteNumber) {
-      reqItem.quoteNumber = `DEV-PRV-2026-${String(seq).padStart(3, '0')}`;
+    if (stage === 'DEVIS_ENVOYE') {
+      if (!reqItem.quoteNumber) {
+        reqItem.quoteNumber = `DEV-PRV-2026-${String(seq).padStart(3, '0')}`;
+      }
+      pushPlatformNotification({
+        userId: reqItem.requesterUserId || 'int-u-2',
+        organizationId: reqItem.requesterOrgId || 'tpd-demo-intranet',
+        title: `Devis détaillé prestataire reçu (${reqItem.quoteNumber})`,
+        message: `${provider.companyName} a envoyé un devis détaillé de ${new Intl.NumberFormat('fr-FR').format(reqItem.providerTotalFcfa || reqItem.amountFcfa)} FCFA pour ${reqItem.clientCompany}. Appliquez votre commission (%) pour envoyer le devis final au client.`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL'],
+        targetSection: 'events',
+      });
     }
     if (stage === 'COMMANDE_CONFIRMEE') {
       if (!reqItem.quoteNumber) reqItem.quoteNumber = `DEV-PRV-2026-${String(seq).padStart(3, '0')}`;
@@ -3894,151 +4256,109 @@ async function createServer(): Promise<void> {
   // =========================================================================
 
   function buildManagedUsers() {
-    const intranetRecords = store.intranetUsers.map((u) => {
-      const crmCount =
-        store.crmContacts.filter((c) => c.ownerUserId === u.id).length +
-        store.crmDocuments.filter((d) => d.ownerUserId === u.id).length;
-      const evCount = store.platformEvents.filter(
-        (e) => e.ownerUserId === u.id || e.assignedUserIds.includes(u.id),
-      ).length;
-      const msgCount = store.intranetMessages.filter((m) => m.senderId === u.id).length;
-      return {
-        userId: u.id,
-        space: 'intranet' as const,
-        name: u.name,
-        email: u.email,
-        role: u.role,
-        organizationId: u.organizationId,
-        organizationName: u.organizationName,
-        subtitle: u.title,
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-        createdAt: u.createdAt || '2026-01-10T09:00:00Z',
-        lastLoginAt: u.lastLoginAt,
-        activeSessionsCount: countUserSessions('intranet', u.id),
-        ownedRecordsCount: crmCount + evCount + msgCount,
-        activitySummary: `${crmCount} CRM · ${evCount} évts · ${msgCount} msgs`,
-      };
-    });
+    const intranetRecords = store.intranetUsers.map((u) => ({
+      userId: u.id,
+      space: 'intranet' as const,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      organizationId: u.organizationId,
+      organizationName: u.organizationName,
+      subtitle: u.title,
+      avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
+      status: u.status ?? ('ACTIVE' as UserAccountStatus),
+      createdAt: u.createdAt || '2026-01-10T09:00:00Z',
+      lastLoginAt: u.lastLoginAt,
+      activeSessionsCount: countUserSessions('intranet', u.id),
+    }));
 
-    const accountingRecords = store.accountingUsers.map((u) => {
-      const entriesCount = store.accountingEntries.filter(
-        (e) => e.organizationId === u.organizationId,
-      ).length;
-      return {
-        userId: u.id,
-        space: 'accounting' as const,
-        name: u.name,
-        email: u.email,
-        role: u.role,
-        organizationId: u.organizationId,
-        organizationName: u.organizationName,
-        subtitle:
-          u.role === 'ACCOUNTANT'
-            ? 'Directeur Administratif & Financier'
-            : u.role === 'OWNER'
-            ? 'Propriétaire SYSCOHADA'
-            : 'Audit Externe (Lecture seule)',
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-        createdAt: u.createdAt || '2026-01-10T09:00:00Z',
-        lastLoginAt: u.lastLoginAt,
-        activeSessionsCount: countUserSessions('accounting', u.id),
-        ownedRecordsCount: entriesCount,
-        activitySummary: `${entriesCount} écritures SYSCOHADA`,
-      };
-    });
+    const accountingRecords = store.accountingUsers.map((u) => ({
+      userId: u.id,
+      space: 'accounting' as const,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      organizationId: u.organizationId,
+      organizationName: u.organizationName,
+      subtitle:
+        u.role === 'ACCOUNTANT'
+          ? 'Directeur Administratif & Financier'
+          : u.role === 'OWNER'
+          ? 'Propriétaire SYSCOHADA'
+          : 'Audit Externe (Lecture seule)',
+      avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
+      status: u.status ?? ('ACTIVE' as UserAccountStatus),
+      createdAt: u.createdAt || '2026-01-10T09:00:00Z',
+      lastLoginAt: u.lastLoginAt,
+      activeSessionsCount: countUserSessions('accounting', u.id),
+    }));
 
-    const learnerRecords = store.learnerUsers.map((u) => {
-      const myCourses = store.learnerCourses.filter((c) => c.learnerId === u.id);
-      const certs = myCourses.filter((c) => Boolean(c.certificate)).length;
-      return {
-        userId: u.id,
-        space: 'learner' as const,
-        name: u.name,
-        email: u.email,
-        role: 'LEARNER',
-        organizationId: u.companyName,
-        organizationName: u.companyName,
-        subtitle: u.jobTitle,
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-        createdAt: u.createdAt || '2026-01-15T10:00:00Z',
-        lastLoginAt: u.lastLoginAt,
-        activeSessionsCount: countUserSessions('learner', u.id),
-        ownedRecordsCount: myCourses.length + certs,
-        activitySummary: `${myCourses.length} cours · ${certs} certif.`,
-      };
-    });
+    const learnerRecords = store.learnerUsers.map((u) => ({
+      userId: u.id,
+      space: 'learner' as const,
+      name: u.name,
+      email: u.email,
+      role: 'LEARNER',
+      organizationId: u.companyName,
+      organizationName: u.companyName,
+      subtitle: u.jobTitle,
+      avatarUrl: u.avatarUrl,
+      status: u.status ?? ('ACTIVE' as UserAccountStatus),
+      createdAt: u.createdAt || '2026-01-15T10:00:00Z',
+      lastLoginAt: u.lastLoginAt,
+      activeSessionsCount: countUserSessions('learner', u.id),
+    }));
 
-    const instructorRecords = store.instructorUsers.map((u) => {
-      const myCourses = store.instructorCourses.filter((c) => c.instructorId === u.id);
-      const ids = new Set(myCourses.map((c) => c.id));
-      const enrollments = store.instructorEnrollments.filter((e) => ids.has(e.courseId)).length;
-      return {
-        userId: u.id,
-        space: 'instructor' as const,
-        name: u.name,
-        email: u.email,
-        role: 'INSTRUCTOR',
-        organizationId: u.city,
-        organizationName: `Formateur · ${u.city}`,
-        subtitle: u.specialty,
-        city: u.city,
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-        createdAt: u.createdAt || '2026-01-15T10:00:00Z',
-        lastLoginAt: u.lastLoginAt,
-        activeSessionsCount: countUserSessions('instructor', u.id),
-        ownedRecordsCount: myCourses.length + enrollments,
-        activitySummary: `${myCourses.length} cours · ${enrollments} inscrits`,
-      };
-    });
+    const instructorRecords = store.instructorUsers.map((u) => ({
+      userId: u.id,
+      space: 'instructor' as const,
+      name: u.name,
+      email: u.email,
+      role: 'INSTRUCTOR',
+      organizationId: u.city,
+      organizationName: `Formateur · ${u.city}`,
+      subtitle: u.specialty,
+      city: u.city,
+      avatarUrl: u.avatarUrl,
+      status: u.status ?? ('ACTIVE' as UserAccountStatus),
+      createdAt: u.createdAt || '2026-01-15T10:00:00Z',
+      lastLoginAt: u.lastLoginAt,
+      activeSessionsCount: countUserSessions('instructor', u.id),
+    }));
 
-    const providerRecords = store.providerUsers.map((u) => {
-      const offers = store.providerOffers.filter((o) => o.providerId === u.id).length;
-      const requests = store.providerRequests.filter((r) => r.providerId === u.id).length;
-      return {
-        userId: u.id,
-        space: 'provider' as const,
-        name: u.name,
-        email: u.email,
-        role: 'PROVIDER',
-        organizationId: u.companyName,
-        organizationName: u.companyName,
-        subtitle: u.roleTitle,
-        city: u.city,
-        avatarUrl: u.avatarUrl,
-        companyLogoUrl: u.companyLogoUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-        createdAt: u.createdAt || '2026-01-20T10:00:00Z',
-        lastLoginAt: u.lastLoginAt,
-        activeSessionsCount: countUserSessions('provider', u.id),
-        ownedRecordsCount: offers + requests,
-        activitySummary: `${offers} offres · ${requests} demandes`,
-      };
-    });
+    const providerRecords = store.providerUsers.map((u) => ({
+      userId: u.id,
+      space: 'provider' as const,
+      name: u.name,
+      email: u.email,
+      role: 'PROVIDER',
+      organizationId: u.companyName,
+      organizationName: u.companyName,
+      subtitle: u.roleTitle,
+      city: u.city,
+      avatarUrl: u.avatarUrl,
+      companyLogoUrl: u.companyLogoUrl,
+      status: u.status ?? ('ACTIVE' as UserAccountStatus),
+      createdAt: u.createdAt || '2026-01-20T10:00:00Z',
+      lastLoginAt: u.lastLoginAt,
+      activeSessionsCount: countUserSessions('provider', u.id),
+    }));
 
-    const superadminRecords = store.superadminUsers.map((u) => {
-      const logs = store.auditLogs.filter((l) => l.actorId === u.id).length;
-      return {
-        userId: u.id,
-        space: 'superadmin' as const,
-        name: u.name,
-        email: u.email,
-        role: u.role,
-        organizationId: 'tpd-superadmin',
-        organizationName: 'Administration Plateforme',
-        subtitle: u.title,
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-        createdAt: u.createdAt || '2026-01-05T09:00:00Z',
-        lastLoginAt: u.lastLoginAt,
-        activeSessionsCount: countUserSessions('superadmin', u.id),
-        ownedRecordsCount: logs,
-        activitySummary: `${logs} actions d’audit`,
-      };
-    });
+    const superadminRecords = store.superadminUsers.map((u) => ({
+      userId: u.id,
+      space: 'superadmin' as const,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      organizationId: 'tpd-superadmin',
+      organizationName: 'Administration Plateforme',
+      subtitle: u.title,
+      avatarUrl: u.avatarUrl,
+      status: u.status ?? ('ACTIVE' as UserAccountStatus),
+      createdAt: u.createdAt || '2026-01-05T09:00:00Z',
+      lastLoginAt: u.lastLoginAt,
+      activeSessionsCount: countUserSessions('superadmin', u.id),
+    }));
 
     return [
       ...superadminRecords,
@@ -4072,17 +4392,6 @@ async function createServer(): Promise<void> {
       };
     });
     const uniqueOrgs = new Set(users.map((u) => u.organizationName).filter(Boolean));
-    const moduleStats = {
-      crmContacts: store.crmContacts.length,
-      crmDocuments: store.crmDocuments.length,
-      accountingEntries: store.accountingEntries.length,
-      instructorCourses: store.instructorCourses.length,
-      learnerEnrollments: store.instructorEnrollments.length,
-      providerOffers: store.providerOffers.length,
-      providerRequests: store.providerRequests.length,
-      platformEvents: store.platformEvents.length,
-    };
-    const totalTrackedRecords = Object.values(moduleStats).reduce((s, v) => s + v, 0);
 
     return {
       kpis: {
@@ -4091,10 +4400,8 @@ async function createServer(): Promise<void> {
         suspendedUsers: users.filter((u) => u.status === 'SUSPENDED').length,
         activeSessionsTotal: users.reduce((s, u) => s + u.activeSessionsCount, 0),
         organizationsCount: uniqueOrgs.size,
-        totalTrackedRecords,
       },
       usersBySpace,
-      moduleStats,
       users,
       auditLogs: store.auditLogs,
     };
@@ -4162,6 +4469,7 @@ async function createServer(): Promise<void> {
         name: admin.name,
         role: admin.role,
         title: admin.title,
+        avatarUrl: admin.avatarUrl,
         organizationId: 'tpd-superadmin',
         organizationName: 'Administration Plateforme',
       },
@@ -4185,6 +4493,7 @@ async function createServer(): Promise<void> {
         name: admin.name,
         role: admin.role,
         title: admin.title,
+        avatarUrl: admin.avatarUrl,
         organizationId: 'tpd-superadmin',
         organizationName: 'Administration Plateforme',
       },
@@ -4212,6 +4521,9 @@ async function createServer(): Promise<void> {
   app.post('/api/superadmin/users', (req: Request, res: Response) => {
     const admin = getSuperadminUser(req);
     if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
+    if (admin.role !== 'SUPERADMIN') {
+      return res.status(403).json({ error: 'Création de comptes réservée au Superadmin Principal.' });
+    }
 
     const {
       space,
@@ -4245,7 +4557,7 @@ async function createServer(): Promise<void> {
       });
     }
 
-    const avatarCheck = avatarUrl !== undefined ? sanitizeImageInput(avatarUrl) : { valid: true, value: undefined };
+    const avatarCheck = avatarUrl !== undefined ? sanitizeAvatarInput(avatarUrl) : { valid: true, value: undefined };
     const logoCheck = companyLogoUrl !== undefined ? sanitizeImageInput(companyLogoUrl) : { valid: true, value: undefined };
     if (!avatarCheck.valid || !logoCheck.valid) {
       return res.status(400).json({ error: 'Format d’image ou de logo invalide.' });
@@ -4411,7 +4723,25 @@ async function createServer(): Promise<void> {
       companyLogoUrl?: string | null;
     };
 
-    const avatarCheck = avatarUrl !== undefined ? sanitizeImageInput(avatarUrl) : undefined;
+    if (admin.role !== 'SUPERADMIN') {
+      const hasNonStatusChanges =
+        name !== undefined ||
+        email !== undefined ||
+        role !== undefined ||
+        organizationName !== undefined ||
+        subtitle !== undefined ||
+        city !== undefined ||
+        password !== undefined ||
+        avatarUrl !== undefined ||
+        companyLogoUrl !== undefined;
+      if (hasNonStatusChanges || !status) {
+        return res.status(403).json({
+          error: 'Le rôle Sécurité Admin peut uniquement suspendre ou réactiver un compte.',
+        });
+      }
+    }
+
+    const avatarCheck = avatarUrl !== undefined ? sanitizeAvatarInput(avatarUrl) : undefined;
     const logoCheck = companyLogoUrl !== undefined ? sanitizeImageInput(companyLogoUrl) : undefined;
     if ((avatarCheck && !avatarCheck.valid) || (logoCheck && !logoCheck.valid)) {
       return res.status(400).json({ error: 'Format d’image ou de logo invalide.' });
@@ -4434,7 +4764,10 @@ async function createServer(): Promise<void> {
       }
       if (organizationName?.trim()) user.organizationName = organizationName.trim();
       if (subtitle !== undefined) user.title = subtitle.trim();
-      if (avatarCheck) user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
+      if (avatarCheck) {
+        user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
+        syncEmployeeAvatar(user.id, user.email, user.avatarUrl);
+      }
       if (password && password.length >= 6) user.passwordHash = simpleHash(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
@@ -4451,7 +4784,10 @@ async function createServer(): Promise<void> {
         user.role = role as AccountingUser['role'];
       }
       if (organizationName?.trim()) user.organizationName = organizationName.trim();
-      if (avatarCheck) user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
+      if (avatarCheck) {
+        user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
+        syncEmployeeAvatar(user.id, user.email, user.avatarUrl);
+      }
       if (password && password.length >= 6) user.passwordHash = simpleHash(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
@@ -4592,6 +4928,9 @@ async function createServer(): Promise<void> {
   app.delete('/api/superadmin/users/:space/:userId', (req: Request, res: Response) => {
     const admin = getSuperadminUser(req);
     if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
+    if (admin.role !== 'SUPERADMIN') {
+      return res.status(403).json({ error: 'Suppression de comptes réservée au Superadmin Principal.' });
+    }
 
     const space = req.params.space as PlatformSpace;
     const { userId } = req.params;
@@ -4765,6 +5104,7 @@ async function createServer(): Promise<void> {
   ): CommissionRecord | null {
     const eligibleStages: ProviderRequestStage[] = [
       'DEVIS_ENVOYE',
+      'DEVIS_FINAL_CLIENT',
       'COMMANDE_CONFIRMEE',
       'FACTURE_EMISE',
       'PAYEE',
@@ -4791,21 +5131,53 @@ async function createServer(): Promise<void> {
 
     const rule = resolveCommissionRule('PROVIDER', reqItem.providerId, reqItem.category);
     const docTag =
-      reqItem.invoiceNumber || reqItem.orderNumber || reqItem.quoteNumber || reqItem.eventType;
+      reqItem.invoiceNumber ||
+      reqItem.orderNumber ||
+      reqItem.finalQuoteNumber ||
+      reqItem.quoteNumber ||
+      reqItem.eventType;
     const sourceTitle = `${reqItem.offerTitle} (${docTag})`;
+
+    const hasOrganizerCommission =
+      typeof reqItem.commissionRatePercent === 'number' &&
+      typeof reqItem.providerTotalFcfa === 'number' &&
+      reqItem.providerTotalFcfa > 0;
+
+    const grossVal = hasOrganizerCommission
+      ? reqItem.finalClientTotalFcfa || reqItem.amountFcfa
+      : reqItem.amountFcfa;
+    const rateVal = hasOrganizerCommission ? reqItem.commissionRatePercent! : rule.ratePercent;
+    const commissionVal = hasOrganizerCommission
+      ? reqItem.commissionAmountFcfa ?? Math.round((reqItem.providerTotalFcfa! * rateVal) / 100)
+      : computeCommissionBreakdown(grossVal, rateVal, rule.fixedFeeFcfa).commissionAmountFcfa;
+    const netVal = hasOrganizerCommission
+      ? reqItem.providerTotalFcfa!
+      : Math.max(0, grossVal - commissionVal);
 
     if (existing) {
       existing.sourceTitle = sourceTitle;
       if (existing.status === 'EN_ATTENTE' || existing.status === 'VALIDEE') {
-        const calc = computeCommissionBreakdown(
-          reqItem.amountFcfa,
-          existing.appliedRatePercent,
-          existing.fixedFeeFcfa,
-        );
-        existing.grossAmountFcfa = calc.gross;
-        existing.commissionAmountFcfa = calc.commissionAmountFcfa;
-        existing.netPartnerAmountFcfa = calc.netPartnerAmountFcfa;
-        if (reqItem.stage === 'PAYEE' && existing.status === 'EN_ATTENTE') {
+        if (hasOrganizerCommission) {
+          existing.grossAmountFcfa = grossVal;
+          existing.appliedRatePercent = rateVal;
+          existing.fixedFeeFcfa = 0;
+          existing.commissionAmountFcfa = commissionVal;
+          existing.netPartnerAmountFcfa = netVal;
+          existing.notes = `Commission ${rateVal}% appliquée par le Responsable Événementiel sur devis ${reqItem.quoteNumber || ''}.`;
+        } else {
+          const calc = computeCommissionBreakdown(
+            reqItem.amountFcfa,
+            existing.appliedRatePercent,
+            existing.fixedFeeFcfa,
+          );
+          existing.grossAmountFcfa = calc.gross;
+          existing.commissionAmountFcfa = calc.commissionAmountFcfa;
+          existing.netPartnerAmountFcfa = calc.netPartnerAmountFcfa;
+        }
+        if (
+          (reqItem.stage === 'PAYEE' || reqItem.stage === 'DEVIS_FINAL_CLIENT') &&
+          existing.status === 'EN_ATTENTE'
+        ) {
           existing.status = 'VALIDEE';
           existing.validatedAt = nowIso;
         }
@@ -4814,9 +5186,11 @@ async function createServer(): Promise<void> {
       return existing;
     }
 
-    const calc = computeCommissionBreakdown(reqItem.amountFcfa, rule.ratePercent, rule.fixedFeeFcfa);
     const initialStatus: CommissionStatus =
-      reqItem.stage === 'PAYEE' || reqItem.stage === 'FACTURE_EMISE' || reqItem.stage === 'COMMANDE_CONFIRMEE'
+      reqItem.stage === 'PAYEE' ||
+      reqItem.stage === 'FACTURE_EMISE' ||
+      reqItem.stage === 'COMMANDE_CONFIRMEE' ||
+      reqItem.stage === 'DEVIS_FINAL_CLIENT'
         ? 'VALIDEE'
         : 'EN_ATTENTE';
 
@@ -4832,16 +5206,20 @@ async function createServer(): Promise<void> {
       sourceTitle,
       clientOrLearnerName: `${reqItem.clientName} (${reqItem.clientCompany})`,
       category: reqItem.category,
-      grossAmountFcfa: calc.gross,
-      appliedRatePercent: calc.rate,
-      fixedFeeFcfa: calc.fixed,
-      commissionAmountFcfa: calc.commissionAmountFcfa,
-      netPartnerAmountFcfa: calc.netPartnerAmountFcfa,
+      grossAmountFcfa: grossVal,
+      appliedRatePercent: rateVal,
+      fixedFeeFcfa: hasOrganizerCommission ? 0 : rule.fixedFeeFcfa,
+      commissionAmountFcfa: commissionVal,
+      netPartnerAmountFcfa: netVal,
       ruleId: rule.id,
-      ruleName: rule.name,
+      ruleName: hasOrganizerCommission
+        ? `Commission Événementiel (${rateVal}%)`
+        : rule.name,
       status: initialStatus,
       validatedAt: initialStatus === 'VALIDEE' ? nowIso : undefined,
-      notes: `Prestation synchronisée au stade ${reqItem.stage}.`,
+      notes: hasOrganizerCommission
+        ? `Devis final ${reqItem.finalQuoteNumber || ''} — Commission ${rateVal}% appliquée.`
+        : `Prestation synchronisée au stade ${reqItem.stage}.`,
       transactionDate: reqItem.updatedAt.slice(0, 10) || nowIso.slice(0, 10),
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -5016,498 +5394,135 @@ async function createServer(): Promise<void> {
     };
   }
 
-  app.get('/api/superadmin/commissions', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-    return res.json(buildCommissionsOverview());
-  });
-
-  app.post('/api/superadmin/commissions/sync', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const createdCount = syncAllMissingCommissions();
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSIONS_SYNCED',
-      targetType: 'COMMISSION',
-      targetLabel: `${createdCount} nouvelle(s) commission(s)`,
-      details: `Synchronisation temps réel avec les inscriptions formateurs et demandes prestataires (${createdCount} ajoutée(s)).`,
-      severity: 'INFO',
+  const blockSuperadminCommissions = (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    return res.status(403).json({
+      error:
+        'Accès interdit au Superadmin : les données financières et commissions des formateurs et prestataires sont strictement isolées.',
     });
+  };
 
-    return res.json({ createdCount, ...buildCommissionsOverview() });
-  });
-
-  app.post('/api/superadmin/commissions', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const {
-      beneficiaryType,
-      beneficiaryId,
-      sourceTitle,
-      clientOrLearnerName,
-      category,
-      grossAmountFcfa,
-      appliedRatePercent,
-      fixedFeeFcfa,
-      status,
-      payoutMethod,
-      payoutReference,
-      notes,
-      transactionDate,
-    } = req.body as {
-      beneficiaryType?: CommissionBeneficiaryType;
-      beneficiaryId?: string;
-      sourceTitle?: string;
-      clientOrLearnerName?: string;
-      category?: string;
-      grossAmountFcfa?: number;
-      appliedRatePercent?: number;
-      fixedFeeFcfa?: number;
-      status?: CommissionStatus;
-      payoutMethod?: CommissionPayoutMethod;
-      payoutReference?: string;
-      notes?: string;
-      transactionDate?: string;
-    };
-
-    if (
-      !beneficiaryType ||
-      !beneficiaryId ||
-      !sourceTitle?.trim() ||
-      typeof grossAmountFcfa !== 'number' ||
-      grossAmountFcfa <= 0
-    ) {
-      return res.status(400).json({
-        error: 'Bénéficiaire, intitulé de prestation et montant brut positif requis.',
-      });
-    }
-
-    let beneficiaryName = '';
-    let beneficiaryOrg = '';
-    if (beneficiaryType === 'INSTRUCTOR') {
-      const u = store.instructorUsers.find((i) => i.id === beneficiaryId);
-      if (!u) return res.status(404).json({ error: 'Formateur introuvable.' });
-      beneficiaryName = u.name;
-      beneficiaryOrg = u.specialty;
-    } else {
-      const u = store.providerUsers.find((p) => p.id === beneficiaryId);
-      if (!u) return res.status(404).json({ error: 'Prestataire introuvable.' });
-      beneficiaryName = u.name;
-      beneficiaryOrg = u.companyName;
-    }
-
-    const cat = category?.trim() || (beneficiaryType === 'INSTRUCTOR' ? 'Formations & Masterclasses' : 'Prestation Événementielle');
-    const rule = resolveCommissionRule(beneficiaryType, beneficiaryId, cat);
-    const rate = typeof appliedRatePercent === 'number' ? appliedRatePercent : rule.ratePercent;
-    const fixed = typeof fixedFeeFcfa === 'number' ? fixedFeeFcfa : rule.fixedFeeFcfa;
-    const calc = computeCommissionBreakdown(grossAmountFcfa, rate, fixed);
-    const nowIso = new Date().toISOString();
-    const initialStatus: CommissionStatus = status || 'EN_ATTENTE';
-
-    const created: CommissionRecord = {
-      id: `com-${Date.now()}`,
-      reference: nextCommissionReference(),
-      beneficiaryType,
-      beneficiaryId,
-      beneficiaryName,
-      beneficiaryOrg,
-      sourceType: 'MANUAL',
-      sourceId: `man-${Date.now()}`,
-      sourceTitle: sourceTitle.trim(),
-      clientOrLearnerName: clientOrLearnerName?.trim() || 'Client B2B Teranga',
-      category: cat,
-      grossAmountFcfa: calc.gross,
-      appliedRatePercent: calc.rate,
-      fixedFeeFcfa: calc.fixed,
-      commissionAmountFcfa: calc.commissionAmountFcfa,
-      netPartnerAmountFcfa: calc.netPartnerAmountFcfa,
-      ruleId: appliedRatePercent === undefined ? rule.id : undefined,
-      ruleName: appliedRatePercent === undefined ? rule.name : 'Taux personnalisé manuel',
-      status: initialStatus,
-      payoutMethod,
-      payoutReference: payoutReference?.trim() || undefined,
-      notes: notes?.trim() || undefined,
-      transactionDate: transactionDate || nowIso.slice(0, 10),
-      validatedAt:
-        initialStatus !== 'EN_ATTENTE' && initialStatus !== 'ANNULEE' ? nowIso : undefined,
-      collectedAt:
-        initialStatus === 'PRELEVEE' || initialStatus === 'REVERSE_PARTENAIRE' ? nowIso : undefined,
-      settledAt: initialStatus === 'REVERSE_PARTENAIRE' ? nowIso : undefined,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    store.commissions.unshift(created);
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSION_CREATED',
-      targetType: 'COMMISSION',
-      targetId: created.id,
-      targetLabel: `${created.reference} — ${beneficiaryName}`,
-      details: `Commission de ${calc.commissionAmountFcfa.toLocaleString('fr-FR')} FCFA (${calc.rate}%) créée sur ${sourceTitle.trim()}.`,
-      severity: 'INFO',
-    });
-
-    return res.status(201).json(buildCommissionsOverview());
-  });
-
-  app.post('/api/superadmin/commissions/bulk-status', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const { ids, status, payoutMethod, payoutReference } = req.body as {
-      ids?: string[];
-      status?: CommissionStatus;
-      payoutMethod?: CommissionPayoutMethod;
-      payoutReference?: string;
-    };
-    if (!Array.isArray(ids) || ids.length === 0 || !status) {
-      return res.status(400).json({ error: 'Sélection et nouveau statut requis.' });
-    }
-
-    const nowIso = new Date().toISOString();
-    let updatedCount = 0;
-    for (const item of store.commissions) {
-      if (!ids.includes(item.id)) continue;
-      item.status = status;
-      item.updatedAt = nowIso;
-      if (payoutMethod) item.payoutMethod = payoutMethod;
-      if (payoutReference?.trim()) item.payoutReference = payoutReference.trim();
-      if (status === 'VALIDEE' && !item.validatedAt) item.validatedAt = nowIso;
-      if (status === 'PRELEVEE') {
-        if (!item.validatedAt) item.validatedAt = nowIso;
-        item.collectedAt = nowIso;
-      }
-      if (status === 'REVERSE_PARTENAIRE') {
-        if (!item.validatedAt) item.validatedAt = nowIso;
-        if (!item.collectedAt) item.collectedAt = nowIso;
-        item.settledAt = nowIso;
-      }
-      updatedCount += 1;
-    }
-
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSIONS_BULK_UPDATED',
-      targetType: 'COMMISSION',
-      targetLabel: `${updatedCount} commission(s) → ${status}`,
-      details: `Mise à jour groupée de ${updatedCount} commission(s) au statut ${status}.`,
-      severity: status === 'ANNULEE' ? 'WARNING' : 'INFO',
-    });
-
-    return res.json({ updatedCount, ...buildCommissionsOverview() });
-  });
-
-  app.patch('/api/superadmin/commissions/:commissionId', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const item = store.commissions.find((c) => c.id === req.params.commissionId);
-    if (!item) return res.status(404).json({ error: 'Commission introuvable.' });
-
-    const {
-      grossAmountFcfa,
-      appliedRatePercent,
-      fixedFeeFcfa,
-      status,
-      payoutMethod,
-      payoutReference,
-      notes,
-      sourceTitle,
-      clientOrLearnerName,
-    } = req.body as {
-      grossAmountFcfa?: number;
-      appliedRatePercent?: number;
-      fixedFeeFcfa?: number;
-      status?: CommissionStatus;
-      payoutMethod?: CommissionPayoutMethod;
-      payoutReference?: string;
-      notes?: string;
-      sourceTitle?: string;
-      clientOrLearnerName?: string;
-    };
-
-    const nextGross = typeof grossAmountFcfa === 'number' && grossAmountFcfa >= 0 ? grossAmountFcfa : item.grossAmountFcfa;
-    const nextRate = typeof appliedRatePercent === 'number' ? appliedRatePercent : item.appliedRatePercent;
-    const nextFixed = typeof fixedFeeFcfa === 'number' ? fixedFeeFcfa : item.fixedFeeFcfa;
-
-    const calc = computeCommissionBreakdown(nextGross, nextRate, nextFixed);
-    item.grossAmountFcfa = calc.gross;
-    item.appliedRatePercent = calc.rate;
-    item.fixedFeeFcfa = calc.fixed;
-    item.commissionAmountFcfa = calc.commissionAmountFcfa;
-    item.netPartnerAmountFcfa = calc.netPartnerAmountFcfa;
-
-    if (sourceTitle?.trim()) item.sourceTitle = sourceTitle.trim();
-    if (clientOrLearnerName?.trim()) item.clientOrLearnerName = clientOrLearnerName.trim();
-    if (payoutMethod) item.payoutMethod = payoutMethod;
-    if (payoutReference !== undefined) item.payoutReference = payoutReference.trim() || undefined;
-    if (notes !== undefined) item.notes = notes.trim() || undefined;
-
-    const nowIso = new Date().toISOString();
-    if (status && status !== item.status) {
-      item.status = status;
-      if (status === 'VALIDEE' && !item.validatedAt) item.validatedAt = nowIso;
-      if (status === 'PRELEVEE') {
-        if (!item.validatedAt) item.validatedAt = nowIso;
-        item.collectedAt = nowIso;
-      }
-      if (status === 'REVERSE_PARTENAIRE') {
-        if (!item.validatedAt) item.validatedAt = nowIso;
-        if (!item.collectedAt) item.collectedAt = nowIso;
-        item.settledAt = nowIso;
-        if (!item.payoutReference) {
-          item.payoutReference = `VIR-COM-${new Date().getFullYear()}-${String(
-            Math.floor(100 + Math.random() * 900),
-          )}`;
-        }
-      }
-    }
-    item.updatedAt = nowIso;
-
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action:
-        status === 'REVERSE_PARTENAIRE'
-          ? 'COMMISSION_SETTLED'
-          : status === 'ANNULEE'
-          ? 'COMMISSION_CANCELLED'
-          : 'COMMISSION_UPDATED',
-      targetType: 'COMMISSION',
-      targetId: item.id,
-      targetLabel: `${item.reference} (${item.beneficiaryName})`,
-      details: `Statut : ${item.status} · Commission : ${item.commissionAmountFcfa.toLocaleString('fr-FR')} FCFA (${item.appliedRatePercent}%).`,
-      severity: status === 'ANNULEE' ? 'WARNING' : 'INFO',
-    });
-
-    return res.json(buildCommissionsOverview());
-  });
-
-  app.post('/api/superadmin/commissions/:commissionId/recalculate', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const item = store.commissions.find((c) => c.id === req.params.commissionId);
-    if (!item) return res.status(404).json({ error: 'Commission introuvable.' });
-
-    const rule = resolveCommissionRule(item.beneficiaryType, item.beneficiaryId, item.category);
-    const calc = computeCommissionBreakdown(item.grossAmountFcfa, rule.ratePercent, rule.fixedFeeFcfa);
-    item.appliedRatePercent = calc.rate;
-    item.fixedFeeFcfa = calc.fixed;
-    item.commissionAmountFcfa = calc.commissionAmountFcfa;
-    item.netPartnerAmountFcfa = calc.netPartnerAmountFcfa;
-    item.ruleId = rule.id;
-    item.ruleName = rule.name;
-    item.updatedAt = new Date().toISOString();
-
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSION_RECALCULATED',
-      targetType: 'COMMISSION',
-      targetId: item.id,
-      targetLabel: item.reference,
-      details: `Recalcul selon barème « ${rule.name} » (${calc.rate}% + ${calc.fixed} FCFA).`,
-      severity: 'INFO',
-    });
-
-    return res.json(buildCommissionsOverview());
-  });
-
-  app.delete('/api/superadmin/commissions/:commissionId', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const idx = store.commissions.findIndex((c) => c.id === req.params.commissionId);
-    if (idx === -1) return res.status(404).json({ error: 'Commission introuvable.' });
-
-    const removed = store.commissions[idx];
-    store.commissions.splice(idx, 1);
-
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSION_DELETED',
-      targetType: 'COMMISSION',
-      targetId: removed.id,
-      targetLabel: `${removed.reference} — ${removed.beneficiaryName}`,
-      details: `Ligne de commission supprimée (${removed.commissionAmountFcfa.toLocaleString('fr-FR')} FCFA).`,
-      severity: 'CRITICAL',
-    });
-
-    return res.json(buildCommissionsOverview());
-  });
-
-  app.post('/api/superadmin/commission-rules', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const {
-      name,
-      beneficiaryType,
-      scope,
-      targetUserId,
-      category,
-      ratePercent,
-      fixedFeeFcfa,
-      isActive,
-    } = req.body as {
-      name?: string;
-      beneficiaryType?: CommissionBeneficiaryType;
-      scope?: CommissionRuleScope;
-      targetUserId?: string;
-      category?: string;
-      ratePercent?: number;
-      fixedFeeFcfa?: number;
-      isActive?: boolean;
-    };
-
-    if (!name?.trim() || !beneficiaryType || !scope || typeof ratePercent !== 'number') {
-      return res.status(400).json({ error: 'Nom, type partenaire, portée et taux (%) requis.' });
-    }
-    if (scope === 'USER' && !targetUserId) {
-      return res.status(400).json({ error: 'Veuillez sélectionner le partenaire ciblé.' });
-    }
-    if (scope === 'CATEGORY' && !category?.trim()) {
-      return res.status(400).json({ error: 'Veuillez indiquer la catégorie ciblée.' });
-    }
-
-    let targetUserName: string | undefined;
-    if (scope === 'USER' && targetUserId) {
-      targetUserName =
-        beneficiaryType === 'INSTRUCTOR'
-          ? store.instructorUsers.find((u) => u.id === targetUserId)?.name
-          : store.providerUsers.find((u) => u.id === targetUserId)?.name;
-    }
-
-    const created: CommissionRule = {
-      id: `rule-${Date.now()}`,
-      name: name.trim(),
-      beneficiaryType,
-      scope,
-      targetUserId: scope === 'USER' ? targetUserId : undefined,
-      targetUserName: scope === 'USER' ? targetUserName : undefined,
-      category: scope === 'CATEGORY' ? category?.trim() : undefined,
-      ratePercent: Math.max(0, Math.min(80, ratePercent)),
-      fixedFeeFcfa: Math.max(0, Math.round(fixedFeeFcfa || 0)),
-      isActive: isActive ?? true,
-      updatedAt: new Date().toISOString(),
-      updatedBy: admin.name,
-    };
-
-    store.commissionRules.unshift(created);
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSION_RULE_CREATED',
-      targetType: 'COMMISSION',
-      targetId: created.id,
-      targetLabel: created.name,
-      details: `Barème créé : ${created.ratePercent}% + ${created.fixedFeeFcfa} FCFA (${created.beneficiaryType} · ${created.scope}).`,
-      severity: 'INFO',
-    });
-
-    return res.status(201).json(buildCommissionsOverview());
-  });
-
-  app.patch('/api/superadmin/commission-rules/:ruleId', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const rule = store.commissionRules.find((r) => r.id === req.params.ruleId);
-    if (!rule) return res.status(404).json({ error: 'Règle de commission introuvable.' });
-
-    const { name, ratePercent, fixedFeeFcfa, isActive, category, targetUserId } = req.body as {
-      name?: string;
-      ratePercent?: number;
-      fixedFeeFcfa?: number;
-      isActive?: boolean;
-      category?: string;
-      targetUserId?: string;
-    };
-
-    if (name?.trim()) rule.name = name.trim();
-    if (typeof ratePercent === 'number') rule.ratePercent = Math.max(0, Math.min(80, ratePercent));
-    if (typeof fixedFeeFcfa === 'number') rule.fixedFeeFcfa = Math.max(0, Math.round(fixedFeeFcfa));
-    if (typeof isActive === 'boolean') rule.isActive = isActive;
-    if (rule.scope === 'CATEGORY' && category?.trim()) rule.category = category.trim();
-    if (rule.scope === 'USER' && targetUserId) {
-      rule.targetUserId = targetUserId;
-      rule.targetUserName =
-        rule.beneficiaryType === 'INSTRUCTOR'
-          ? store.instructorUsers.find((u) => u.id === targetUserId)?.name
-          : store.providerUsers.find((u) => u.id === targetUserId)?.name;
-    }
-    rule.updatedAt = new Date().toISOString();
-    rule.updatedBy = admin.name;
-
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSION_RULE_UPDATED',
-      targetType: 'COMMISSION',
-      targetId: rule.id,
-      targetLabel: rule.name,
-      details: `Barème mis à jour : ${rule.ratePercent}% + ${rule.fixedFeeFcfa} FCFA (${rule.isActive ? 'Actif' : 'Inactif'}).`,
-      severity: 'INFO',
-    });
-
-    return res.json(buildCommissionsOverview());
-  });
-
-  app.delete('/api/superadmin/commission-rules/:ruleId', (req: Request, res: Response) => {
-    const admin = getSuperadminUser(req);
-    if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
-
-    const idx = store.commissionRules.findIndex((r) => r.id === req.params.ruleId);
-    if (idx === -1) return res.status(404).json({ error: 'Règle introuvable.' });
-
-    const removed = store.commissionRules[idx];
-    if (
-      removed.scope === 'GLOBAL' &&
-      store.commissionRules.filter(
-        (r) => r.beneficiaryType === removed.beneficiaryType && r.scope === 'GLOBAL',
-      ).length <= 1
-    ) {
-      return res.status(400).json({
-        error: 'Conservez au moins un barème global pour ce type de partenaire (vous pouvez le modifier).',
-      });
-    }
-
-    store.commissionRules.splice(idx, 1);
-    addAuditLog({
-      actorId: admin.id,
-      actorName: admin.name,
-      actorSpace: 'superadmin',
-      action: 'COMMISSION_RULE_DELETED',
-      targetType: 'COMMISSION',
-      targetId: removed.id,
-      targetLabel: removed.name,
-      details: `Règle de commission supprimée (${removed.beneficiaryType}).`,
-      severity: 'WARNING',
-    });
-
-    return res.json(buildCommissionsOverview());
-  });
+  app.get('/api/superadmin/commissions', blockSuperadminCommissions);
+  app.post('/api/superadmin/commissions/sync', blockSuperadminCommissions);
+  app.post('/api/superadmin/commissions', blockSuperadminCommissions);
+  app.post('/api/superadmin/commissions/bulk-status', blockSuperadminCommissions);
+  app.patch('/api/superadmin/commissions/:commissionId', blockSuperadminCommissions);
+  app.post('/api/superadmin/commissions/:commissionId/recalculate', blockSuperadminCommissions);
+  app.delete('/api/superadmin/commissions/:commissionId', blockSuperadminCommissions);
+  app.post('/api/superadmin/commission-rules', blockSuperadminCommissions);
+  app.patch('/api/superadmin/commission-rules/:ruleId', blockSuperadminCommissions);
+  app.delete('/api/superadmin/commission-rules/:ruleId', blockSuperadminCommissions);
 
   // =========================================================================
   // SYNCHRONISATION PLATEFORME & DONNÉES PERSONNELLES STRICTEMENT ISOLÉES
   // =========================================================================
+
+  function buildActivityD3Metrics(actor: { id: string; space: string }) {
+    const scopedCourses =
+      actor.space === 'instructor'
+        ? store.instructorCourses.filter((c) => c.instructorId === actor.id)
+        : store.instructorCourses.filter((c) => c.status !== 'ARCHIVED');
+
+    const courseIds = new Set(scopedCourses.map((c) => c.id));
+    const scopedEnrollments = store.instructorEnrollments.filter((e) => courseIds.has(e.courseId));
+
+    const totalEnrollments = scopedEnrollments.length;
+    const certifiedCount = scopedEnrollments.filter((e) => e.attendanceStatus === 'CERTIFIE').length;
+    const avgCompletionRate =
+      totalEnrollments > 0
+        ? Math.round(
+            scopedEnrollments.reduce((sum, e) => sum + Number(e.progressPct || 0), 0) /
+              totalEnrollments,
+          )
+        : 0;
+
+    const coursesCompletion = scopedCourses.slice(0, 6).map((c) => {
+      const enrs = scopedEnrollments.filter((e) => e.courseId === c.id);
+      const completionPct =
+        enrs.length > 0
+          ? Math.round(enrs.reduce((sum, e) => sum + Number(e.progressPct || 0), 0) / enrs.length)
+          : 0;
+      const certCount = enrs.filter((e) => e.attendanceStatus === 'CERTIFIE').length;
+      return {
+        id: c.id,
+        title: c.title,
+        category: c.category,
+        completionPct,
+        enrolledCount: Math.max(enrs.length, c.enrolledCount || 0),
+        certifiedCount: certCount,
+      };
+    });
+
+    const scopedRequests =
+      actor.space === 'provider'
+        ? store.providerRequests.filter(
+            (r) => r.providerId === actor.id && r.stage !== 'RECUE_ORGANISATEUR',
+          )
+        : store.providerRequests;
+
+    const activeStages = new Set<ProviderRequestStage>([
+      'RECUE_ORGANISATEUR',
+      'NOUVELLE_DEMANDE',
+      'EN_ETUDE',
+      'DEVIS_ENVOYE',
+      'DEVIS_FINAL_CLIENT',
+      'COMMANDE_CONFIRMEE',
+      'FACTURE_EMISE',
+    ]);
+
+    const activeRequests = scopedRequests.filter((r) => activeStages.has(r.stage));
+    const activeServicesCount = activeRequests.length;
+    const activeServicesVolumeFcfa = activeRequests.reduce(
+      (sum, r) => sum + Number(r.amountFcfa || 0),
+      0,
+    );
+    const paidVolumeFcfa = scopedRequests
+      .filter((r) => r.stage === 'PAYEE')
+      .reduce((sum, r) => sum + Number(r.amountFcfa || 0), 0);
+    const totalPipelineFcfa = activeServicesVolumeFcfa + paidVolumeFcfa;
+
+    const stageDefs: Array<{ stage: ProviderRequestStage; label: string; isActive: boolean }> = [
+      { stage: 'NOUVELLE_DEMANDE', label: 'Nouvelles', isActive: true },
+      { stage: 'EN_ETUDE', label: 'En étude', isActive: true },
+      { stage: 'DEVIS_ENVOYE', label: 'Devis prest.', isActive: true },
+      { stage: 'DEVIS_FINAL_CLIENT', label: 'Devis clients', isActive: true },
+      { stage: 'COMMANDE_CONFIRMEE', label: 'Commandes', isActive: true },
+      { stage: 'FACTURE_EMISE', label: 'Facturées', isActive: true },
+      { stage: 'PAYEE', label: 'Payées', isActive: false },
+    ];
+
+    const servicesByStage = stageDefs.map((s) => {
+      const matches = scopedRequests.filter((r) => r.stage === s.stage);
+      return {
+        stage: s.stage,
+        label: s.label,
+        count: matches.length,
+        amountFcfa: matches.reduce((sum, r) => sum + Number(r.amountFcfa || 0), 0),
+        isActive: s.isActive,
+      };
+    });
+
+    const scopeLabel =
+      actor.space === 'instructor'
+        ? 'Vos formations & activité prestataires'
+        : actor.space === 'provider'
+          ? 'Vos prestations en cours & catalogue cours'
+          : 'Vue consolidée Formateurs & Prestataires';
+
+    return {
+      scopeLabel,
+      avgCompletionRate,
+      totalEnrollments,
+      certifiedCount,
+      coursesCompletion,
+      activeServicesCount,
+      activeServicesVolumeFcfa,
+      totalPipelineFcfa,
+      paidVolumeFcfa,
+      servicesByStage,
+    };
+  }
 
   app.get('/api/platform/dashboard', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
@@ -5515,23 +5530,22 @@ async function createServer(): Promise<void> {
 
     if (actor.space === 'superadmin') {
       const overview = buildSuperadminOverview();
-      const commissionsOverview = buildCommissionsOverview();
       return res.json({
         actor,
         superadminSummary: {
           kpis: overview.kpis,
-          commissionKpis: commissionsOverview.kpis,
           usersBySpace: overview.usersBySpace,
-          moduleStats: overview.moduleStats,
           recentUsers: overview.users.slice(0, 6),
           recentAuditLogs: overview.auditLogs.slice(0, 6),
         },
       });
     }
 
+    const activityD3 = buildActivityD3Metrics(actor);
+
     const publishedTrainings = store.instructorCourses.filter((c) => c.status === 'PUBLISHED');
 
-    if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'MANAGER')) {
+    if (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       const contacts = store.crmContacts.filter((c) => c.ownerUserId === actor.id);
       const docs = store.crmDocuments.filter((d) => d.ownerUserId === actor.id);
       const nonSuppliers = contacts.filter((c) => c.type !== 'SUPPLIER');
@@ -5590,6 +5604,7 @@ async function createServer(): Promise<void> {
 
       return res.json({
         actor,
+        activityD3,
         crmStats: {
           recentCount: docs.length,
           latestNumber: docs[0]?.number || '—',
@@ -5627,7 +5642,6 @@ async function createServer(): Promise<void> {
     }
 
     if (actor.space === 'intranet' && actor.role === 'EMPLOYEE') {
-      const myEvents = store.platformEvents.filter((e) => e.assignedUserIds.includes(actor.id));
       const myChannels = store.intranetChannels.filter(
         (c) => c.organizationId === actor.organizationId && (!c.isPrivate || c.memberIds.includes(actor.id)),
       );
@@ -5635,16 +5649,8 @@ async function createServer(): Promise<void> {
       const myMessages = store.intranetMessages.filter((m) => allowedIds.has(m.channelId)).slice(-5);
       return res.json({
         actor,
-        events: myEvents,
-        trainings: publishedTrainings.slice(0, 4).map((c) => ({
-          id: c.id,
-          title: c.title,
-          date: c.nextSessionDate || '2026-12-01',
-          seatsTaken: c.enrolledCount,
-          maxSeats: Math.max(25, c.enrolledCount + 5),
-          hours: Number.parseInt(c.estimatedDuration, 10) || 14,
-          instructor: c.instructorName,
-        })),
+        events: [],
+        trainings: [],
         intranetChannelsCount: myChannels.length,
         recentMessages: myMessages,
       });
@@ -5719,6 +5725,7 @@ async function createServer(): Promise<void> {
           : 0;
       return res.json({
         actor,
+        activityD3,
         instructorSummary: {
           totalCourses: myCourses.length,
           publishedCourses: myCourses.filter((c) => c.status === 'PUBLISHED').length,
@@ -5737,22 +5744,26 @@ async function createServer(): Promise<void> {
 
     // provider
     const myOffers = store.providerOffers.filter((o) => o.providerId === actor.id);
-    const myRequests = store.providerRequests.filter((r) => r.providerId === actor.id);
+    const myRequests = store.providerRequests.filter(
+      (r) => r.providerId === actor.id && r.stage !== 'RECUE_ORGANISATEUR',
+    );
     const pipelineFcfa = myRequests
       .filter((r) => r.stage !== 'REFUSEE')
-      .reduce((s, r) => s + r.amountFcfa, 0);
+      .reduce((s, r) => s + (r.providerTotalFcfa || r.amountFcfa), 0);
     const paidFcfa = myRequests
       .filter((r) => r.stage === 'PAYEE')
-      .reduce((s, r) => s + r.amountFcfa, 0);
+      .reduce((s, r) => s + (r.providerTotalFcfa || r.amountFcfa), 0);
     const stageLabels: Array<{ stage: ProviderRequestStage; label: string }> = [
       { stage: 'NOUVELLE_DEMANDE', label: 'Nouvelles' },
       { stage: 'DEVIS_ENVOYE', label: 'Devis' },
+      { stage: 'DEVIS_FINAL_CLIENT', label: 'Devis clients' },
       { stage: 'COMMANDE_CONFIRMEE', label: 'Commandes' },
       { stage: 'FACTURE_EMISE', label: 'Facturées' },
       { stage: 'PAYEE', label: 'Payées' },
     ];
     return res.json({
       actor,
+      activityD3,
       providerSummary: {
         offersCount: myOffers.length,
         publishedOffers: myOffers.filter((o) => o.status === 'PUBLISHED').length,
@@ -5771,6 +5782,9 @@ async function createServer(): Promise<void> {
 
   app.get('/api/platform/trainings', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
+    if (actor?.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin : catalogue formations isolé.' });
+    }
     const enrolledIds = new Set(
       actor?.space === 'learner'
         ? store.learnerCourses.filter((c) => c.learnerId === actor.id).map((c) => c.linkedCourseId).filter(Boolean)
@@ -5810,7 +5824,7 @@ async function createServer(): Promise<void> {
 
   app.post('/api/platform/trainings', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès réservé à la Direction ou au Manager.' });
     }
     const { title, category, instructor, modality, nextSession, durationHours, feeFcfa } = req.body as {
@@ -5869,7 +5883,7 @@ async function createServer(): Promise<void> {
 
   app.patch('/api/platform/trainings/:programId/reschedule', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès réservé à la Direction ou au Manager.' });
     }
     const course = store.instructorCourses.find((c) => c.id === req.params.programId);
@@ -5904,6 +5918,9 @@ async function createServer(): Promise<void> {
   app.get('/api/platform/events', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès événementiel réservé à la Direction et aux Managers.' });
+    }
 
     const events = store.platformEvents.filter(
       (e) => e.ownerUserId === actor.id || e.assignedUserIds.includes(actor.id),
@@ -5913,8 +5930,8 @@ async function createServer(): Promise<void> {
 
   app.post('/api/platform/events', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') {
-      return res.status(403).json({ error: 'Accès intranet requis.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Création d’événement réservée à la Direction et aux Managers.' });
     }
     const { title, client, date, venue, capacity } = req.body as {
       title?: string;
@@ -5946,6 +5963,9 @@ async function createServer(): Promise<void> {
   app.post('/api/platform/events/:eventId/register', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Gestion des inscriptions réservée à la Direction et aux Managers.' });
+    }
     const ev = store.platformEvents.find(
       (e) =>
         e.id === req.params.eventId && (e.ownerUserId === actor.id || e.assignedUserIds.includes(actor.id)),
@@ -5957,8 +5977,8 @@ async function createServer(): Promise<void> {
 
   app.patch('/api/platform/events/:eventId/reschedule', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') {
-      return res.status(403).json({ error: 'Accès intranet requis.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Replanification réservée à la Direction et aux Managers.' });
     }
     const ev = store.platformEvents.find(
       (e) =>
@@ -5980,6 +6000,12 @@ async function createServer(): Promise<void> {
   app.get('/api/platform/providers/offers', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (
+      actor.space !== 'provider' &&
+      !(actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role))
+    ) {
+      return res.status(403).json({ error: 'Accès aux offres prestataires réservé aux organisateurs et prestataires.' });
+    }
     const offers = store.providerOffers
       .filter((o) => o.status === 'PUBLISHED')
       .map((o) => {
@@ -5996,6 +6022,9 @@ async function createServer(): Promise<void> {
   app.post('/api/platform/providers/request', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Sollicitation de prestataire réservée à la Direction et aux Managers.' });
+    }
 
     const { offerId, eventType, eventDate, eventLocation, guestCount, notes } = req.body as {
       offerId?: string;
@@ -6043,6 +6072,9 @@ async function createServer(): Promise<void> {
   app.get('/api/crm/overview', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (actor.space === 'superadmin') {
+      return res.status(403).json({ error: 'Accès interdit au Superadmin : données CRM isolées.' });
+    }
 
     if (actor.space === 'accounting') {
       const documents = store.crmDocuments.filter(
@@ -6059,7 +6091,7 @@ async function createServer(): Promise<void> {
       });
     }
 
-    if (actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès CRM réservé à votre rôle.' });
     }
 
@@ -6074,7 +6106,7 @@ async function createServer(): Promise<void> {
 
   app.post('/api/crm/contacts', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès CRM refusé.' });
     }
     const payload = req.body as Partial<ServerCrmContact>;
@@ -6113,7 +6145,7 @@ async function createServer(): Promise<void> {
 
   app.patch('/api/crm/contacts/:contactId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès CRM refusé.' });
     }
     const contact = store.crmContacts.find(
@@ -6144,7 +6176,7 @@ async function createServer(): Promise<void> {
 
   app.delete('/api/crm/contacts/:contactId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès CRM refusé.' });
     }
     const idx = store.crmContacts.findIndex(
@@ -6157,7 +6189,7 @@ async function createServer(): Promise<void> {
 
   app.post('/api/crm/documents', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès CRM refusé.' });
     }
     const { kind, contactId, lineLabel, quantity, unitPrice, vatRate, notes } = req.body as {
@@ -6223,6 +6255,13 @@ async function createServer(): Promise<void> {
   app.patch('/api/crm/documents/:docId/status', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const canModifyAccountingDoc =
+      actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role);
+    const canModifyIntranetDoc =
+      actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role);
+    if (!canModifyAccountingDoc && !canModifyIntranetDoc) {
+      return res.status(403).json({ error: 'Action refusée : rôle en lecture seule ou non autorisé.' });
+    }
     const doc = store.crmDocuments.find(
       (d) => d.id === req.params.docId && (actor.space === 'accounting' || d.ownerUserId === actor.id),
     );
@@ -6238,7 +6277,9 @@ async function createServer(): Promise<void> {
 
   app.patch('/api/crm/documents/:docId/deliver', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') return res.status(403).json({ error: 'Accès refusé.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
     const doc = store.crmDocuments.find((d) => d.id === req.params.docId && d.ownerUserId === actor.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
     const { lineId, delta } = req.body as { lineId?: string; delta?: number };
@@ -6256,6 +6297,13 @@ async function createServer(): Promise<void> {
   app.post('/api/crm/documents/:docId/payments', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const canModifyAccountingDoc =
+      actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role);
+    const canModifyIntranetDoc =
+      actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role);
+    if (!canModifyAccountingDoc && !canModifyIntranetDoc) {
+      return res.status(403).json({ error: 'Encaissement refusé : rôle en lecture seule ou non autorisé.' });
+    }
     const doc = store.crmDocuments.find(
       (d) => d.id === req.params.docId && (actor.space === 'accounting' || d.ownerUserId === actor.id),
     );
@@ -6299,7 +6347,7 @@ async function createServer(): Promise<void> {
 
   app.post('/api/crm/campaigns', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet' || (actor.role !== 'OWNER' && actor.role !== 'MANAGER')) {
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return res.status(403).json({ error: 'Accès CRM refusé.' });
     }
     const { name, channel, audience, messageTemplate, targetCount } = req.body as {
@@ -6332,7 +6380,9 @@ async function createServer(): Promise<void> {
 
   app.patch('/api/crm/campaigns/:campaignId/status', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') return res.status(403).json({ error: 'Accès refusé.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
     const camp = store.crmCampaigns.find(
       (c) => c.id === req.params.campaignId && c.ownerUserId === actor.id,
     );
@@ -6344,7 +6394,9 @@ async function createServer(): Promise<void> {
 
   app.delete('/api/crm/campaigns/:campaignId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') return res.status(403).json({ error: 'Accès refusé.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
     const idx = store.crmCampaigns.findIndex(
       (c) => c.id === req.params.campaignId && c.ownerUserId === actor.id,
     );
@@ -6355,7 +6407,9 @@ async function createServer(): Promise<void> {
 
   app.post('/api/crm/followups/batch', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') return res.status(403).json({ error: 'Accès refusé.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
     const { items } = req.body as {
       items?: Array<{
         contactId: string;
@@ -6391,7 +6445,9 @@ async function createServer(): Promise<void> {
 
   app.patch('/api/crm/followups/:followUpId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') return res.status(403).json({ error: 'Accès refusé.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
     const item = store.crmFollowUps.find(
       (f) => f.id === req.params.followUpId && f.ownerUserId === actor.id,
     );
@@ -6446,7 +6502,9 @@ async function createServer(): Promise<void> {
 
   app.delete('/api/crm/followups/:followUpId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') return res.status(403).json({ error: 'Accès refusé.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
     const idx = store.crmFollowUps.findIndex(
       (f) => f.id === req.params.followUpId && f.ownerUserId === actor.id,
     );
@@ -6457,7 +6515,9 @@ async function createServer(): Promise<void> {
 
   app.post('/api/crm/activities', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'intranet') return res.status(403).json({ error: 'Accès refusé.' });
+    if (!actor || actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
     const { contactId, kind, summary, nextStep, followUpDate } = req.body as {
       contactId?: string;
       kind?: 'APPEL' | 'WHATSAPP' | 'EMAIL' | 'REUNION' | 'DOCUMENT' | 'NOTE';
@@ -6492,58 +6552,32 @@ async function createServer(): Promise<void> {
   // GESTION DES TÂCHES (KANBAN) & GESTION DE PLANNING COMPLÈTE
   // =========================================================================
 
-  function getAssignableUsersForActor(actor: ActiveActor) {
-    if (actor.space === 'superadmin') {
-      return [
-        ...store.intranetUsers
-          .filter((u) => u.status !== 'SUSPENDED')
-          .map((u) => ({
-            userId: u.id,
-            name: u.name,
-            role: u.role,
-            space: 'intranet' as const,
-            organizationId: u.organizationId,
-          })),
-        ...store.accountingUsers
-          .filter((u) => u.status !== 'SUSPENDED')
-          .map((u) => ({
-            userId: u.id,
-            name: u.name,
-            role: u.role,
-            space: 'accounting' as const,
-            organizationId: u.organizationId,
-          })),
-        ...store.instructorUsers
-          .filter((u) => u.status !== 'SUSPENDED')
-          .map((u) => ({
-            userId: u.id,
-            name: u.name,
-            role: 'INSTRUCTOR',
-            space: 'instructor' as const,
-            organizationId: u.city,
-          })),
-        ...store.providerUsers
-          .filter((u) => u.status !== 'SUSPENDED')
-          .map((u) => ({
-            userId: u.id,
-            name: u.name,
-            role: 'PROVIDER',
-            space: 'provider' as const,
-            organizationId: u.companyName,
-          })),
-        ...store.superadminUsers
-          .filter((u) => u.status !== 'SUSPENDED')
-          .map((u) => ({
-            userId: u.id,
-            name: u.name,
-            role: u.role,
-            space: 'superadmin' as const,
-            organizationId: 'tpd-superadmin',
-          })),
-      ];
-    }
+  function canAccessTasksModule(actor: ActiveActor): boolean {
+    if (actor.space === 'intranet') return true;
+    if (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role)) return true;
+    return false;
+  }
 
-    if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'MANAGER')) {
+  function resolveActorAvatarById(userId: string): string | undefined {
+    const empAvatar = getEmployeeAvatar(userId);
+    if (empAvatar) return empAvatar;
+    const uInt = store.intranetUsers.find((u) => u.id === userId);
+    if (uInt?.avatarUrl) return uInt.avatarUrl;
+    const uAcc = store.accountingUsers.find((u) => u.id === userId);
+    if (uAcc?.avatarUrl) return uAcc.avatarUrl;
+    const uLrn = store.learnerUsers.find((u) => u.id === userId);
+    if (uLrn?.avatarUrl) return uLrn.avatarUrl;
+    const uInst = store.instructorUsers.find((u) => u.id === userId);
+    if (uInst?.avatarUrl) return uInst.avatarUrl;
+    const uProv = store.providerUsers.find((u) => u.id === userId);
+    if (uProv?.avatarUrl) return uProv.avatarUrl;
+    const uSup = store.superadminUsers.find((u) => u.id === userId);
+    if (uSup?.avatarUrl) return uSup.avatarUrl;
+    return undefined;
+  }
+
+  function getAssignableUsersForActor(actor: ActiveActor) {
+    if (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return store.intranetUsers
         .filter((u) => u.status !== 'SUSPENDED' && u.organizationId === actor.organizationId)
         .map((u) => ({
@@ -6552,6 +6586,7 @@ async function createServer(): Promise<void> {
           role: u.role,
           space: 'intranet' as const,
           organizationId: u.organizationId,
+          avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
         }));
     }
 
@@ -6562,15 +6597,13 @@ async function createServer(): Promise<void> {
         role: actor.role,
         space: actor.space,
         organizationId: actor.organizationId,
+        avatarUrl: resolveActorAvatarById(actor.id),
       },
     ];
   }
 
   function getVisibleTasksForActor(actor: ActiveActor): PlatformTask[] {
-    if (actor.space === 'superadmin') {
-      return store.tasks;
-    }
-    if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'MANAGER')) {
+    if (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return store.tasks.filter(
         (t) =>
           t.ownerUserId === actor.id ||
@@ -6582,11 +6615,10 @@ async function createServer(): Promise<void> {
   }
 
   function canAccessTask(actor: ActiveActor, task: PlatformTask): boolean {
-    if (actor.space === 'superadmin') return true;
     if (task.ownerUserId === actor.id || task.assigneeUserId === actor.id) return true;
     if (
       actor.space === 'intranet' &&
-      (actor.role === 'OWNER' || actor.role === 'MANAGER') &&
+      ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role) &&
       task.space === 'intranet' &&
       task.organizationId === actor.organizationId
     ) {
@@ -6596,10 +6628,19 @@ async function createServer(): Promise<void> {
   }
 
   function buildTasksOverview(actor: ActiveActor) {
-    const tasks = [...getVisibleTasksForActor(actor)].sort((a, b) => {
-      if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
+    const tasks = [...getVisibleTasksForActor(actor)]
+      .sort((a, b) => {
+        if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      })
+      .map((t) => ({
+        ...t,
+        assigneeAvatarUrl: resolveActorAvatarById(t.assigneeUserId),
+        comments: t.comments.map((c) => ({
+          ...c,
+          authorAvatarUrl: resolveActorAvatarById(c.authorId),
+        })),
+      }));
     const todayIso = new Date().toISOString().slice(0, 10);
     const todo = tasks.filter((t) => t.status === 'A_FAIRE').length;
     const inProgress = tasks.filter((t) => t.status === 'EN_COURS').length;
@@ -6635,12 +6676,18 @@ async function createServer(): Promise<void> {
   app.get('/api/tasks', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessTasksModule(actor)) {
+      return res.status(403).json({ error: 'Module Tâches réservé aux équipes internes autorisées.' });
+    }
     return res.json(buildTasksOverview(actor));
   });
 
   app.post('/api/tasks', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessTasksModule(actor)) {
+      return res.status(403).json({ error: 'Module Tâches réservé aux équipes internes autorisées.' });
+    }
 
     const {
       title,
@@ -6738,6 +6785,9 @@ async function createServer(): Promise<void> {
   app.patch('/api/tasks/:taskId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessTasksModule(actor)) {
+      return res.status(403).json({ error: 'Module Tâches réservé aux équipes internes autorisées.' });
+    }
 
     const task = store.tasks.find((t) => t.id === req.params.taskId);
     if (!task) return res.status(404).json({ error: 'Tâche introuvable.' });
@@ -6803,6 +6853,9 @@ async function createServer(): Promise<void> {
   app.patch('/api/tasks/:taskId/move', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessTasksModule(actor)) {
+      return res.status(403).json({ error: 'Module Tâches réservé aux équipes internes autorisées.' });
+    }
 
     const task = store.tasks.find((t) => t.id === req.params.taskId);
     if (!task) return res.status(404).json({ error: 'Tâche introuvable.' });
@@ -6827,6 +6880,9 @@ async function createServer(): Promise<void> {
   app.post('/api/tasks/:taskId/comments', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessTasksModule(actor)) {
+      return res.status(403).json({ error: 'Module Tâches réservé aux équipes internes autorisées.' });
+    }
 
     const task = store.tasks.find((t) => t.id === req.params.taskId);
     if (!task) return res.status(404).json({ error: 'Tâche introuvable.' });
@@ -6853,6 +6909,9 @@ async function createServer(): Promise<void> {
   app.delete('/api/tasks/:taskId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessTasksModule(actor)) {
+      return res.status(403).json({ error: 'Module Tâches réservé aux équipes internes autorisées.' });
+    }
 
     const idx = store.tasks.findIndex((t) => t.id === req.params.taskId);
     if (idx === -1) return res.status(404).json({ error: 'Tâche introuvable.' });
@@ -6868,9 +6927,14 @@ async function createServer(): Promise<void> {
   // GESTION DE PLANNING COMPLÈTE (CRÉNEAUX, SYNCHRO TÂCHES/ÉVÉNEMENTS/COURS)
   // -------------------------------------------------------------------------
 
+  function canAccessPlanningModule(actor: ActiveActor): boolean {
+    if (actor.space === 'superadmin') return false;
+    if (actor.space === 'accounting' && actor.role === 'READ_ONLY') return false;
+    return true;
+  }
+
   function getVisiblePlanningEntriesForActor(actor: ActiveActor): PlanningEntry[] {
-    if (actor.space === 'superadmin') return store.planningEntries;
-    if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'MANAGER')) {
+    if (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
       return store.planningEntries.filter(
         (e) =>
           e.ownerUserId === actor.id ||
@@ -6884,11 +6948,10 @@ async function createServer(): Promise<void> {
   }
 
   function canAccessPlanningEntry(actor: ActiveActor, entry: PlanningEntry): boolean {
-    if (actor.space === 'superadmin') return true;
     if (entry.ownerUserId === actor.id || entry.participantUserIds.includes(actor.id)) return true;
     if (
       actor.space === 'intranet' &&
-      (actor.role === 'OWNER' || actor.role === 'MANAGER') &&
+      ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role) &&
       entry.space === 'intranet' &&
       entry.organizationId === actor.organizationId
     ) {
@@ -6902,18 +6965,16 @@ async function createServer(): Promise<void> {
       a.date === b.date ? a.startHour - b.startHour : a.date.localeCompare(b.date),
     );
 
-    const syncedTasks = getVisibleTasksForActor(actor).filter(
-      (t) => t.syncToPlanning && Boolean(t.dueDate),
-    );
+    const syncedTasks = canAccessTasksModule(actor)
+      ? getVisibleTasksForActor(actor).filter((t) => t.syncToPlanning && Boolean(t.dueDate))
+      : [];
 
     const syncedEvents =
-      actor.space === 'superadmin'
-        ? store.platformEvents
-        : actor.space === 'intranet'
-          ? store.platformEvents.filter(
-              (e) => e.ownerUserId === actor.id || e.assignedUserIds.includes(actor.id),
-            )
-          : [];
+      actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)
+        ? store.platformEvents.filter(
+            (e) => e.ownerUserId === actor.id || e.assignedUserIds.includes(actor.id),
+          )
+        : [];
 
     const syncedTrainings =
       actor.space === 'instructor'
@@ -6950,29 +7011,34 @@ async function createServer(): Promise<void> {
                 feeFcfa: 0,
                 certified: Boolean(c.certificate),
               }))
-          : store.instructorCourses
-              .filter((c) => c.status === 'PUBLISHED')
-              .map((c) => ({
-                id: c.id,
-                title: c.title,
-                category: c.category,
-                instructor: c.instructorName,
-                modality: c.modality,
-                durationHours: Number.parseInt(c.estimatedDuration, 10) || 14,
-                nextSession: c.nextSessionDate || '2026-12-01',
-                startHour: 10,
-                enrolled: c.enrolledCount,
-                maxSeats: Math.max(25, c.enrolledCount + 5),
-                feeFcfa: c.priceFcfa,
-                certified: true,
-              }));
+          : actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)
+            ? store.instructorCourses
+                .filter((c) => c.status === 'PUBLISHED')
+                .map((c) => ({
+                  id: c.id,
+                  title: c.title,
+                  category: c.category,
+                  instructor: c.instructorName,
+                  modality: c.modality,
+                  durationHours: Number.parseInt(c.estimatedDuration, 10) || 14,
+                  nextSession: c.nextSessionDate || '2026-12-01',
+                  startHour: 10,
+                  enrolled: c.enrolledCount,
+                  maxSeats: Math.max(25, c.enrolledCount + 5),
+                  feeFcfa: c.priceFcfa,
+                  certified: true,
+                }))
+            : [];
 
     const syncedProviderRequests =
       actor.space === 'provider'
-        ? store.providerRequests.filter((r) => r.providerId === actor.id && r.stage !== 'REFUSEE')
-        : actor.space === 'superadmin'
-          ? store.providerRequests.filter((r) => r.stage !== 'REFUSEE')
-          : [];
+        ? store.providerRequests.filter(
+            (r) =>
+              r.providerId === actor.id &&
+              r.stage !== 'REFUSEE' &&
+              r.stage !== 'RECUE_ORGANISATEUR',
+          )
+        : [];
 
     return {
       entries,
@@ -6987,12 +7053,18 @@ async function createServer(): Promise<void> {
   app.get('/api/planning', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessPlanningModule(actor)) {
+      return res.status(403).json({ error: 'Accès au planning restreint pour votre rôle.' });
+    }
     return res.json(buildPlanningOverview(actor));
   });
 
   app.post('/api/planning', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessPlanningModule(actor)) {
+      return res.status(403).json({ error: 'Accès au planning restreint pour votre rôle.' });
+    }
 
     const {
       title,
@@ -7059,6 +7131,9 @@ async function createServer(): Promise<void> {
   app.patch('/api/planning/:entryId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessPlanningModule(actor)) {
+      return res.status(403).json({ error: 'Accès au planning restreint pour votre rôle.' });
+    }
 
     const entry = store.planningEntries.find((e) => e.id === req.params.entryId);
     if (!entry) return res.status(404).json({ error: 'Créneau introuvable.' });
@@ -7097,6 +7172,9 @@ async function createServer(): Promise<void> {
   app.delete('/api/planning/:entryId', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canAccessPlanningModule(actor)) {
+      return res.status(403).json({ error: 'Accès au planning restreint pour votre rôle.' });
+    }
 
     const idx = store.planningEntries.findIndex((e) => e.id === req.params.entryId);
     if (idx === -1) return res.status(404).json({ error: 'Créneau introuvable.' });
@@ -7119,10 +7197,21 @@ async function createServer(): Promise<void> {
       }),
   });
 
+  // Register Complete Employee Lifecycle Management Module (SIRH Dossiers, Org Chart, Contracts, Onboarding/Offboarding, Payroll Senegal)
+  registerEmployeesModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
   const httpServer = http.createServer(app);
 
   // Register Teams Communication & Collaboration Module (WebSockets, WebRTC Signaling, Co-editing, Files)
-  registerTeamsModule(app, {
+  const { wss: teamsWss } = registerTeamsModule(app, {
     server: httpServer,
     getActiveActor,
     resolveActorFromIncoming,
@@ -7134,9 +7223,119 @@ async function createServer(): Promise<void> {
       }),
   });
 
+  // Register Real-Time Provider <-> Event Organizer Messaging Module (/ws/provider-chat)
+  const { wss: providerChatWss } = registerProviderChatModule(app, {
+    getActiveActor,
+    resolveActorFromIncoming,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Register Real-Time Instructor <-> Training Manager Messaging Module (/ws/instructor-chat)
+  const { wss: instructorChatWss } = registerInstructorChatModule(app, {
+    getActiveActor,
+    resolveActorFromIncoming,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Central WebSocket Upgrade Router (prevents ws v8 multi-server path abort conflicts)
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const { pathname } = new URL(request.url || '/', 'http://localhost');
+      if (pathname === '/ws/teams') {
+        teamsWss.handleUpgrade(request, socket, head, (ws) => {
+          teamsWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (pathname === '/ws/provider-chat') {
+        providerChatWss.handleUpgrade(request, socket, head, (ws) => {
+          providerChatWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (pathname === '/ws/instructor-chat') {
+        instructorChatWss.handleUpgrade(request, socket, head, (ws) => {
+          instructorChatWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      socket.destroy();
+    } catch {
+      socket.destroy();
+    }
+  });
+
   // Register Marketing & Retargeting Module (Smart Audiences, Multi-channel Campaigns, Retargeting Automations)
   registerMarketingModule(app, {
     getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Register AI Assistant Module (Server-side Gemini generation for Instructor Courses & Provider Offers)
+  registerAiAssistantModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Register Event Organizer Portal Module (Dashboard KPIs, Guests/Check-in, Logistics Checklist, Budget, Run-of-Show, Provider Quotes)
+  registerOrganizerPortalModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+    pushNotification: pushPlatformNotification,
+    syncProviderCommission: (reqItem) => upsertCommissionForProviderRequest(reqItem),
+  });
+
+  // Register Training Manager Portal Module (Sessions, Check-in, QR Certificates, Annual Plan, Budget, Habilitations)
+  registerTrainingManagerPortalModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Register Public Showcase Module (Live Platform Catalog Summary & Demo Requests -> Notifications)
+  registerPublicShowcaseModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Register Documentation & Apprentissage (IA / RAG & Tuteur Personnel)
+  registerLearningStudioModule(app, {
+    getActiveActor,
+    resolveTokenActor: resolveSseActor,
     addAuditLog: (entry) =>
       addAuditLog({
         ...entry,

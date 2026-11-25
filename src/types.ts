@@ -271,6 +271,7 @@ export interface InstructorCourse {
   modality: TrainingModality;
   locationOrPlatform?: string;
   nextSessionDate?: string;
+  startHour?: number;
   trailerYoutubeUrl?: string;
   chapters: InstructorChapter[];
   images: string[];
@@ -304,11 +305,18 @@ export interface InstructorEnrollment {
   enrolledAt: string;
 }
 
-export type ProviderOfferStatus = 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
+export type ProviderOfferStatus =
+  | 'PUBLISHED'
+  | 'PENDING_VALIDATION'
+  | 'DRAFT'
+  | 'REJECTED'
+  | 'ARCHIVED';
 export type ProviderRequestStage =
+  | 'RECUE_ORGANISATEUR'
   | 'NOUVELLE_DEMANDE'
   | 'EN_ETUDE'
   | 'DEVIS_ENVOYE'
+  | 'DEVIS_FINAL_CLIENT'
   | 'COMMANDE_CONFIRMEE'
   | 'FACTURE_EMISE'
   | 'PAYEE'
@@ -337,30 +345,71 @@ export interface ProviderServiceOffer {
   includedServices: ProviderIncludedService[];
   images: string[];
   status: ProviderOfferStatus;
+  submittedAt?: string;
+  validatedAt?: string;
+  validatedByName?: string;
+  rejectionReason?: string;
   requestsCount: number;
   createdAt: string;
   updatedAt: string;
 }
 
+export interface ProviderQuoteLineItem {
+  id: string;
+  label: string;
+  details?: string;
+  quantity: number;
+  unitPriceFcfa: number;
+  totalFcfa: number;
+}
+
+export interface ProviderScheduleStep {
+  id: string;
+  timeSlot: string;
+  phaseLabel: string;
+  title: string;
+  ownerRole: string;
+  tasks: string;
+  checkpoint: string;
+}
+
 export interface ProviderServiceRequest {
   id: string;
+  requestReference?: string;
+  source?: 'VITRINE_CLIENT' | 'ORGANIZER_INTERNAL' | 'PROVIDER_MANUAL';
   providerId: string;
+  requesterUserId?: string;
+  requesterOrgId?: string;
   offerId: string;
   offerTitle: string;
   category: string;
   clientName: string;
   clientCompany: string;
   clientEmail: string;
+  clientPhone?: string;
   eventType: string;
   eventDate: string;
   eventLocation: string;
   guestCount: number;
   notes: string;
   stage: ProviderRequestStage;
+  forwardedToProviderAt?: string;
+  forwardedByName?: string;
+  organizerInstruction?: string;
   quoteNumber?: string;
   orderNumber?: string;
   invoiceNumber?: string;
   amountFcfa: number;
+  providerTotalFcfa?: number;
+  commissionRatePercent?: number;
+  commissionAmountFcfa?: number;
+  finalClientTotalFcfa?: number;
+  finalQuoteNumber?: string;
+  finalQuoteSentAt?: string;
+  finalQuoteSentByName?: string;
+  finalQuoteNotes?: string;
+  quoteItems?: ProviderQuoteLineItem[];
+  schedulePlan?: ProviderScheduleStep[];
   createdAt: string;
   updatedAt: string;
 }
@@ -429,8 +478,6 @@ export interface ManagedUserRecord {
   createdAt: string;
   lastLoginAt?: string;
   activeSessionsCount: number;
-  ownedRecordsCount: number;
-  activitySummary: string;
 }
 
 export interface PlatformAuditLog {
@@ -563,7 +610,6 @@ export interface SuperadminOverviewPayload {
     suspendedUsers: number;
     activeSessionsTotal: number;
     organizationsCount: number;
-    totalTrackedRecords: number;
   };
   usersBySpace: Array<{
     space: AuthSpace;
@@ -573,16 +619,6 @@ export interface SuperadminOverviewPayload {
     suspended: number;
     sessions: number;
   }>;
-  moduleStats: {
-    crmContacts: number;
-    crmDocuments: number;
-    accountingEntries: number;
-    instructorCourses: number;
-    learnerEnrollments: number;
-    providerOffers: number;
-    providerRequests: number;
-    platformEvents: number;
-  };
   users: ManagedUserRecord[];
   auditLogs: PlatformAuditLog[];
 }
@@ -608,6 +644,7 @@ export interface TaskComment {
   id: string;
   authorId: string;
   authorName: string;
+  authorAvatarUrl?: string;
   content: string;
   createdAt: string;
 }
@@ -624,6 +661,7 @@ export interface PlatformTask {
   ownerName: string;
   assigneeUserId: string;
   assigneeName: string;
+  assigneeAvatarUrl?: string;
   organizationId: string;
   space: AuthSpace;
   startDate?: string;
@@ -647,6 +685,7 @@ export interface TaskAssigneeOption {
   role: string;
   space: AuthSpace;
   organizationId: string;
+  avatarUrl?: string;
 }
 
 export interface TasksOverviewPayload {
@@ -722,6 +761,7 @@ export interface SharedColleagueProfile {
   jobTitle: string;
   department: string;
   site: string;
+  avatarUrl?: string;
   isSelf: boolean;
 }
 
@@ -729,6 +769,7 @@ export interface SharedUnavailabilityBlock {
   id: string;
   userId: string;
   userName: string;
+  userAvatarUrl?: string;
   department: string;
   site: string;
   startDate: string;
@@ -802,6 +843,7 @@ export interface LeaveRequestRecord {
   reference: string;
   userId: string;
   userName: string;
+  userAvatarUrl?: string;
   organizationId: string;
   department: string;
   site: string;
@@ -824,6 +866,7 @@ export interface AttendanceEntry {
   id: string;
   userId: string;
   userName: string;
+  userAvatarUrl?: string;
   organizationId: string;
   date: string;
   checkInTime: string;
@@ -833,6 +876,56 @@ export interface AttendanceEntry {
   overtimeHours: number;
   status: 'PRESENT' | 'RETARD' | 'ABSENCE_JUSTIFIEE' | 'TELETRAVAIL';
   note?: string;
+  qrCheckpointId?: string;
+  qrCheckpointCode?: string;
+  verifiedViaQr?: boolean;
+}
+
+export interface AttendanceQrCheckpoint {
+  id: string;
+  code: string;
+  label: string;
+  siteName: string;
+  organizationId: string;
+  organizationName: string;
+  tokenVersion: number;
+  active: boolean;
+  signedToken: string;
+  todayCheckInsCount: number;
+  createdByName: string;
+  createdAt: string;
+  rotatedAt?: string;
+}
+
+export interface AttendanceQrPortalResolvePayload {
+  valid: boolean;
+  error?: string;
+  checkpoint?: {
+    id: string;
+    code: string;
+    label: string;
+    siteName: string;
+    organizationId: string;
+    organizationName: string;
+    tokenVersion: number;
+    active: boolean;
+  };
+  employee?: {
+    userId: string;
+    name: string;
+    email: string;
+    role: string;
+    space: AuthSpace;
+    organizationId: string;
+    organizationName: string;
+    matricule?: string;
+    jobTitle?: string;
+    department?: string;
+    avatarUrl?: string;
+  };
+  sameOrganization?: boolean;
+  activeShift?: AttendanceEntry | null;
+  recentEntries?: AttendanceEntry[];
 }
 
 export interface EmployeeHrProfile {
@@ -855,6 +948,7 @@ export interface EmployeeHrProfile {
   idExpiryDate?: string;
   workCycle: 'FIXE_08_17' | 'ROTATION_EQUIPE' | 'HYBRIDE';
   seniorityYears: number;
+  avatarUrl?: string;
 }
 
 export interface HrAttestationRecord {
@@ -862,6 +956,7 @@ export interface HrAttestationRecord {
   reference: string;
   userId: string;
   userName: string;
+  userAvatarUrl?: string;
   type: 'TRAVAIL' | 'CONGE' | 'SALAIRE' | 'STAGE';
   issuedAt: string;
   verificationCode: string;
@@ -872,6 +967,7 @@ export interface HrAlertItem {
   id: string;
   userId: string;
   userName: string;
+  userAvatarUrl?: string;
   category: 'FIN_ESSAI' | 'FIN_CDD' | 'VISITE_MEDICALE' | 'EXPIRATION_CNI';
   dueDate: string;
   severity: 'INFO' | 'WARNING' | 'CRITICAL';
@@ -888,6 +984,7 @@ export interface HrOverviewPayload {
   attendance: AttendanceEntry[];
   attestations: HrAttestationRecord[];
   alerts: HrAlertItem[];
+  qrCheckpoints: AttendanceQrCheckpoint[];
   canManageTeam: boolean;
   stats: {
     headcount: number;
@@ -951,6 +1048,7 @@ export interface WorkflowComment {
   id: string;
   authorId: string;
   authorName: string;
+  authorAvatarUrl?: string;
   visibility: 'PUBLIC' | 'INTERNE_VALIDEURS';
   content: string;
   createdAt: string;
@@ -965,6 +1063,7 @@ export interface WorkflowInstanceRecord {
   title: string;
   requesterId: string;
   requesterName: string;
+  requesterAvatarUrl?: string;
   organizationId: string;
   space: AuthSpace;
   department: string;
@@ -1100,6 +1199,7 @@ export interface OfficialMemoRecord {
   organizationId: string;
   authorId: string;
   authorName: string;
+  authorAvatarUrl?: string;
   authorRole: string;
   publishedAt: string;
   expiresAt?: string;
@@ -1460,6 +1560,7 @@ export interface MissionOrderRecord {
   reference: string;
   agentUserId: string;
   agentName: string;
+  agentAvatarUrl?: string;
   agentJobTitle: string;
   agentCategory: MissionAgentCategory;
   department: string;
@@ -1732,6 +1833,7 @@ export interface WorkReportRecord {
   title: string;
   authorUserId: string;
   authorName: string;
+  authorAvatarUrl?: string;
   authorJobTitle: string;
   authorRole: string;
   department: string;
@@ -1933,6 +2035,10 @@ export interface TeamsCollabDoc {
   title: string;
   category: TeamsDocCategory;
   content: string;
+  sourceFileName?: string;
+  sourceMimeType?: string;
+  sourceSizeBytes?: number;
+  sourceDataUrl?: string;
   createdByUserId: string;
   createdByName: string;
   lastEditedByUserId: string;
@@ -2182,6 +2288,776 @@ export interface MarketingOverviewPayload {
     conversionRate: number;
     recoverablePipelineFcfa: number;
     recoveredRevenueFcfa: number;
+  };
+}
+
+// --- Provider <-> Event Organizer Real-Time Chat Types ---
+
+export type ProviderChatPresence = 'ONLINE' | 'OFFLINE';
+
+export interface ProviderChatContact {
+  userId: string;
+  space: AuthSpace;
+  name: string;
+  email: string;
+  roleTitle: string;
+  organizationName: string;
+  avatarUrl?: string;
+  companyLogoUrl?: string;
+  presence: ProviderChatPresence;
+}
+
+export interface ProviderChatQuoteRef {
+  requestId?: string;
+  quoteNumber?: string;
+  offerTitle?: string;
+  eventTitle?: string;
+  eventDate?: string;
+  amountFcfa?: number;
+  stageLabel?: string;
+}
+
+export interface ProviderChatMessage {
+  id: string;
+  threadId: string;
+  senderId: string;
+  senderName: string;
+  senderSpace: AuthSpace;
+  senderRoleTitle: string;
+  senderAvatarUrl?: string;
+  content: string;
+  quoteRef?: ProviderChatQuoteRef;
+  readByUserIds: string[];
+  createdAt: string;
+}
+
+export interface ProviderChatThread {
+  id: string;
+  providerId: string;
+  providerName: string;
+  providerCompany: string;
+  providerAvatarUrl?: string;
+  providerLogoUrl?: string;
+  organizerId: string;
+  organizerName: string;
+  organizerOrg: string;
+  organizerRoleTitle: string;
+  organizerAvatarUrl?: string;
+  requestId?: string;
+  eventTitle?: string;
+  eventDate?: string;
+  offerId?: string;
+  offerTitle?: string;
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  unreadCount: number;
+  createdAt: string;
+}
+
+export interface ProviderChatWorkspacePayload {
+  currentUser: ProviderChatContact;
+  threads: ProviderChatThread[];
+  messages: ProviderChatMessage[];
+  contacts: ProviderChatContact[];
+  unreadTotal: number;
+}
+
+// --- Event Organizer Portal Types ---
+
+export type OrganizerGuestRole = 'VIP' | 'INTERVENANT' | 'PRESSE' | 'PARTICIPANT';
+export type OrganizerProgramSlotStatus = 'A_VENIR' | 'EN_COURS' | 'TERMINE';
+
+export interface OrganizerEventGuest {
+  id: string;
+  name: string;
+  company: string;
+  email: string;
+  roleTag: OrganizerGuestRole;
+  tableNumber?: string;
+  checkedIn: boolean;
+  invitedAt: string;
+}
+
+export interface OrganizerChecklistItem {
+  id: string;
+  label: string;
+  category: string;
+  assignee: string;
+  dueDate: string;
+  done: boolean;
+}
+
+export interface OrganizerBudgetLine {
+  id: string;
+  label: string;
+  category: string;
+  vendorName?: string;
+  estimatedFcfa: number;
+  committedFcfa: number;
+  paidFcfa: number;
+}
+
+export interface OrganizerProgramSlot {
+  id: string;
+  timeSlot: string;
+  title: string;
+  owner: string;
+  locationZone: string;
+  status: OrganizerProgramSlotStatus;
+}
+
+export interface OrganizerEventWorkspaceItem extends EventRecord {
+  category: string;
+  description: string;
+  guests: OrganizerEventGuest[];
+  checklist: OrganizerChecklistItem[];
+  budgetLines: OrganizerBudgetLine[];
+  runOfShow: OrganizerProgramSlot[];
+  linkedProviderRequestIds: string[];
+  checklistDoneCount: number;
+  checklistTotalCount: number;
+  checkedInCount: number;
+  committedBudgetFcfa: number;
+  paidBudgetFcfa: number;
+}
+
+export interface OrganizerPortalOverviewPayload {
+  events: OrganizerEventWorkspaceItem[];
+  providerOffers: ProviderServiceOffer[];
+  providerRequests: ProviderServiceRequest[];
+  kpis: {
+    totalEvents: number;
+    activeEventsCount: number;
+    totalBudgetFcfa: number;
+    committedBudgetFcfa: number;
+    paidBudgetFcfa: number;
+    totalCapacity: number;
+    totalRegistered: number;
+    checkedInGuestsCount: number;
+    pendingQuotesCount: number;
+    pendingValidationOffersCount?: number;
+    vitrineRequestsToDispatchCount?: number;
+    confirmedOrdersCount: number;
+    checklistProgressPct: number;
+  };
+}
+
+// --- Instructor <-> Training Manager Real-Time Chat Types ---
+
+export type InstructorChatPresence = 'ONLINE' | 'OFFLINE';
+
+export interface InstructorChatContact {
+  userId: string;
+  space: AuthSpace;
+  name: string;
+  email: string;
+  roleTitle: string;
+  organizationName: string;
+  specialty?: string;
+  avatarUrl?: string;
+  presence: InstructorChatPresence;
+}
+
+export interface InstructorChatDossierRef {
+  trainingRequestId?: string;
+  courseId?: string;
+  reference?: string;
+  title?: string;
+  desiredStartDate?: string;
+  modality?: TrainingModality;
+  participantsCount?: number;
+  amountFcfa?: number;
+  stageLabel?: string;
+}
+
+export interface InstructorChatMessage {
+  id: string;
+  threadId: string;
+  senderId: string;
+  senderName: string;
+  senderSpace: AuthSpace;
+  senderRoleTitle: string;
+  senderAvatarUrl?: string;
+  content: string;
+  dossierRef?: InstructorChatDossierRef;
+  readByUserIds: string[];
+  createdAt: string;
+}
+
+export interface InstructorChatThread {
+  id: string;
+  instructorId: string;
+  instructorName: string;
+  instructorSpecialty: string;
+  instructorCity: string;
+  instructorAvatarUrl?: string;
+  managerId: string;
+  managerName: string;
+  managerOrg: string;
+  managerRoleTitle: string;
+  managerAvatarUrl?: string;
+  trainingRequestId?: string;
+  courseId?: string;
+  trainingTitle?: string;
+  desiredStartDate?: string;
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  unreadCount: number;
+  createdAt: string;
+}
+
+export interface InstructorChatWorkspacePayload {
+  currentUser: InstructorChatContact;
+  threads: InstructorChatThread[];
+  messages: InstructorChatMessage[];
+  contacts: InstructorChatContact[];
+  unreadTotal: number;
+}
+
+// --- Training Manager Portal (Portail Responsable Formation) Types ---
+
+export type TrainingAttendeeCheckInStatus = 'INSCRIT' | 'PRESENT' | 'ABSENT' | 'ATTESTE';
+export type TrainingPlanItemStatus = 'PLANIFIE' | 'EN_COURS' | 'REALISE';
+export type TrainingHabilitationStatus = 'VALIDE' | 'A_RENOUVELER' | 'EXPIRE';
+
+export interface TrainingSessionAttendee {
+  id: string;
+  name: string;
+  department: string;
+  email: string;
+  status: TrainingAttendeeCheckInStatus;
+  signedAt?: string;
+  certificateCode?: string;
+  issuedAt?: string;
+}
+
+export interface TrainingAnnualPlanItem {
+  id: string;
+  axis: string;
+  title: string;
+  department: string;
+  modality: TrainingModality;
+  targetQuarter: string;
+  targetLearners: number;
+  estimatedFcfa: number;
+  status: TrainingPlanItemStatus;
+}
+
+export interface TrainingHabilitationRecord {
+  id: string;
+  employeeName: string;
+  department: string;
+  certificationName: string;
+  issuedDate: string;
+  expiryDate: string;
+  status: TrainingHabilitationStatus;
+}
+
+export interface TrainingBudgetLine {
+  id: string;
+  label: string;
+  category: string;
+  providerOrTrainer?: string;
+  estimatedFcfa: number;
+  committedFcfa: number;
+  paidFcfa: number;
+}
+
+export interface TrainingManagerSessionItem extends TrainingProgram {
+  instructorId?: string;
+  description?: string;
+  locationOrPlatform: string;
+  registrationStatus: TrainingRegistrationStatus;
+  attendees: TrainingSessionAttendee[];
+  signedCount: number;
+  certificatesIssuedCount: number;
+}
+
+export interface TrainingManagerOverviewPayload {
+  sessions: TrainingManagerSessionItem[];
+  planItems: TrainingAnnualPlanItem[];
+  habilitations: TrainingHabilitationRecord[];
+  budgetLines: TrainingBudgetLine[];
+  trainingRequests: TrainingRequestRecord[];
+  instructorsCatalog: Array<{
+    id: string;
+    name: string;
+    email: string;
+    specialty: string;
+    city: string;
+    avatarUrl?: string;
+    publishedCoursesCount: number;
+  }>;
+  coursesCatalog: InstructorCourse[];
+  kpis: {
+    totalSessions: number;
+    openSessionsCount: number;
+    totalEnrolled: number;
+    totalSeats: number;
+    signedCount: number;
+    certificatesCount: number;
+    planCompletionPct: number;
+    budgetEstimatedFcfa: number;
+    budgetCommittedFcfa: number;
+    budgetPaidFcfa: number;
+    pendingRequestsCount: number;
+    expiringHabilitationsCount: number;
+  };
+}
+
+// --- Public Vitrine Showcase & Demo Requests Types ---
+
+export type PublicDemoOfferChoice =
+  | 'SUITE_COMPLETE'
+  | 'BUREAU_NUMERIQUE'
+  | 'EVENEMENTIEL'
+  | 'FORMATION';
+
+export type PublicDemoStatus = 'NOUVELLE' | 'CONTACTEE' | 'DEMO_PLANIFIEE' | 'CONVERTIE';
+
+export interface PublicDemoRequest {
+  id: string;
+  reference: string;
+  fullName: string;
+  organization: string;
+  roleTitle: string;
+  email: string;
+  phone: string;
+  offer: PublicDemoOfferChoice;
+  organizationSize: string;
+  message: string;
+  status: PublicDemoStatus;
+  createdAt: string;
+}
+
+export interface PublicShowcaseProviderCard {
+  id: string;
+  name: string;
+  companyName: string;
+  roleTitle: string;
+  city: string;
+  avatarUrl?: string;
+  companyLogoUrl?: string;
+  servicesCount: number;
+  categories: string[];
+}
+
+export interface PublicShowcaseInstructorCard {
+  id: string;
+  name: string;
+  specialty: string;
+  city: string;
+  avatarUrl?: string;
+  coursesCount: number;
+  totalEnrolled: number;
+  categories: string[];
+  modalities: TrainingModality[];
+}
+
+export interface PublicShowcaseOverviewPayload {
+  stats: {
+    activeOrganizationsCount: number;
+    publishedCoursesCount: number;
+    activeEventsCount: number;
+    publishedOffersCount: number;
+    certifiedInstructorsCount: number;
+    totalEventSeats: number;
+  };
+  featuredCourses: Array<{
+    id: string;
+    title: string;
+    category: string;
+    modality: TrainingModality;
+    estimatedDuration: string;
+    priceFcfa: number;
+    instructorName: string;
+    level: string;
+    enrolledCount: number;
+    rating: number;
+  }>;
+  trainingCourses: InstructorCourse[];
+  featuredInstructors: PublicShowcaseInstructorCard[];
+  courseCategories: string[];
+  featuredEvents: Array<{
+    id: string;
+    title: string;
+    date: string;
+    venue: string;
+    capacity: number;
+    registered: number;
+    status: 'PLANIFIE' | 'EN_COURS' | 'TERMINE';
+  }>;
+  providerServices: ProviderServiceOffer[];
+  featuredProviders: PublicShowcaseProviderCard[];
+  serviceCategories: string[];
+}
+
+// ============================================================================
+// GESTION COMPLÈTE DES EMPLOYÉS (SIRH)
+// ============================================================================
+
+export type EmployeeStatus = 'ACTIF' | 'PERIODE_ESSAI' | 'EN_CONGE' | 'PREAVIS' | 'SORTI';
+export type EmployeePaymentMethod = 'VIREMENT' | 'WAVE' | 'ORANGE_MONEY' | 'CHEQUE';
+export type EmployeeCareerEventKind =
+  | 'EMBAUCHE'
+  | 'TITULARISATION'
+  | 'PROMOTION'
+  | 'MUTATION'
+  | 'AVENANT'
+  | 'RENOUVELLEMENT_CDD'
+  | 'DEPART';
+
+export type EmployeeChecklistPhase = 'ONBOARDING' | 'OFFBOARDING';
+export type EmployeeChecklistOwner = 'RH' | 'IT' | 'MANAGER' | 'SECURITE' | 'FINANCE';
+export type EmployeeDocumentStatus = 'MANQUANT' | 'EN_ATTENTE' | 'VALIDE' | 'EXPIRE';
+export type EmployeeDocumentCategory =
+  | 'IDENTITE'
+  | 'CONTRAT'
+  | 'PAIE_FISCAL'
+  | 'MEDICAL'
+  | 'DIPLOME'
+  | 'AUTRE';
+
+export interface EmployeeCareerEvent {
+  id: string;
+  date: string;
+  kind: EmployeeCareerEventKind;
+  title: string;
+  details: string;
+  previousRoleOrDept?: string;
+  newRoleOrDept?: string;
+  salaryDeltaFcfa?: number;
+  recordedBy: string;
+}
+
+export interface EmployeeChecklistItem {
+  id: string;
+  phase: EmployeeChecklistPhase;
+  label: string;
+  ownerTeam: EmployeeChecklistOwner;
+  dueDate: string;
+  completed: boolean;
+  completedAt?: string;
+  completedBy?: string;
+}
+
+export interface EmployeeDocumentItem {
+  id: string;
+  title: string;
+  category: EmployeeDocumentCategory;
+  status: EmployeeDocumentStatus;
+  required: boolean;
+  expiryDate?: string;
+  uploadedAt?: string;
+  reference?: string;
+}
+
+export interface EmployeePerformanceReview {
+  id: string;
+  periodLabel: string;
+  reviewDate: string;
+  reviewerName: string;
+  overallScore: number;
+  strengths: string;
+  improvements: string;
+  objectivesNext: string;
+  recommendedTraining?: string;
+}
+
+export interface EmployeeRecord {
+  userId: string;
+  matricule: string;
+  name: string;
+  email: string;
+  phone: string;
+  organizationId: string;
+  organizationName: string;
+  department: string;
+  service: string;
+  site: string;
+  jobTitle: string;
+  managerUserId?: string;
+  managerName: string;
+  contractType: 'CDI' | 'CDD' | 'STAGE' | 'PRESTATAIRE';
+  status: EmployeeStatus;
+  hireDate: string;
+  contractEndDate?: string;
+  probationEndDate?: string;
+  departureDate?: string;
+  departureReason?: string;
+  medicalVisitDate?: string;
+  idExpiryDate?: string;
+  workCycle: 'FIXE_08_17' | 'ROTATION_EQUIPE' | 'HYBRIDE';
+  seniorityYears: number;
+  avatarUrl?: string;
+  birthDate?: string;
+  gender?: 'M' | 'F';
+  nationality: string;
+  cniNumber?: string;
+  address?: string;
+  city: string;
+  maritalStatus?: 'CELIBATAIRE' | 'MARIE' | 'DIVORCE' | 'VEUF';
+  dependentsCount: number;
+  fiscalParts: number;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  conventionCategory?: string;
+  baseSalaryFcfa: number;
+  extraSalaryFcfa: number;
+  transportAllowanceFcfa: number;
+  responsibilityAllowanceFcfa: number;
+  paymentMethod: EmployeePaymentMethod;
+  bankOrWalletRef?: string;
+  ipresNumber?: string;
+  cssNumber?: string;
+  ipmScheme?: string;
+  skills: string[];
+  careerHistory: EmployeeCareerEvent[];
+  checklist: EmployeeChecklistItem[];
+  documents: EmployeeDocumentItem[];
+  reviews: EmployeePerformanceReview[];
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmployeesOverviewPayload {
+  employees: EmployeeRecord[];
+  canManage: boolean;
+  canViewCompensation: boolean;
+  departments: string[];
+  sites: string[];
+  alerts: HrAlertItem[];
+  departmentSummary: Array<{
+    department: string;
+    headcount: number;
+    cdiCount: number;
+    cddCount: number;
+    stageCount: number;
+    grossPayrollFcfa: number;
+  }>;
+  stats: {
+    totalActive: number;
+    totalCount: number;
+    cdiCount: number;
+    cddCount: number;
+    stageOrProviderCount: number;
+    probationCount: number;
+    totalGrossPayrollFcfa: number;
+    avgOnboardingPct: number;
+    alertsCount: number;
+  };
+}
+
+// ============================================================================
+// DOCUMENTATION & APPRENTISSAGE (IA / RAG & TUTEUR PERSONNEL)
+// ============================================================================
+
+export type LearningSourceType =
+  | 'LIVRE'
+  | 'ARTICLE_RECHERCHE'
+  | 'PDF'
+  | 'SITE_WEB'
+  | 'YOUTUBE'
+  | 'NOTES_COURS'
+  | 'RAPPORT'
+  | 'DOC_TECHNIQUE';
+
+export type LearningWorkflowStage =
+  | 'COLLECTER'
+  | 'ORGANISER'
+  | 'QUESTIONS_GLOBALES'
+  | 'THEMES_CLES'
+  | 'COMPARER'
+  | 'QUESTIONNER'
+  | 'NOTES'
+  | 'REVISER';
+
+export type LearningChatMode =
+  | 'RAG_STRICT'
+  | 'TUTEUR_PAS_A_PAS'
+  | 'COMPARER_SOURCES'
+  | 'TRANSVERSAL'
+  | 'ESPRIT_CRITIQUE';
+
+export type LearningArtifactKind =
+  | 'GUIDE_ETUDE'
+  | 'FAQ'
+  | 'FLASHCARDS'
+  | 'QUIZ'
+  | 'SYNTHESE'
+  | 'NOTES_STRUCTUREES';
+
+export interface LearningSourceChunk {
+  id: string;
+  sourceId: string;
+  index: number;
+  sectionLabel: string;
+  content: string;
+  charCount: number;
+}
+
+export interface LearningSourceRecord {
+  id: string;
+  notebookId: string;
+  title: string;
+  type: LearningSourceType;
+  authorOrOrigin: string;
+  url?: string;
+  gedDocId?: string;
+  fileName?: string;
+  summary: string;
+  rawText: string;
+  wordCount: number;
+  chunksCount: number;
+  chunks: LearningSourceChunk[];
+  qualityScore: number;
+  addedByUserId: string;
+  addedByName: string;
+  createdAt: string;
+}
+
+export interface LearningCitation {
+  sourceId: string;
+  sourceTitle: string;
+  sourceType: LearningSourceType;
+  chunkId?: string;
+  sectionLabel?: string;
+  excerpt: string;
+}
+
+export interface LearningChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  mode: LearningChatMode;
+  content: string;
+  sourceIdsUsed: string[];
+  citations: LearningCitation[];
+  verifiedMultiSourceClaims?: Array<{
+    claim: string;
+    sourceTitles: string[];
+  }>;
+  criticalQuestions?: string[];
+  tutorCheckQuestion?: string;
+  tutorStepIndex?: number;
+  followUpPrompts?: string[];
+  createdAt: string;
+}
+
+export interface LearningFlashcard {
+  id: string;
+  front: string;
+  back: string;
+  hint?: string;
+  sourceTitle: string;
+  status: 'A_REVOIR' | 'EN_COURS' | 'MAITRISE';
+}
+
+export interface LearningQuizQuestion {
+  id: string;
+  difficulty: 'DEBUTANT' | 'INTERMEDIAIRE' | 'AVANCE';
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  sourceTitle: string;
+}
+
+export interface LearningStudyArtifact {
+  id: string;
+  kind: LearningArtifactKind;
+  title: string;
+  contentMarkdown: string;
+  flashcards?: LearningFlashcard[];
+  quizQuestions?: LearningQuizQuestion[];
+  sourceTitles: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LearningResearchNote {
+  id: string;
+  title: string;
+  content: string;
+  category: 'NOTE' | 'INSIGHT' | 'CONTRE_ARGUMENT' | 'SYNTHESE';
+  pinned: boolean;
+  sourceTitles: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LearningAudioSegment {
+  speaker: string;
+  text: string;
+}
+
+export interface LearningAudioBriefing {
+  id: string;
+  title: string;
+  format: 'DUO_DISCUSSION' | 'SOLO_EXPLICATION';
+  durationLabel: string;
+  focusPrompt: string;
+  sourceTitles: string[];
+  scriptSegments: LearningAudioSegment[];
+  hasAudio: boolean;
+  mimeType: string;
+  listenStepsDone: {
+    lire: boolean;
+    comprendre: boolean;
+    discuter: boolean;
+    memoriser: boolean;
+  };
+  createdAt: string;
+}
+
+export interface LearningCompetencyTracker {
+  masteredConcepts: string[];
+  missingConcepts: string[];
+  overlappingConcepts: string[];
+  nextTopics: string[];
+  practicePrompts: string[];
+  readinessPct: number;
+  updatedAt: string;
+}
+
+export interface LearningNotebookRecord {
+  id: string;
+  organizationId: string;
+  ownerUserId: string;
+  ownerName: string;
+  isSharedWithOrg: boolean;
+  title: string;
+  domain: string;
+  objective: string;
+  targetOutcome: string;
+  currentWorkflowStage: LearningWorkflowStage;
+  completedStages: LearningWorkflowStage[];
+  sources: LearningSourceRecord[];
+  messages: LearningChatMessage[];
+  artifacts: LearningStudyArtifact[];
+  notes: LearningResearchNote[];
+  audioBriefings: LearningAudioBriefing[];
+  competency: LearningCompetencyTracker;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LearningOverviewPayload {
+  notebooks: LearningNotebookRecord[];
+  gedCatalog: Array<{
+    id: string;
+    reference: string;
+    title: string;
+    category: string;
+    fileName: string;
+    classification: string;
+  }>;
+  stats: {
+    totalNotebooks: number;
+    totalSources: number;
+    totalArtifacts: number;
+    totalAudioBriefings: number;
+    avgReadinessPct: number;
   };
 }
 

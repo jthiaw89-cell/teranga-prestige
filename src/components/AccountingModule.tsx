@@ -171,6 +171,7 @@ export const AccountingModule: React.FC = () => {
 
   async function submitDoubleEntry(e: React.FormEvent) {
     e.preventDefault();
+    if (user?.role === 'READ_ONLY') return;
     setError('');
     setSuccessMsg('');
     const val = Number(amount);
@@ -225,6 +226,7 @@ export const AccountingModule: React.FC = () => {
 
   async function createAccount(e: React.FormEvent) {
     e.preventDefault();
+    if (user?.role === 'READ_ONLY') return;
     setError('');
     setSuccessMsg('');
     if (!newAccCode.trim() || !newAccLabel.trim()) return;
@@ -533,7 +535,7 @@ export const AccountingModule: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-gray-200 dark:divide-gray-800">
         <div className="p-4">
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Débits (sélection)</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100 mt-1">
+          <div className="font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
             {formatFcfa(ledgerTotals.totalDebit)}
           </div>
           <div className="text-xs text-gray-400 dark:text-gray-500 mt-1">
@@ -543,7 +545,7 @@ export const AccountingModule: React.FC = () => {
 
         <div className="p-4">
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Crédits (sélection)</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100 mt-1">
+          <div className="font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
             {formatFcfa(ledgerTotals.totalCredit)}
           </div>
         </div>
@@ -551,7 +553,7 @@ export const AccountingModule: React.FC = () => {
         <div className="p-4">
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Contrôle Partie Double</div>
           <div
-            className={`text-xl font-bold mt-1 flex items-center gap-2 ${
+            className={`font-display text-xl font-bold mt-1 flex items-center gap-2 ${
               ledgerTotals.isBalanced
                 ? 'text-emerald-600 dark:text-emerald-400'
                 : 'text-rose-600 dark:text-rose-400'
@@ -560,14 +562,14 @@ export const AccountingModule: React.FC = () => {
             <Scale className="w-5 h-5 shrink-0" />
             <span>{ledgerTotals.isBalanced ? 'Équilibré' : 'Déséquilibré'}</span>
           </div>
-          <div className="text-xs font-mono tabular-nums text-gray-400 dark:text-gray-500 mt-1">
+          <div className="text-xs tabular-nums text-gray-400 dark:text-gray-500 mt-1">
             Écart : {formatFcfa(ledgerTotals.diff)}
           </div>
         </div>
 
         <div className="p-4">
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Référentiel OHADA</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100 mt-1">
+          <div className="font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
             {accounts.length} comptes
           </div>
           <div className="text-xs text-gray-400 dark:text-gray-500 mt-1">
@@ -1068,49 +1070,51 @@ export const AccountingModule: React.FC = () => {
       {/* TAB 3: PLAN COMPTABLE SYSCOHADA */}
       {view === 'accounts' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <form
-            onSubmit={createAccount}
-            className="lg:col-span-4 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 space-y-4 h-fit"
-          >
-            <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              Ajouter un compte SYSCOHADA
-            </h3>
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                Numéro de compte *
-              </label>
-              <input
-                type="text"
-                required
-                value={newAccCode}
-                onChange={(e) => setNewAccCode(e.target.value)}
-                placeholder="Ex. 627"
-                className="w-full px-3 py-2 text-sm font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                Intitulé du compte *
-              </label>
-              <input
-                type="text"
-                required
-                value={newAccLabel}
-                onChange={(e) => setNewAccLabel(e.target.value)}
-                placeholder="Ex. Publicité, publications et relations publiques"
-                className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors"
+          {user.role !== 'READ_ONLY' && (
+            <form
+              onSubmit={createAccount}
+              className="lg:col-span-4 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 space-y-4 h-fit"
             >
-              Ajouter au plan comptable
-            </button>
-          </form>
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                Ajouter un compte SYSCOHADA
+              </h3>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
+                  Numéro de compte *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newAccCode}
+                  onChange={(e) => setNewAccCode(e.target.value)}
+                  placeholder="Ex. 627"
+                  className="w-full px-3 py-2 text-sm font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
+                  Intitulé du compte *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newAccLabel}
+                  onChange={(e) => setNewAccLabel(e.target.value)}
+                  placeholder="Ex. Publicité, publications et relations publiques"
+                  className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors"
+              >
+                Ajouter au plan comptable
+              </button>
+            </form>
+          )}
 
-          <div className="lg:col-span-8 space-y-3">
+          <div className={user.role === 'READ_ONLY' ? 'lg:col-span-12 space-y-3' : 'lg:col-span-8 space-y-3'}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="relative">
                 <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />

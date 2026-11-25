@@ -6,12 +6,14 @@ import {
   Award,
   BookOpen,
   Check,
+  Edit3,
   FileAudio,
   FileSpreadsheet,
   FileText,
   ImagePlus,
   Laptop,
   Layers,
+  Loader2,
   MapPin,
   Plus,
   Save,
@@ -21,6 +23,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { buildAuthHeaders } from '../lib/authHeaders';
 import courseCloudImg from '../assets/images/course_cloud_cyber_1794940322970.jpg';
 import courseFinanceImg from '../assets/images/course_syscohada_finance_1794940307275.jpg';
 import courseEventsImg from '../assets/images/course_events_protocol_1794940323026.jpg';
@@ -108,6 +111,8 @@ export interface CourseWizardDraft {
 interface Props {
   initialCourse?: InstructorCourse | null;
   saving?: boolean;
+  openAiAssistant?: boolean;
+  authHeaders?: Record<string, string>;
   onCancel: () => void;
   onSave: (draft: CourseWizardDraft, publishStatus: CourseStatus) => Promise<void>;
 }
@@ -164,6 +169,8 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 export const CourseCreatorWizard: React.FC<Props> = ({
   initialCourse,
   saving = false,
+  openAiAssistant = false,
+  authHeaders,
   onCancel,
   onSave,
 }) => {
@@ -171,6 +178,16 @@ export const CourseCreatorWizard: React.FC<Props> = ({
   const [formError, setFormError] = useState('');
   const [imageUrlInput, setImageUrlInput] = useState('');
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // AI Assistant state
+  const [aiOpen, setAiOpen] = useState<boolean>(openAiAssistant);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiAudience, setAiAudience] = useState('Cadres & équipes B2B Sénégal / UEMOA');
+  const [aiChaptersCount, setAiChaptersCount] = useState<number>(3);
+  const [aiRefineText, setAiRefineText] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiSuccess, setAiSuccess] = useState('');
 
   const [draft, setDraft] = useState<CourseWizardDraft>(() => {
     if (initialCourse) {
@@ -316,6 +333,129 @@ export const CourseCreatorWizard: React.FC<Props> = ({
     await onSave(draft, targetStatus);
   }
 
+  function resolveStudioCoverByKey(coverKey?: string): string {
+    if (coverKey === 'finance') return STUDIO_COURSE_COVERS[1].url;
+    if (coverKey === 'events') return STUDIO_COURSE_COVERS[2].url;
+    return STUDIO_COURSE_COVERS[0].url;
+  }
+
+  async function handleGenerateWithAi() {
+    if (!aiPrompt.trim()) {
+      setAiError('Décrivez le thème ou le programme du cours à générer.');
+      return;
+    }
+    setAiError('');
+    setAiSuccess('');
+    setAiLoading(true);
+    try {
+      const headers = { ...buildAuthHeaders('instructor'), ...(authHeaders || {}) };
+      const res = await fetch('/api/ai/generate-course', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          prompt: aiPrompt.trim(),
+          category: draft.category,
+          level: draft.level,
+          modality: draft.modality,
+          chaptersCount: aiChaptersCount,
+          audience: aiAudience.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        draft?: CourseWizardDraft & { coverKey?: string };
+        error?: string;
+      };
+      if (!res.ok || !data.draft) {
+        setAiError(data.error || 'Génération IA impossible pour le moment.');
+        return;
+      }
+      const generated = data.draft;
+      const suggestedCover = resolveStudioCoverByKey(generated.coverKey);
+      setDraft((prev) => ({
+        ...prev,
+        title: generated.title || prev.title,
+        category: generated.category || prev.category,
+        pricingModel: generated.pricingModel || prev.pricingModel,
+        priceFcfa: generated.priceFcfa ?? prev.priceFcfa,
+        promoPriceFcfa: generated.promoPriceFcfa,
+        description: generated.description || prev.description,
+        level: generated.level || prev.level,
+        estimatedDuration: generated.estimatedDuration || prev.estimatedDuration,
+        modality: generated.modality || prev.modality,
+        locationOrPlatform: generated.locationOrPlatform || prev.locationOrPlatform,
+        promoBadge: generated.promoBadge || prev.promoBadge,
+        chapters: Array.isArray(generated.chapters) && generated.chapters.length > 0
+          ? generated.chapters
+          : prev.chapters,
+        images: prev.images.length > 0 ? prev.images : [suggestedCover],
+      }));
+      const generatedLessons = (generated.chapters || []).reduce(
+        (sum, ch) => sum + (ch.lessons?.length || 0),
+        0,
+      );
+      setAiSuccess(
+        `Cours structuré par l’IA : ${generated.chapters?.length || 0} chapitres et ${generatedLessons} leçons générés.`,
+      );
+    } catch {
+      setAiError('Connexion au service IA impossible.');
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  async function handleRefineWithAi() {
+    if (!aiRefineText.trim()) return;
+    setAiError('');
+    setAiSuccess('');
+    setAiLoading(true);
+    try {
+      const headers = { ...buildAuthHeaders('instructor'), ...(authHeaders || {}) };
+      const res = await fetch('/api/ai/refine-draft', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          kind: 'course',
+          draft,
+          instruction: aiRefineText.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        draft?: CourseWizardDraft & { coverKey?: string };
+        error?: string;
+      };
+      if (!res.ok || !data.draft) {
+        setAiError(data.error || 'Affinage IA impossible.');
+        return;
+      }
+      const refined = data.draft;
+      setDraft((prev) => ({
+        ...prev,
+        title: refined.title || prev.title,
+        category: refined.category || prev.category,
+        pricingModel: refined.pricingModel || prev.pricingModel,
+        priceFcfa: refined.priceFcfa ?? prev.priceFcfa,
+        promoPriceFcfa: refined.promoPriceFcfa,
+        description: refined.description || prev.description,
+        level: refined.level || prev.level,
+        estimatedDuration: refined.estimatedDuration || prev.estimatedDuration,
+        modality: refined.modality || prev.modality,
+        locationOrPlatform: refined.locationOrPlatform || prev.locationOrPlatform,
+        promoBadge: refined.promoBadge || prev.promoBadge,
+        chapters: Array.isArray(refined.chapters) && refined.chapters.length > 0
+          ? refined.chapters
+          : prev.chapters,
+      }));
+      setAiRefineText('');
+      setAiSuccess('Brouillon mis à jour selon vos instructions IA.');
+    } catch {
+      setAiError('Connexion au service IA impossible.');
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
   const steps: { id: 1 | 2 | 3 | 4; label: string }[] = [
     { id: 1, label: '1. Détails' },
     { id: 2, label: '2. Contenu & livraison' },
@@ -367,6 +507,142 @@ export const CourseCreatorWizard: React.FC<Props> = ({
           {formError}
         </div>
       )}
+
+      {/* Assistant IA Formateur */}
+      <div className="mx-6 mt-5 rounded-xl border border-orange-200 dark:border-orange-900/60 bg-orange-50/50 dark:bg-orange-950/20 overflow-hidden">
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
+              <BookOpen className="w-4 h-4" />
+            </div>
+            <span className="text-xs sm:text-sm font-bold text-gray-900 dark:text-gray-100">
+              Assistant IA — Concepteur de cours
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAiOpen((o) => !o)}
+            className="px-3 py-1.5 rounded-lg border border-orange-300 dark:border-orange-800 bg-white dark:bg-gray-900 text-xs font-semibold text-orange-700 dark:text-orange-300 hover:bg-orange-50 dark:hover:bg-orange-900/30 transition"
+          >
+            {aiOpen ? 'Masquer l’assistant' : 'Ouvrir l’assistant IA'}
+          </button>
+        </div>
+
+        {aiOpen && (
+          <div className="px-4 pb-4 pt-2 border-t border-orange-200/70 dark:border-orange-900/40 space-y-3">
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                'Cybersécurité & Cloud pour PME à Dakar',
+                'Comptabilité SYSCOHADA Révisée & Clôture',
+                'Leadership, Management & OKR B2B',
+                'Gestion Événementielle & Protocole VIP',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setAiPrompt(preset)}
+                  className="px-2.5 py-1 rounded-lg border border-orange-200 dark:border-orange-800 bg-white dark:bg-gray-900 hover:border-orange-400 text-[11px] font-medium text-gray-700 dark:text-gray-300"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={2}
+              value={aiPrompt}
+              onChange={(e) => setAiPrompt(e.target.value)}
+              placeholder="Décrivez le cours à créer (sujet, objectifs, public visé, durée ou tarif souhaité)..."
+              className="w-full px-3.5 py-2 text-xs sm:text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-xl focus:outline-none focus:border-orange-500"
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+              <div className="sm:col-span-5">
+                <input
+                  type="text"
+                  value={aiAudience}
+                  onChange={(e) => setAiAudience(e.target.value)}
+                  placeholder="Public cible (ex. Managers, DSI...)"
+                  aria-label="Public cible"
+                  className="w-full px-3 py-2 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <select
+                  value={aiChaptersCount}
+                  onChange={(e) => setAiChaptersCount(Number(e.target.value))}
+                  aria-label="Nombre de chapitres"
+                  className="w-full px-3 py-2 text-xs font-medium border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                >
+                  <option value={2}>2 chapitres</option>
+                  <option value={3}>3 chapitres</option>
+                  <option value={4}>4 chapitres</option>
+                  <option value={5}>5 chapitres</option>
+                </select>
+              </div>
+              <div className="sm:col-span-4 flex justify-end">
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => void handleGenerateWithAi()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 transition whitespace-nowrap"
+                >
+                  {aiLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Layers className="w-3.5 h-3.5" />
+                  )}
+                  {aiLoading ? 'Génération...' : 'Générer le cours'}
+                </button>
+              </div>
+            </div>
+
+            {(draft.title.trim() || totalLessons > 0) && (
+              <div className="pt-2 border-t border-orange-200/60 dark:border-orange-900/40 flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={aiRefineText}
+                  onChange={(e) => setAiRefineText(e.target.value)}
+                  placeholder="Affiner ce brouillon (ex. Ajoute un atelier pratique, passe en hybride...)"
+                  className="flex-1 px-3 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+                <button
+                  type="button"
+                  disabled={aiLoading || !aiRefineText.trim()}
+                  onClick={() => void handleRefineWithAi()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-orange-300 dark:border-orange-700 bg-white dark:bg-gray-900 hover:bg-orange-100 dark:hover:bg-orange-900/30 text-xs font-semibold text-orange-700 dark:text-orange-300 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Affiner
+                </button>
+              </div>
+            )}
+
+            {aiError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {aiError}
+              </div>
+            )}
+
+            {aiSuccess && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <Check className="w-4 h-4 shrink-0" />
+                  {aiSuccess}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="text-emerald-800 dark:text-emerald-200 underline whitespace-nowrap"
+                >
+                  Voir les chapitres
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Step Content */}
       <div className="p-6 sm:p-8 space-y-6">

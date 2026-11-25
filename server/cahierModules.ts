@@ -2,6 +2,7 @@ import type { Express, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import type {
   AttendanceEntry,
+  AttendanceQrCheckpoint,
   CommsOverviewPayload,
   DelegationRecord,
   DirectoryMemberRecord,
@@ -72,7 +73,30 @@ import type {
   WorkflowsOverviewPayload,
 } from '../src/types.js';
 import { store } from './db.js';
+import { getEmployeeAvatar } from './employeesModule.js';
 import { registerModulePersistence } from './persistence.js';
+
+function resolveUserAvatarUrl(userId?: string, email?: string): string | undefined {
+  if (!userId && !email) return undefined;
+  const fromEmp = userId ? getEmployeeAvatar(userId, email) : undefined;
+  if (fromEmp) return fromEmp;
+  const cleanEmail = email?.trim().toLowerCase();
+  const findMatch = <T extends { id: string; email: string; avatarUrl?: string }>(list: T[]) =>
+    list.find((u) => (userId && u.id === userId) || (cleanEmail && u.email.toLowerCase() === cleanEmail));
+
+  const m =
+    findMatch(store.intranetUsers) ||
+    findMatch(store.accountingUsers) ||
+    findMatch(store.learnerUsers) ||
+    findMatch(store.instructorUsers) ||
+    findMatch(store.providerUsers) ||
+    findMatch(store.superadminUsers);
+  if (m?.avatarUrl) return m.avatarUrl;
+  const hp = hrProfiles.find(
+    (p) => (userId && p.userId === userId) || (cleanEmail && p.email.toLowerCase() === cleanEmail),
+  );
+  return hp?.avatarUrl;
+}
 
 export interface ActiveActorContext {
   id: string;
@@ -407,6 +431,195 @@ const attendanceEntries: AttendanceEntry[] = [
     status: 'PRESENT',
   },
 ];
+
+interface AttendanceQrCheckpointInternal {
+  id: string;
+  code: string;
+  label: string;
+  siteName: string;
+  organizationId: string;
+  organizationName: string;
+  tokenVersion: number;
+  active: boolean;
+  checkpointSecret: string;
+  createdByName: string;
+  createdAt: string;
+  rotatedAt?: string;
+}
+
+const attendanceQrCheckpoints: AttendanceQrCheckpointInternal[] = [
+  {
+    id: 'qrpt-dkr-1',
+    code: 'TPD-DKR-01',
+    label: 'Accueil Siège Dakar Plateau',
+    siteName: 'Dakar Plateau',
+    organizationId: 'tpd-demo-intranet',
+    organizationName: 'Teranga Prestige Digital',
+    tokenVersion: 1,
+    active: true,
+    checkpointSecret: crypto.randomBytes(32).toString('hex'),
+    createdByName: 'Cheikh Tidiane Fall',
+    createdAt: '2026-11-01T08:00:00Z',
+  },
+  {
+    id: 'qrpt-cicad-2',
+    code: 'TPD-CICAD-02',
+    label: 'Antenne CICAD Diamniadio — Hall B',
+    siteName: 'Diamniadio',
+    organizationId: 'tpd-demo-intranet',
+    organizationName: 'Teranga Prestige Digital',
+    tokenVersion: 1,
+    active: true,
+    checkpointSecret: crypto.randomBytes(32).toString('hex'),
+    createdByName: 'Fatou Binetou Sarr',
+    createdAt: '2026-11-05T08:00:00Z',
+  },
+  {
+    id: 'qrpt-ths-3',
+    code: 'TPD-THS-03',
+    label: 'Campus Régional Thiès',
+    siteName: 'Thiès',
+    organizationId: 'tpd-demo-intranet',
+    organizationName: 'Teranga Prestige Digital',
+    tokenVersion: 1,
+    active: true,
+    checkpointSecret: crypto.randomBytes(32).toString('hex'),
+    createdByName: 'Cheikh Tidiane Fall',
+    createdAt: '2026-11-10T08:00:00Z',
+  },
+];
+
+function resolveCompanyOrgId(orgId: string): string {
+  return orgId === 'tpd-demo-accounting' ? 'tpd-demo-intranet' : orgId;
+}
+
+function extractQrTokenString(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('token=')) {
+    try {
+      const qIdx = trimmed.indexOf('?');
+      if (qIdx !== -1) {
+        const params = new URLSearchParams(trimmed.slice(qIdx + 1));
+        const t = params.get('token');
+        if (t) return t.trim();
+      }
+    } catch {
+      // ignore URL parse error and fall back to raw token
+    }
+  }
+  return trimmed;
+}
+
+function signAttendanceQrToken(cp: AttendanceQrCheckpointInternal): string {
+  const payloadObj = {
+    v: 1,
+    cid: cp.id,
+    org: cp.organizationId,
+    ver: cp.tokenVersion,
+    site: cp.siteName,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', cp.checkpointSecret)
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sigB64}`;
+}
+
+function verifyAttendanceQrToken(rawInput: string): {
+  valid: boolean;
+  checkpoint?: AttendanceQrCheckpointInternal;
+  error?: string;
+} {
+  const token = extractQrTokenString(rawInput);
+  if (!token || !token.includes('.')) {
+    return { valid: false, error: 'QR Code de pointage invalide ou mal formé.' };
+  }
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return { valid: false, error: 'Signature QR Code manquante ou invalide.' };
+  }
+  const [payloadB64, sigB64] = parts;
+  let parsed: { v?: number; cid?: string; org?: string; ver?: number } | null = null;
+  try {
+    parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      v?: number;
+      cid?: string;
+      org?: string;
+      ver?: number;
+    };
+  } catch {
+    return { valid: false, error: 'Contenu du QR Code illisible.' };
+  }
+
+  if (!parsed || parsed.v !== 1 || !parsed.cid || !parsed.org || typeof parsed.ver !== 'number') {
+    return { valid: false, error: 'Structure de jeton QR non reconnue.' };
+  }
+
+  const cp = attendanceQrCheckpoints.find((c) => c.id === parsed?.cid);
+  if (!cp) {
+    return { valid: false, error: 'Borne QR introuvable dans le registre de l’entreprise.' };
+  }
+
+  const expectedSig = crypto
+    .createHmac('sha256', cp.checkpointSecret)
+    .update(payloadB64)
+    .digest();
+  let providedSig: Buffer;
+  try {
+    providedSig = Buffer.from(sigB64, 'base64url');
+  } catch {
+    return { valid: false, error: 'Signature cryptographique invalide.' };
+  }
+
+  if (
+    expectedSig.length !== providedSig.length ||
+    !crypto.timingSafeEqual(expectedSig, providedSig)
+  ) {
+    return { valid: false, error: 'Signature du QR Code invalide ou falsifiée.' };
+  }
+
+  if (parsed.org !== cp.organizationId) {
+    return { valid: false, error: 'Organisation du QR Code non concordante.' };
+  }
+
+  if (parsed.ver !== cp.tokenVersion) {
+    return {
+      valid: false,
+      error: 'Ce QR Code a été révoqué et remplacé par une nouvelle version. Veuillez scanner le QR Code affiché sur site.',
+    };
+  }
+
+  if (!cp.active) {
+    return {
+      valid: false,
+      error: 'Ce QR Code de pointage est temporairement désactivé par les Ressources Humaines.',
+    };
+  }
+
+  return { valid: true, checkpoint: cp };
+}
+
+function toPublicQrCheckpoint(cp: AttendanceQrCheckpointInternal, todayIso: string): AttendanceQrCheckpoint {
+  return {
+    id: cp.id,
+    code: cp.code,
+    label: cp.label,
+    siteName: cp.siteName,
+    organizationId: cp.organizationId,
+    organizationName: cp.organizationName,
+    tokenVersion: cp.tokenVersion,
+    active: cp.active,
+    signedToken: signAttendanceQrToken(cp),
+    todayCheckInsCount: attendanceEntries.filter(
+      (a) => a.qrCheckpointId === cp.id && a.date === todayIso,
+    ).length,
+    createdByName: cp.createdByName,
+    createdAt: cp.createdAt,
+    rotatedAt: cp.rotatedAt,
+  };
+}
 
 const hrAttestations: HrAttestationRecord[] = [
   {
@@ -1972,15 +2185,11 @@ function pushNotification(params: {
 }
 
 function canManageHr(actor: ActiveActorContext): boolean {
-  return (
-    actor.space === 'superadmin' ||
-    (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role))
-  );
+  return actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role);
 }
 
 function canApproveWorkflows(actor: ActiveActorContext): boolean {
   return (
-    actor.space === 'superadmin' ||
     (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) ||
     (actor.space === 'accounting' && actor.role === 'ACCOUNTANT')
   );
@@ -2004,7 +2213,7 @@ function buildDirectoryMembers(actor: ActiveActorContext): DirectoryMemberRecord
         organizationId: u.organizationId,
         organizationName: u.organizationName,
         hidePersonalPhone: false,
-        avatarUrl: u.avatarUrl,
+        avatarUrl: resolveUserAvatarUrl(u.id, u.email) || u.avatarUrl,
       };
     }),
     ...store.accountingUsers.map((u) => ({
@@ -2021,7 +2230,7 @@ function buildDirectoryMembers(actor: ActiveActorContext): DirectoryMemberRecord
       organizationId: u.organizationId,
       organizationName: u.organizationName,
       hidePersonalPhone: u.role === 'READ_ONLY',
-      avatarUrl: u.avatarUrl,
+      avatarUrl: resolveUserAvatarUrl(u.id, u.email) || u.avatarUrl,
     })),
     ...store.instructorUsers.map((u) => ({
       userId: u.id,
@@ -2058,11 +2267,13 @@ function buildDirectoryMembers(actor: ActiveActorContext): DirectoryMemberRecord
     })),
   ];
 
-  if (actor.space === 'superadmin') return all;
   if (actor.space === 'intranet') {
     return all.filter((m) => m.space === 'intranet' || m.space === 'accounting' || m.space === 'instructor' || m.space === 'provider');
   }
-  return all.filter((m) => m.userId === actor.id || m.space === 'intranet' || m.space === actor.space);
+  if (actor.space === 'accounting' && actor.role !== 'READ_ONLY') {
+    return all.filter((m) => m.userId === actor.id || m.space === 'intranet' || m.space === 'accounting');
+  }
+  return all.filter((m) => m.userId === actor.id);
 }
 
 // --- Registration ---
@@ -2070,21 +2281,59 @@ function buildDirectoryMembers(actor: ActiveActorContext): DirectoryMemberRecord
 export function registerCahierModules(app: Express, deps: RegisterCahierDeps): void {
   const { getActiveActor, addAuditLog } = deps;
 
+  function requireBusinessActor(req: Request, res: Response): ActiveActorContext | null {
+    const actor = getActiveActor(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Authentification requise.' });
+      return null;
+    }
+    if (actor.space === 'superadmin') {
+      res.status(403).json({
+        error: 'Accès interdit au Superadmin : les données des entreprises, formateurs et prestataires sont isolées.',
+      });
+      return null;
+    }
+    return actor;
+  }
+
+  function requireInternalStaff(req: Request, res: Response): ActiveActorContext | null {
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return null;
+    const allowed =
+      actor.space === 'intranet' ||
+      (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role));
+    if (!allowed) {
+      res.status(403).json({
+        error: 'Accès réservé aux collaborateurs internes et à la direction comptable.',
+      });
+      return null;
+    }
+    return actor;
+  }
+
+  function requireOperationsActor(req: Request, res: Response): ActiveActorContext | null {
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return null;
+    if (actor.space !== 'intranet' || !['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+      res.status(403).json({
+        error: 'Module Courrier, Visiteurs & Ressources réservé au management et à la direction intranet.',
+      });
+      return null;
+    }
+    return actor;
+  }
+
   // =========================================================================
   // 1. MODULE RH, CONGÉS, POINTAGE & ATTESTATIONS (EF-030 à EF-044)
   // =========================================================================
   function buildHrOverview(actor: ActiveActorContext): HrOverviewPayload {
     const canManage = canManageHr(actor);
-    let visibleProfiles = hrProfiles;
-    if (actor.space !== 'superadmin') {
-      if (canManage) {
-        visibleProfiles = hrProfiles.filter(
-          (p) => p.organizationId === actor.organizationId || p.userId === actor.id,
-        );
-      } else {
-        visibleProfiles = hrProfiles.filter((p) => p.userId === actor.id);
-      }
-    }
+    const actorCompanyOrgId = resolveCompanyOrgId(actor.organizationId);
+    let visibleProfiles = canManage
+      ? hrProfiles.filter(
+          (p) => resolveCompanyOrgId(p.organizationId) === actorCompanyOrgId || p.userId === actor.id,
+        )
+      : hrProfiles.filter((p) => p.userId === actor.id);
 
     // Ensure non-seeded users still get a dynamic profile & leave balance
     let ownProfile = hrProfiles.find((p) => p.userId === actor.id) || null;
@@ -2118,19 +2367,34 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       if (!canManage) visibleProfiles = [ownProfile];
     }
 
+    const visibleProfilesWithAvatars = visibleProfiles.map((p) => ({
+      ...p,
+      avatarUrl: resolveUserAvatarUrl(p.userId, p.email) || p.avatarUrl,
+    }));
+    const ownProfileWithAvatar = ownProfile
+      ? { ...ownProfile, avatarUrl: resolveUserAvatarUrl(ownProfile.userId, ownProfile.email) || ownProfile.avatarUrl }
+      : null;
+
     const visibleUserIds = new Set(visibleProfiles.map((p) => p.userId));
     const balances = leaveBalances.filter((b) => visibleUserIds.has(b.userId));
-    const visibleLeaves = leaveRequests.filter((r) => visibleUserIds.has(r.userId));
-    const visibleAttendance = attendanceEntries.filter((a) => visibleUserIds.has(a.userId));
-    const visibleAttestations = hrAttestations.filter((a) => visibleUserIds.has(a.userId));
+    const visibleLeaves = leaveRequests
+      .filter((r) => visibleUserIds.has(r.userId))
+      .map((r) => ({ ...r, userAvatarUrl: resolveUserAvatarUrl(r.userId) }));
+    const visibleAttendance = attendanceEntries
+      .filter((a) => visibleUserIds.has(a.userId))
+      .map((a) => ({ ...a, userAvatarUrl: resolveUserAvatarUrl(a.userId) }));
+    const visibleAttestations = hrAttestations
+      .filter((a) => visibleUserIds.has(a.userId))
+      .map((a) => ({ ...a, userAvatarUrl: resolveUserAvatarUrl(a.userId) }));
 
     const alerts: HrAlertItem[] = [];
-    for (const p of visibleProfiles) {
+    for (const p of visibleProfilesWithAvatars) {
       if (p.contractEndDate) {
         alerts.push({
           id: `al-cdd-${p.userId}`,
           userId: p.userId,
           userName: p.name,
+          userAvatarUrl: p.avatarUrl,
           category: 'FIN_CDD',
           dueDate: p.contractEndDate,
           severity: 'WARNING',
@@ -2142,6 +2406,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
           id: `al-med-${p.userId}`,
           userId: p.userId,
           userName: p.name,
+          userAvatarUrl: p.avatarUrl,
           category: 'VISITE_MEDICALE',
           dueDate: p.medicalVisitDate,
           severity: 'INFO',
@@ -2151,9 +2416,16 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     }
 
     const todayIso = new Date().toISOString().slice(0, 10);
+    const companyOrgId = resolveCompanyOrgId(actor.organizationId);
+    const visibleCheckpoints = canManage
+      ? attendanceQrCheckpoints
+          .filter((cp) => resolveCompanyOrgId(cp.organizationId) === companyOrgId)
+          .map((cp) => toPublicQrCheckpoint(cp, todayIso))
+      : [];
+
     return {
-      profiles: visibleProfiles,
-      ownProfile,
+      profiles: visibleProfilesWithAvatars,
+      ownProfile: ownProfileWithAvatar,
       leaveRules,
       holidays: senegalHolidays,
       balances,
@@ -2161,6 +2433,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       attendance: visibleAttendance,
       attestations: visibleAttestations,
       alerts,
+      qrCheckpoints: visibleCheckpoints,
       canManageTeam: canManage,
       stats: {
         headcount: visibleProfiles.length,
@@ -2175,8 +2448,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/hr/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     return res.json(buildHrOverview(actor));
   });
 
@@ -2207,10 +2480,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     let canViewLeaveReasons = false;
     let canViewPendingLeaves = false;
 
-    if (
-      actor.space === 'superadmin' ||
-      (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'DIRECTION'))
-    ) {
+    if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'DIRECTION')) {
       permissionScope = 'FULL_ORG';
       permissionTitle = 'Direction & Administration RH — Visibilité intégrale';
       permissionDescription =
@@ -2259,6 +2529,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
         jobTitle: p.jobTitle,
         department: p.department,
         site: p.site,
+        avatarUrl: resolveUserAvatarUrl(p.userId),
         isSelf: p.userId === actor.id,
       });
     };
@@ -2355,6 +2626,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
           id: leave.id,
           userId: leave.userId,
           userName: leave.userName,
+          userAvatarUrl: resolveUserAvatarUrl(leave.userId),
           department: leave.department,
           site: leave.site,
           startDate: leave.startDate,
@@ -2377,6 +2649,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
           id: leave.id,
           userId: leave.userId,
           userName: leave.userName,
+          userAvatarUrl: resolveUserAvatarUrl(leave.userId),
           department: leave.department,
           site: leave.site,
           startDate: leave.startDate,
@@ -2400,6 +2673,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
         id: leave.id,
         userId: leave.userId,
         userName: leave.userName,
+        userAvatarUrl: resolveUserAvatarUrl(leave.userId),
         department: leave.department,
         site: leave.site,
         startDate: leave.startDate,
@@ -2426,14 +2700,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/planning/shared-availability', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     return res.json(buildSharedAvailability(actor));
   });
 
   app.post('/api/hr/leaves', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const body = req.body as {
       leaveType?: LeaveTypeCode;
       startDate?: string;
@@ -2523,8 +2797,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/hr/leaves/:id/decision', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const leave = leaveRequests.find((l) => l.id === req.params.id);
     if (!leave) return res.status(404).json({ error: 'Demande de congé introuvable.' });
 
@@ -2575,8 +2849,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/hr/attendance/clock', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const body = req.body as {
       action: 'IN' | 'OUT';
       site?: string;
@@ -2612,9 +2886,316 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     return res.status(201).json(buildHrOverview(actor));
   });
 
-  app.post('/api/hr/attestations', (req: Request, res: Response) => {
+  app.get('/api/public/attendance/qr-resolve', (req: Request, res: Response) => {
+    const rawToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const check = verifyAttendanceQrToken(rawToken);
+    if (!check.valid || !check.checkpoint) {
+      return res.status(400).json({
+        valid: false,
+        error: check.error || 'QR Code de pointage invalide.',
+      });
+    }
+
+    const cp = check.checkpoint;
     const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const isInternalEmployee =
+      Boolean(actor) &&
+      (actor!.space === 'intranet' ||
+        (actor!.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor!.role)));
+
+    let employeePayload:
+      | {
+          userId: string;
+          name: string;
+          email: string;
+          role: string;
+          space: ActiveActorContext['space'];
+          organizationId: string;
+          organizationName: string;
+          matricule?: string;
+          jobTitle?: string;
+          department?: string;
+          avatarUrl?: string;
+        }
+      | undefined;
+    let sameOrganization = false;
+    let activeShift: AttendanceEntry | null = null;
+    let recentEntries: AttendanceEntry[] = [];
+
+    if (actor) {
+      const hrProf = hrProfiles.find((p) => p.userId === actor.id);
+      const avatarUrl = resolveUserAvatarUrl(actor.id, actor.email);
+      sameOrganization =
+        isInternalEmployee &&
+        resolveCompanyOrgId(actor.organizationId) === resolveCompanyOrgId(cp.organizationId);
+      employeePayload = {
+        userId: actor.id,
+        name: actor.name,
+        email: actor.email,
+        role: actor.role,
+        space: actor.space,
+        organizationId: actor.organizationId,
+        organizationName: actor.organizationName,
+        matricule: hrProf?.matricule,
+        jobTitle: hrProf?.jobTitle,
+        department: hrProf?.department,
+        avatarUrl,
+      };
+      if (sameOrganization) {
+        const myEntries = attendanceEntries
+          .filter((a) => a.userId === actor.id)
+          .map((a) => ({ ...a, userAvatarUrl: avatarUrl }));
+        activeShift = myEntries.find((a) => !a.checkOutTime) || null;
+        recentEntries = myEntries.slice(0, 6);
+      }
+    }
+
+    return res.json({
+      valid: true,
+      checkpoint: {
+        id: cp.id,
+        code: cp.code,
+        label: cp.label,
+        siteName: cp.siteName,
+        organizationId: cp.organizationId,
+        organizationName: cp.organizationName,
+        tokenVersion: cp.tokenVersion,
+        active: cp.active,
+      },
+      employee: employeePayload,
+      sameOrganization,
+      activeShift,
+      recentEntries,
+    });
+  });
+
+  app.post('/api/hr/attendance/qr-clock', (req: Request, res: Response) => {
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
+
+    const body = req.body as {
+      token?: string;
+      action?: 'IN' | 'OUT';
+      status?: 'PRESENT' | 'RETARD' | 'TELETRAVAIL';
+      note?: string;
+    };
+
+    const check = verifyAttendanceQrToken(String(body.token || ''));
+    if (!check.valid || !check.checkpoint) {
+      return res.status(400).json({
+        error: check.error || 'QR Code invalide ou expiré. Veuillez scanner le QR Code officiel.',
+      });
+    }
+
+    const cp = check.checkpoint;
+    if (resolveCompanyOrgId(actor.organizationId) !== resolveCompanyOrgId(cp.organizationId)) {
+      return res.status(403).json({
+        error: `Accès refusé : ce QR Code appartient à ${cp.organizationName}. Veuillez vous connecter avec un compte employé de cette entreprise.`,
+      });
+    }
+
+    const action = body.action === 'OUT' ? 'OUT' : 'IN';
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    const cleanNote = typeof body.note === 'string' ? body.note.trim().slice(0, 240) : '';
+
+    if (action === 'OUT') {
+      const existing = attendanceEntries.find((a) => a.userId === actor.id && !a.checkOutTime);
+      if (!existing) {
+        return res.status(400).json({
+          error: 'Aucun pointage d’arrivée ouvert à clôturer pour le moment.',
+        });
+      }
+      existing.checkOutTime = nowTime;
+      if (cleanNote) {
+        existing.note = existing.note ? `${existing.note} · Sortie: ${cleanNote}` : `Sortie: ${cleanNote}`;
+      }
+      addAuditLog({
+        actorId: actor.id,
+        actorName: actor.name,
+        actorSpace: actor.space,
+        action: 'HR_QR_ATTENDANCE_OUT',
+        target: cp.code,
+        details: `Sortie pointée via QR (${cp.siteName}) à ${nowTime}`,
+        severity: 'INFO',
+      });
+      const myEntries = attendanceEntries.filter((a) => a.userId === actor.id);
+      return res.json({
+        entry: existing,
+        activeShift: null,
+        recentEntries: myEntries.slice(0, 6),
+        checkpoint: {
+          id: cp.id,
+          code: cp.code,
+          label: cp.label,
+          siteName: cp.siteName,
+          organizationName: cp.organizationName,
+        },
+      });
+    }
+
+    const alreadyOpen = attendanceEntries.find((a) => a.userId === actor.id && !a.checkOutTime);
+    if (alreadyOpen) {
+      return res.status(400).json({
+        error: `Vous êtes déjà en poste depuis ${alreadyOpen.checkInTime} (${alreadyOpen.site}). Pointez votre sortie avant un nouveau pointage d’arrivée.`,
+      });
+    }
+
+    const allowedStatuses = new Set(['PRESENT', 'RETARD', 'TELETRAVAIL']);
+    const resolvedStatus = allowedStatuses.has(String(body.status))
+      ? (body.status as 'PRESENT' | 'RETARD' | 'TELETRAVAIL')
+      : 'PRESENT';
+
+    const entry: AttendanceEntry = {
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      userId: actor.id,
+      userName: actor.name,
+      organizationId: actor.organizationId,
+      date: todayIso,
+      checkInTime: nowTime,
+      site: cp.siteName,
+      mode: 'QR_SITE',
+      overtimeHours: 0,
+      status: resolvedStatus,
+      note: cleanNote || `Pointage QR · ${cp.label}`,
+      qrCheckpointId: cp.id,
+      qrCheckpointCode: cp.code,
+      verifiedViaQr: true,
+    };
+    attendanceEntries.unshift(entry);
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'HR_QR_ATTENDANCE_IN',
+      target: cp.code,
+      details: `Arrivée pointée via QR (${cp.siteName}) à ${nowTime}`,
+      severity: 'INFO',
+    });
+
+    const myEntries = attendanceEntries.filter((a) => a.userId === actor.id);
+    return res.status(201).json({
+      entry,
+      activeShift: entry,
+      recentEntries: myEntries.slice(0, 6),
+      checkpoint: {
+        id: cp.id,
+        code: cp.code,
+        label: cp.label,
+        siteName: cp.siteName,
+        organizationName: cp.organizationName,
+      },
+    });
+  });
+
+  app.post('/api/hr/attendance/qr-checkpoints', (req: Request, res: Response) => {
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
+    if (!canManageHr(actor)) {
+      return res.status(403).json({ error: 'Gestion des QR Codes réservée à la Direction / RH.' });
+    }
+
+    const body = req.body as { siteName?: string; label?: string };
+    const siteName = typeof body.siteName === 'string' ? body.siteName.trim().slice(0, 100) : '';
+    const label = typeof body.label === 'string' ? body.label.trim().slice(0, 140) : '';
+    if (!siteName || !label) {
+      return res.status(400).json({ error: 'Nom du site et libellé de la borne QR requis.' });
+    }
+
+    const companyOrgId = resolveCompanyOrgId(actor.organizationId);
+    const shortSite =
+      siteName
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '')
+        .slice(0, 4) || 'SITE';
+    const seq = String(attendanceQrCheckpoints.length + 1).padStart(2, '0');
+    const cp: AttendanceQrCheckpointInternal = {
+      id: `qrpt-${Date.now()}`,
+      code: `TPD-${shortSite}-${seq}`,
+      label,
+      siteName,
+      organizationId: companyOrgId,
+      organizationName: actor.organizationName || 'Teranga Prestige Digital',
+      tokenVersion: 1,
+      active: true,
+      checkpointSecret: crypto.randomBytes(32).toString('hex'),
+      createdByName: actor.name,
+      createdAt: new Date().toISOString(),
+    };
+    attendanceQrCheckpoints.unshift(cp);
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'HR_QR_CHECKPOINT_CREATED',
+      target: cp.code,
+      details: `${cp.label} (${cp.siteName})`,
+      severity: 'INFO',
+    });
+
+    return res.status(201).json(buildHrOverview(actor));
+  });
+
+  app.post('/api/hr/attendance/qr-checkpoints/:id/rotate', (req: Request, res: Response) => {
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
+    if (!canManageHr(actor)) {
+      return res.status(403).json({ error: 'Action réservée à la Direction / RH.' });
+    }
+
+    const cp = attendanceQrCheckpoints.find((c) => c.id === req.params.id);
+    if (!cp || resolveCompanyOrgId(cp.organizationId) !== resolveCompanyOrgId(actor.organizationId)) {
+      return res.status(404).json({ error: 'Borne QR introuvable.' });
+    }
+
+    cp.tokenVersion += 1;
+    cp.checkpointSecret = crypto.randomBytes(32).toString('hex');
+    cp.rotatedAt = new Date().toISOString();
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'HR_QR_CHECKPOINT_ROTATED',
+      target: cp.code,
+      details: `Nouvelle version v${cp.tokenVersion} — anciens QR révoqués.`,
+      severity: 'WARNING',
+    });
+
+    return res.json(buildHrOverview(actor));
+  });
+
+  app.patch('/api/hr/attendance/qr-checkpoints/:id/toggle', (req: Request, res: Response) => {
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
+    if (!canManageHr(actor)) {
+      return res.status(403).json({ error: 'Action réservée à la Direction / RH.' });
+    }
+
+    const cp = attendanceQrCheckpoints.find((c) => c.id === req.params.id);
+    if (!cp || resolveCompanyOrgId(cp.organizationId) !== resolveCompanyOrgId(actor.organizationId)) {
+      return res.status(404).json({ error: 'Borne QR introuvable.' });
+    }
+
+    cp.active = !cp.active;
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: cp.active ? 'HR_QR_CHECKPOINT_ENABLED' : 'HR_QR_CHECKPOINT_DISABLED',
+      target: cp.code,
+      details: `${cp.label} (${cp.active ? 'actif' : 'suspendu'})`,
+      severity: 'INFO',
+    });
+
+    return res.json(buildHrOverview(actor));
+  });
+
+  app.post('/api/hr/attestations', (req: Request, res: Response) => {
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const body = req.body as { type?: 'TRAVAIL' | 'CONGE' | 'SALAIRE' | 'STAGE' };
     const attestation: HrAttestationRecord = {
       id: `ats-${Date.now()}`,
@@ -2635,26 +3216,31 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   // =========================================================================
   function buildWorkflowsOverview(actor: ActiveActorContext): WorkflowsOverviewPayload {
     const canApprove = canApproveWorkflows(actor);
-    const canConfigure =
-      actor.space === 'superadmin' ||
-      (actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role));
+    const canConfigure = actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role);
 
-    const requests = workflowInstances.filter((r) => {
-      if (actor.space === 'superadmin') return true;
-      if (canApprove) {
-        return r.organizationId === actor.organizationId || r.requesterId === actor.id || r.space === 'intranet';
-      }
-      return r.requesterId === actor.id;
-    });
+    const requests = workflowInstances
+      .filter((r) => {
+        if (canApprove) {
+          return r.organizationId === actor.organizationId || r.requesterId === actor.id || r.space === 'intranet';
+        }
+        return r.requesterId === actor.id;
+      })
+      .map((r) => ({
+        ...r,
+        requesterAvatarUrl: resolveUserAvatarUrl(r.requesterId),
+        comments: r.comments.map((c) => ({
+          ...c,
+          authorAvatarUrl: resolveUserAvatarUrl(c.authorId),
+        })),
+      }));
 
     const inboxRequests = canApprove
       ? requests.filter((r) => r.status === 'EN_ATTENTE' || r.status === 'COMPLEMENT_REQUIS')
       : [];
 
-    const orgDelegations =
-      actor.space === 'superadmin'
-        ? delegations
-        : delegations.filter((d) => d.organizationId === actor.organizationId || d.delegatorUserId === actor.id || d.delegateUserId === actor.id);
+    const orgDelegations = delegations.filter(
+      (d) => d.organizationId === actor.organizationId || d.delegatorUserId === actor.id || d.delegateUserId === actor.id,
+    );
 
     return {
       templates: formTemplates,
@@ -2673,14 +3259,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/workflows/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     return res.json(buildWorkflowsOverview(actor));
   });
 
   app.post('/api/workflows/requests', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const body = req.body as {
       templateId?: string;
       title?: string;
@@ -2744,8 +3330,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/workflows/requests/:id/action', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const wf = workflowInstances.find((w) => w.id === req.params.id);
     if (!wf) return res.status(404).json({ error: 'Demande introuvable.' });
 
@@ -2803,8 +3389,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/workflows/requests/batch-approve', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     if (!canApproveWorkflows(actor)) return res.status(403).json({ error: 'Validation par lot réservée aux valideurs.' });
 
     const body = req.body as { ids?: string[]; comment?: string };
@@ -2837,8 +3423,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/workflows/requests/:id/comments', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const wf = workflowInstances.find((w) => w.id === req.params.id);
     if (!wf) return res.status(404).json({ error: 'Demande introuvable.' });
     const body = req.body as { content?: string; visibility?: 'PUBLIC' | 'INTERNE_VALIDEURS' };
@@ -2855,8 +3441,11 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/workflows/templates', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
+    if (actor.space !== 'intranet' || !['OWNER', 'DIRECTION'].includes(actor.role)) {
+      return res.status(403).json({ error: 'Création de modèles réservée à la Direction Intranet.' });
+    }
     const body = req.body as Partial<DynamicFormTemplate>;
     if (!body.title?.trim()) return res.status(400).json({ error: 'Titre du modèle requis.' });
     const tpl: DynamicFormTemplate = {
@@ -2880,8 +3469,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/workflows/delegations', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const body = req.body as { delegateName?: string; startDate?: string; endDate?: string; scope?: string };
     if (!body.delegateName?.trim() || !body.startDate || !body.endDate) {
       return res.status(400).json({ error: 'Suppléant et période requis.' });
@@ -2904,17 +3493,26 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   // =========================================================================
   // 3. MODULE GED & DOCUMENTS (EF-110 à EF-119)
   // =========================================================================
+  function canAccessGedDoc(actor: ActiveActorContext, d: GedDocumentRecord): boolean {
+    if (d.targetUserId === actor.id || d.ownerUserId === actor.id) return true;
+    if (d.classification === 'PUBLIC') return true;
+    if (d.classification === 'SECRET') {
+      return actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role);
+    }
+    if (actor.space === 'intranet') return d.organizationId === actor.organizationId || d.organizationId === 'global';
+    if (actor.space === 'accounting') {
+      return (
+        d.organizationId === 'tpd-demo-accounting' ||
+        d.organizationId === 'tpd-demo-intranet' ||
+        d.organizationId === 'global'
+      );
+    }
+    return d.organizationId === actor.organizationId || d.organizationId === 'global';
+  }
+
   function buildGedOverview(actor: ActiveActorContext): GedOverviewPayload {
-    const canManage = canManageHr(actor) || actor.space === 'accounting' || actor.space === 'instructor';
-    const docs = gedDocuments.filter((d) => {
-      if (actor.space === 'superadmin') return true;
-      if (d.targetUserId === actor.id || d.ownerUserId === actor.id) return true;
-      if (d.classification === 'PUBLIC') return true;
-      if (d.classification === 'SECRET') return false;
-      if (actor.space === 'intranet') return d.organizationId === actor.organizationId || d.organizationId === 'global';
-      if (actor.space === 'accounting') return d.organizationId === 'tpd-demo-accounting' || d.organizationId === 'global';
-      return d.organizationId === actor.organizationId || d.organizationId === 'global';
-    });
+    const canManage = canManageHr(actor) || (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role));
+    const docs = gedDocuments.filter((d) => canAccessGedDoc(actor, d));
 
     const pendingAck = docs.filter(
       (d) => d.requiresAcknowledgement && !d.acknowledgedByIds.includes(actor.id),
@@ -2934,14 +3532,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/ged/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     return res.json(buildGedOverview(actor));
   });
 
   app.post('/api/ged/documents', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const body = req.body as {
       title?: string;
       folderId?: string;
@@ -3032,10 +3630,11 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/ged/documents/:id/version', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const doc = gedDocuments.find((d) => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
+    if (!canAccessGedDoc(actor, doc)) return res.status(403).json({ error: 'Accès refusé à ce document.' });
     const body = req.body as {
       changeNote?: string;
       fileName?: string;
@@ -3084,10 +3683,11 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.get('/api/ged/documents/:id/download', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const doc = gedDocuments.find((d) => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
+    if (!canAccessGedDoc(actor, doc)) return res.status(403).json({ error: 'Accès refusé à ce document.' });
 
     const requestedVersion = Number(req.query.version || doc.currentVersion);
     const isInline = req.query.inline === '1';
@@ -3124,10 +3724,11 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/ged/documents/:id/sign', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const doc = gedDocuments.find((d) => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
+    if (!canAccessGedDoc(actor, doc)) return res.status(403).json({ error: 'Accès refusé à ce document.' });
     doc.signedByName = actor.name;
     doc.signedAt = new Date().toISOString();
     doc.updatedAt = doc.signedAt;
@@ -3144,10 +3745,11 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/ged/documents/:id/acknowledge', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const doc = gedDocuments.find((d) => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
+    if (!canAccessGedDoc(actor, doc)) return res.status(403).json({ error: 'Accès refusé à ce document.' });
     if (!doc.acknowledgedByIds.includes(actor.id)) {
       doc.acknowledgedByIds.push(actor.id);
     }
@@ -3155,19 +3757,21 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/ged/documents/:id/checkout', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const doc = gedDocuments.find((d) => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
+    if (!canAccessGedDoc(actor, doc)) return res.status(403).json({ error: 'Accès refusé à ce document.' });
     doc.checkedOutBy = doc.checkedOutBy ? undefined : actor.name;
     return res.json(buildGedOverview(actor));
   });
 
   app.post('/api/ged/documents/:id/share', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const doc = gedDocuments.find((d) => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
+    if (!canAccessGedDoc(actor, doc)) return res.status(403).json({ error: 'Accès refusé à ce document.' });
     const exp = new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 10);
     doc.shareLinks.unshift({
       id: `sh-${Date.now()}`,
@@ -3185,9 +3789,9 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   function buildCommsOverview(actor: ActiveActorContext): CommsOverviewPayload {
     const canPublish = canManageHr(actor);
     const directory = buildDirectoryMembers(actor);
-    const memos = officialMemos.filter(
-      (m) => actor.space === 'superadmin' || m.organizationId === 'global' || m.organizationId === actor.organizationId,
-    );
+    const memos = officialMemos
+      .filter((m) => m.organizationId === 'global' || m.organizationId === actor.organizationId)
+      .map((m) => ({ ...m, authorAvatarUrl: resolveUserAvatarUrl(m.authorId) }));
     const unreadRequired = memos.filter(
       (m) => m.status === 'PUBLIEE' && m.requiresAck && !m.readByUserIds.includes(actor.id),
     ).length;
@@ -3207,14 +3811,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/comms/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     return res.json(buildCommsOverview(actor));
   });
 
   app.post('/api/comms/memos', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     if (!canManageHr(actor)) return res.status(403).json({ error: 'Publication réservée à la direction / management.' });
     const body = req.body as {
       title?: string;
@@ -3265,8 +3869,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/comms/memos/:id/read', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const memo = officialMemos.find((m) => m.id === req.params.id);
     if (!memo) return res.status(404).json({ error: 'Note introuvable.' });
     if (!memo.readByUserIds.includes(actor.id)) {
@@ -3276,8 +3880,9 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/comms/memos/:id/remind', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
+    if (!canManageHr(actor)) return res.status(403).json({ error: 'Relance réservée au management / direction.' });
     const memo = officialMemos.find((m) => m.id === req.params.id);
     if (!memo) return res.status(404).json({ error: 'Note introuvable.' });
     memo.lastReminderAt = new Date().toISOString();
@@ -3285,8 +3890,9 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/comms/polls', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
+    if (!canManageHr(actor)) return res.status(403).json({ error: 'Création de sondage réservée au management / direction.' });
     const body = req.body as { question?: string; description?: string; options?: string[]; anonymous?: boolean };
     if (!body.question?.trim() || !Array.isArray(body.options) || body.options.length < 2) {
       return res.status(400).json({ error: 'Question et au moins 2 choix requis.' });
@@ -3307,8 +3913,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/comms/polls/:id/vote', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     const poll = internalPolls.find((p) => p.id === req.params.id);
     if (!poll) return res.status(404).json({ error: 'Sondage introuvable.' });
     if (poll.votedUserIds.includes(actor.id)) {
@@ -3344,9 +3950,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   function buildNotificationsOverview(actor: ActiveActorContext): NotificationsOverviewPayload {
-    const mine = notificationsList.filter(
-      (n) => actor.space === 'superadmin' || n.userId === actor.id,
-    );
+    const mine = notificationsList.filter((n) => n.userId === actor.id);
     return {
       notifications: mine,
       unreadCount: mine.filter((n) => !n.read).length,
@@ -3361,26 +3965,26 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/notifications/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     return res.json(buildNotificationsOverview(actor));
   });
 
   app.patch('/api/notifications/:id/read', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     const ntf = notificationsList.find((n) => n.id === req.params.id);
-    if (ntf && (ntf.userId === actor.id || actor.space === 'superadmin')) {
+    if (ntf && ntf.userId === actor.id) {
       ntf.read = true;
     }
     return res.json(buildNotificationsOverview(actor));
   });
 
   app.post('/api/notifications/read-all', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     for (const n of notificationsList) {
-      if (actor.space === 'superadmin' || n.userId === actor.id) {
+      if (n.userId === actor.id) {
         n.read = true;
       }
     }
@@ -3388,8 +3992,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.put('/api/notifications/preferences', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     const body = req.body as Partial<NotificationPreferences>;
     const current = getPrefsForUser(actor.id);
     Object.assign(current, {
@@ -3409,10 +4013,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   // 6. ADMINISTRATION ORGANISATION, MARQUE BLANCHE & API (EF-170 à EF-177)
   // =========================================================================
   function canEditOrgAdmin(actor: ActiveActorContext): boolean {
-    return (
-      actor.space === 'superadmin' ||
-      (actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role))
-    );
+    return actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role);
   }
 
   function buildOrgAdminOverview(actor: ActiveActorContext): OrgAdminOverviewPayload {
@@ -3428,16 +4029,19 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/org-admin/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
+    if (!canEditOrgAdmin(actor)) {
+      return res.status(403).json({ error: 'Administration organisation réservée à la Direction Intranet.' });
+    }
     return res.json(buildOrgAdminOverview(actor));
   });
 
   app.put('/api/org-admin/theme', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     if (!canEditOrgAdmin(actor)) {
-      return res.status(403).json({ error: 'Droits Direction ou Superadmin requis.' });
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
     }
     const theme = getOrInitTheme(actor.organizationId, actor.organizationName);
     const body = req.body as Partial<OrgThemeConfig>;
@@ -3467,10 +4071,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.put('/api/org-admin/modules', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     if (!canEditOrgAdmin(actor)) {
-      return res.status(403).json({ error: 'Droits Direction ou Superadmin requis.' });
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
     }
     const theme = getOrInitTheme(actor.organizationId, actor.organizationName);
     const body = req.body as { enabledModules?: string[] };
@@ -3481,10 +4085,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/org-admin/units', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     if (!canEditOrgAdmin(actor)) {
-      return res.status(403).json({ error: 'Droits Direction ou Superadmin requis.' });
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
     }
     const body = req.body as { name?: string; type?: OrgUnitNode['type']; leadName?: string; site?: string; headcount?: number };
     if (!body.name?.trim()) return res.status(400).json({ error: 'Nom de l’entité requis.' });
@@ -3501,10 +4105,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/org-admin/tokens', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     if (!canEditOrgAdmin(actor)) {
-      return res.status(403).json({ error: 'Droits Direction ou Superadmin requis.' });
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
     }
     const body = req.body as { label?: string; scopes?: string[] };
     if (!body.label?.trim()) return res.status(400).json({ error: 'Libellé du jeton requis.' });
@@ -3521,10 +4125,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/org-admin/tokens/:id/revoke', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     if (!canEditOrgAdmin(actor)) {
-      return res.status(403).json({ error: 'Droits Direction ou Superadmin requis.' });
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
     }
     const tok = orgTokens.find((t) => t.id === req.params.id);
     if (tok) tok.revoked = true;
@@ -3532,10 +4136,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/org-admin/webhooks', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     if (!canEditOrgAdmin(actor)) {
-      return res.status(403).json({ error: 'Droits Direction ou Superadmin requis.' });
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
     }
     const body = req.body as { url?: string; events?: string[] };
     if (!body.url?.trim()) return res.status(400).json({ error: 'URL webhook requise.' });
@@ -3551,10 +4155,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/org-admin/backups', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
     if (!canEditOrgAdmin(actor)) {
-      return res.status(403).json({ error: 'Droits Direction ou Superadmin requis.' });
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
     }
     orgBackups.unshift({
       id: `bkp-${Date.now()}`,
@@ -3585,14 +4189,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/operations/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireOperationsActor(req, res);
+    if (!actor) return;
     return res.json(buildOperationsOverview());
   });
 
   app.post('/api/operations/mail', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireOperationsActor(req, res);
+    if (!actor) return;
     const body = req.body as {
       direction?: InstitutionalMailDirection;
       subject?: string;
@@ -3624,8 +4228,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/operations/mail/:id/status', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireOperationsActor(req, res);
+    if (!actor) return;
     const mail = institutionalMail.find((m) => m.id === req.params.id);
     if (!mail) return res.status(404).json({ error: 'Courrier introuvable.' });
     const body = req.body as { status: InstitutionalMailRecord['status'] };
@@ -3634,8 +4238,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/operations/visitors', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireOperationsActor(req, res);
+    if (!actor) return;
     const body = req.body as {
       visitorName?: string;
       organization?: string;
@@ -3661,8 +4265,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/operations/visitors/:id/checkout', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireOperationsActor(req, res);
+    if (!actor) return;
     const vis = visitorLogs.find((v) => v.id === req.params.id);
     if (!vis) return res.status(404).json({ error: 'Visiteur introuvable.' });
     vis.status = 'SORTI';
@@ -3671,8 +4275,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/operations/bookings', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireOperationsActor(req, res);
+    if (!actor) return;
     const body = req.body as {
       resourceName?: string;
       date?: string;
@@ -3749,8 +4353,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
 
   app.post('/api/superadmin/tenants', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'superadmin') {
-      return res.status(403).json({ error: 'Accès réservé au Superadmin Teranga.' });
+    if (!actor || actor.space !== 'superadmin' || actor.role !== 'SUPERADMIN') {
+      return res.status(403).json({ error: 'Création de tenant réservée au rôle SUPERADMIN.' });
     }
     const body = req.body as {
       name?: string;
@@ -3815,8 +4419,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
 
   app.patch('/api/superadmin/tenants/:id', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'superadmin') {
-      return res.status(403).json({ error: 'Accès réservé au Superadmin Teranga.' });
+    if (!actor || actor.space !== 'superadmin' || actor.role !== 'SUPERADMIN') {
+      return res.status(403).json({ error: 'Modification de tenant réservée au rôle SUPERADMIN.' });
     }
     const tenant = tenantsList.find((t) => t.id === req.params.id);
     if (!tenant) return res.status(404).json({ error: 'Organisation introuvable.' });
@@ -3851,8 +4455,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
 
   app.post('/api/superadmin/invoices/:id/pay', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
-    if (!actor || actor.space !== 'superadmin') {
-      return res.status(403).json({ error: 'Accès réservé au Superadmin Teranga.' });
+    if (!actor || actor.space !== 'superadmin' || actor.role !== 'SUPERADMIN') {
+      return res.status(403).json({ error: 'Encaissement SaaS réservé au rôle SUPERADMIN.' });
     }
     const inv = tenantInvoices.find((i) => i.id === req.params.id);
     if (!inv) return res.status(404).json({ error: 'Facture introuvable.' });
@@ -3892,7 +4496,6 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   function resolveAgentCategory(actor: ActiveActorContext, requested?: MissionAgentCategory): MissionAgentCategory {
     if (requested) return requested;
     if (
-      actor.space === 'superadmin' ||
       (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'DIRECTION')) ||
       actor.space === 'accounting'
     ) {
@@ -3914,25 +4517,18 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   function canMissionN1(actor: ActiveActorContext): boolean {
-    return (
-      actor.space === 'superadmin' ||
-      (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role))
-    );
+    return actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role);
   }
 
   function canMissionDage(actor: ActiveActorContext): boolean {
     return (
-      actor.space === 'superadmin' ||
       (actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role)) ||
       (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role))
     );
   }
 
   function canMissionSg(actor: ActiveActorContext): boolean {
-    return (
-      actor.space === 'superadmin' ||
-      (actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role))
-    );
+    return actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role);
   }
 
   function resolveDestinationCity(cityId?: string, destination?: string): MissionDestinationCity | undefined {
@@ -4077,17 +4673,21 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
 
   function buildMissionsOverview(actor: ActiveActorContext): MissionOverviewPayload {
     const isFullScope =
-      actor.space === 'superadmin' ||
       (actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role)) ||
       (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role));
 
     const isTeamManager = actor.space === 'intranet' && actor.role === 'MANAGER';
 
-    const visibleMissions = missionOrders.filter((m) => {
-      if (isFullScope) return true;
-      if (isTeamManager) return m.organizationId === actor.organizationId || m.agentUserId === actor.id;
-      return m.agentUserId === actor.id;
-    });
+    const visibleMissions = missionOrders
+      .filter((m) => {
+        if (isFullScope) return true;
+        if (isTeamManager) return m.organizationId === actor.organizationId || m.agentUserId === actor.id;
+        return m.agentUserId === actor.id;
+      })
+      .map((m) => ({
+        ...m,
+        agentAvatarUrl: resolveUserAvatarUrl(m.agentUserId),
+      }));
 
     const blocking = getBlockingMissionForUser(actor.id);
     const vehiclesCatalog = resourcesCatalog
@@ -4120,14 +4720,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/missions/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     return res.json(buildMissionsOverview(actor));
   });
 
   app.post('/api/missions/calculate', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       cityId?: string;
@@ -4166,8 +4766,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/missions', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       title?: string;
@@ -4382,8 +4982,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/missions/:id/workflow', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const mission = missionOrders.find((m) => m.id === req.params.id);
     if (!mission) return res.status(404).json({ error: 'Ordre de mission introuvable.' });
@@ -4549,8 +5149,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.post('/api/missions/:id/report', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const mission = missionOrders.find((m) => m.id === req.params.id);
     if (!mission) return res.status(404).json({ error: 'Ordre de mission introuvable.' });
@@ -4613,8 +5213,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/missions/:id/settle', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     if (!canMissionDage(actor)) {
       return res.status(403).json({ error: 'La liquidation finale est réservée à la DAGE / Direction.' });
     }
@@ -4642,7 +5242,6 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
 
   function getReportActorRoleGroup(actor: ActiveActorContext): 'DIRECTION' | 'MANAGER' | 'EMPLOYEE' {
     if (
-      actor.space === 'superadmin' ||
       (actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role)) ||
       (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role))
     ) {
@@ -4742,19 +5341,23 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     const canReviewReports = roleGroup === 'DIRECTION' || roleGroup === 'MANAGER';
     const canFinalValidate = roleGroup === 'DIRECTION';
 
-    const visibleReports = workReports.filter((r) => {
-      if (actor.space === 'superadmin') return true;
-      if (r.authorUserId === actor.id) return true;
-      const sameOrg = r.organizationId === actor.organizationId || actor.organizationId === 'tpd-demo-accounting';
-      if (!sameOrg) return false;
-      if (roleGroup === 'DIRECTION') return r.status !== 'BROUILLON';
-      if (roleGroup === 'MANAGER') return r.status !== 'BROUILLON';
-      return r.status === 'VALIDE';
-    });
+    const visibleReports = workReports
+      .filter((r) => {
+        if (r.authorUserId === actor.id) return true;
+        const sameOrg = r.organizationId === actor.organizationId || actor.organizationId === 'tpd-demo-accounting';
+        if (!sameOrg) return false;
+        if (roleGroup === 'DIRECTION') return r.status !== 'BROUILLON';
+        if (roleGroup === 'MANAGER') return r.status !== 'BROUILLON';
+        return r.status === 'VALIDE';
+      })
+      .map((r) => ({
+        ...r,
+        authorAvatarUrl: resolveUserAvatarUrl(r.authorUserId),
+      }));
 
     const visibleMissions: WorkReportMissionOption[] = missionOrders
       .filter((m) => {
-        if (actor.space === 'superadmin' || roleGroup === 'DIRECTION') return true;
+        if (roleGroup === 'DIRECTION') return true;
         if (roleGroup === 'MANAGER') return m.organizationId === actor.organizationId || m.agentUserId === actor.id;
         return m.agentUserId === actor.id;
       })
@@ -4775,7 +5378,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
 
     const visibleTasks: WorkReportTaskOption[] = store.tasks
       .filter((t) => {
-        if (actor.space === 'superadmin' || roleGroup === 'DIRECTION') return true;
+        if (roleGroup === 'DIRECTION') return true;
         if (roleGroup === 'MANAGER') return t.organizationId === actor.organizationId || t.assigneeUserId === actor.id || t.ownerUserId === actor.id;
         return t.assigneeUserId === actor.id || t.ownerUserId === actor.id;
       })
@@ -4813,14 +5416,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   }
 
   app.get('/api/reports/overview', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
     return res.json(buildWorkReportsOverview(actor));
   });
 
   app.post('/api/reports', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       type?: WorkReportType;
@@ -4959,8 +5562,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/reports/:id', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const report = workReports.find((r) => r.id === req.params.id);
     if (!report) return res.status(404).json({ error: 'Rapport introuvable.' });
@@ -5040,8 +5643,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.patch('/api/reports/:id/review', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const report = workReports.find((r) => r.id === req.params.id);
     if (!report) return res.status(404).json({ error: 'Rapport introuvable.' });
@@ -5177,8 +5780,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   });
 
   app.delete('/api/reports/:id', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireInternalStaff(req, res);
+    if (!actor) return;
 
     const idx = workReports.findIndex((r) => r.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'Rapport introuvable.' });
@@ -5202,6 +5805,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       leaveBalances,
       leaveRequests,
       attendanceEntries,
+      attendanceQrCheckpoints,
       hrAttestations,
       formTemplates,
       workflowInstances,
@@ -5240,6 +5844,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       replaceArr(leaveBalances, data.leaveBalances);
       replaceArr(leaveRequests, data.leaveRequests);
       replaceArr(attendanceEntries, data.attendanceEntries);
+      replaceArr(attendanceQrCheckpoints, data.attendanceQrCheckpoints);
       replaceArr(hrAttestations, data.hrAttestations);
       replaceArr(formTemplates, data.formTemplates);
       replaceArr(workflowInstances, data.workflowInstances);
@@ -5295,10 +5900,15 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
 
 export function getCahierCollections() {
   return {
+    hrProfiles,
+    leaveBalances,
+    attendanceEntries,
     missionOrders,
     workReports,
     gedDocuments,
+    gedVersionBinaries,
     leaveRequests,
+    hrAttestations,
   };
 }
 

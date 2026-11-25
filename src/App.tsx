@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BadgePercent,
+  HashRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from 'react-router-dom';
+import {
   Bell,
   BookOpen,
   Briefcase,
@@ -16,12 +24,14 @@ import {
   GraduationCap,
   Home,
   Inbox,
+  Library,
   Megaphone,
   Plane,
   Presentation,
   Settings2,
   Shield,
   Target,
+  UserCog,
   Users,
   Video,
 } from 'lucide-react';
@@ -29,12 +39,15 @@ import { AccountingModule } from './components/AccountingModule';
 import { CommsDirectoryModule } from './components/CommsDirectoryModule';
 import { CrmDocumentsModule } from './components/CrmDocumentsModule';
 import { Dashboard } from './components/Dashboard';
-import { EventsTrainingModule } from './components/EventsTrainingModule';
+import { EmployeesModule } from './components/EmployeesModule';
+import { EventOrganizerPortalModule } from './components/EventOrganizerPortalModule';
 import { GedModule } from './components/GedModule';
 import { HrLeavesModule } from './components/HrLeavesModule';
+import { QrAttendancePortalPage } from './components/QrAttendancePortalPage';
 import { InstructorPortalModule } from './components/InstructorPortalModule';
 import { IntranetModule } from './components/IntranetModule';
 import { LearnerPortalModule } from './components/LearnerPortalModule';
+import { LearningStudioModule } from './components/LearningStudioModule';
 import { LoginScreen, type AuthSessionSummary } from './components/LoginScreen';
 import { MarketingModule } from './components/MarketingModule';
 import { MissionsModule } from './components/MissionsModule';
@@ -47,6 +60,7 @@ import { ReportsModule } from './components/ReportsModule';
 import { SuperadminPortalModule } from './components/SuperadminPortalModule';
 import { SuperadminTenantsTab } from './components/SuperadminTenantsTab';
 import { TasksKanbanModule } from './components/TasksKanbanModule';
+import { TrainingManagerPortalModule } from './components/TrainingManagerPortalModule';
 import { WorkflowsModule } from './components/WorkflowsModule';
 import {
   PlatformShell,
@@ -54,11 +68,27 @@ import {
 } from './components/ui/dashboard-with-collapsible-sidebar';
 import { buildAuthHeaders, clearAllSpaceTokens } from './lib/authHeaders';
 import { useFirebase } from './lib/FirebaseProvider';
+import { VitrineLayout } from './vitrine/VitrineLayout';
+import { CourseDetailPage } from './vitrine/CourseDetailPage';
+import { ServiceDetailPage } from './vitrine/ServiceDetailPage';
+import {
+  AProposPage,
+  BureauNumeriquePage,
+  ContactDemoPage,
+  EvenementielPage,
+  FormationPage,
+  HomePage,
+  SecuritePage,
+  TarifsPage,
+} from './vitrine/VitrinePages';
+import { VerifyAttestationPage } from './vitrine/VerifyAttestationPage';
 import type {
+  AuthSpace,
   NotificationItem,
   NotificationsOverviewPayload,
   OrgAdminOverviewPayload,
   OrganizationOption,
+  PublicShowcaseOverviewPayload,
 } from './types';
 
 const ORGANIZATIONS: OrganizationOption[] = [
@@ -90,6 +120,7 @@ const ORGANIZATIONS: OrganizationOption[] = [
 
 export type ActiveSection =
   | 'dashboard'
+  | 'employees'
   | 'hr'
   | 'workflows'
   | 'ged'
@@ -110,31 +141,32 @@ export type ActiveSection =
   | 'provider'
   | 'superadmin'
   | 'tenants'
-  | 'commissions'
   | 'tasks'
-  | 'planning';
+  | 'planning'
+  | 'learning';
 
 const ALL_NAV_ITEMS: SidebarNavItem[] = [
   { id: 'dashboard', title: 'Mon Tableau de bord', icon: Home },
+  { id: 'employees', title: 'Gestion des Employés', icon: UserCog },
   { id: 'hr', title: 'RH, Congés & Pointage', icon: Users },
   { id: 'missions', title: 'Ordres de Mission', icon: Plane },
   { id: 'reports', title: 'Rapports Mission & Travail', icon: FileCheck2 },
   { id: 'workflows', title: 'Demandes & Validations', icon: GitBranch },
   { id: 'ged', title: 'GED & Documents', icon: FolderOpen },
+  { id: 'learning', title: 'Documentation & Apprentissage', icon: Library },
   { id: 'comms', title: 'Notes & Annuaire', icon: Megaphone },
   { id: 'operations', title: 'Courrier & Ressources', icon: Inbox },
   { id: 'tasks', title: 'Tâches & Kanban', icon: CheckSquare },
   { id: 'planning', title: 'Planning', icon: CalendarClock },
   { id: 'superadmin', title: 'Superadmin & Utilisateurs', icon: Shield },
   { id: 'tenants', title: 'Tenants & Facturation', icon: Building2 },
-  { id: 'commissions', title: 'Commissions & Barèmes', icon: BadgePercent },
   { id: 'org_admin', title: 'Admin Org & Marque', icon: Settings2 },
   { id: 'crm', title: 'CRM & campagnes', icon: FileText },
   { id: 'marketing', title: 'Marketing & Retargeting', icon: Target },
   { id: 'accounting', title: 'SYSCOHADA', icon: Calculator },
   { id: 'intranet', title: 'Teams & Équipes', icon: Video },
-  { id: 'events', title: 'Événementiel', icon: CalendarDays },
-  { id: 'training', title: 'Formation Pro', icon: GraduationCap },
+  { id: 'events', title: 'Portail Organisateur', icon: CalendarDays },
+  { id: 'training', title: 'Portail Responsable Formation', icon: GraduationCap },
   { id: 'learner', title: 'Espace Apprenant', icon: BookOpen },
   { id: 'instructor', title: 'Espace Formateur', icon: Presentation },
   { id: 'provider', title: 'Espace Prestataires', icon: Briefcase },
@@ -143,9 +175,11 @@ const ALL_NAV_ITEMS: SidebarNavItem[] = [
 
 const SECTION_META: Record<ActiveSection, { title: string }> = {
   dashboard: { title: 'Mon Tableau de bord personnel' },
+  employees: { title: 'Gestion Complète des Employés (SIRH)' },
   hr: { title: 'RH, Congés & Pointage Sénégal' },
   workflows: { title: 'Demandes & Circuits de Validation' },
   ged: { title: 'GED & Coffre-Fort Documentaire' },
+  learning: { title: 'Documentation & Apprentissage (RAG)' },
   comms: { title: 'Notes de Service, Sondages & Annuaire' },
   operations: { title: 'Courrier Institutionnel, Visiteurs & Ressources' },
   missions: { title: 'Ordres de Mission & Frais de Déplacement' },
@@ -154,13 +188,12 @@ const SECTION_META: Record<ActiveSection, { title: string }> = {
   notifications: { title: 'Centre de Notifications Intelligentes' },
   superadmin: { title: 'Administration Superadmin' },
   tenants: { title: 'Console Multi-Tenants & Facturation FCFA' },
-  commissions: { title: 'Gestion des Commissions' },
   crm: { title: 'CRM & campagnes' },
   marketing: { title: 'Marketing & Retargeting' },
   accounting: { title: 'Comptabilité SYSCOHADA' },
   intranet: { title: 'Teams — Communication & Collaboration' },
-  events: { title: 'Pôle Événementiel' },
-  training: { title: 'Formation Professionnelle' },
+  events: { title: 'Portail Organisateur d’Événements' },
+  training: { title: 'Portail Responsable Formation' },
   learner: { title: 'Espace Apprenant B2B' },
   instructor: { title: 'Espace Formateur Pro' },
   provider: { title: 'Espace Prestataires Événementiels' },
@@ -170,43 +203,31 @@ const SECTION_META: Record<ActiveSection, { title: string }> = {
 
 function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
   if (session.space === 'superadmin') {
-    return [
-      'dashboard',
-      'superadmin',
-      'tenants',
-      'commissions',
-      'training',
-      'marketing',
-      'missions',
-      'reports',
-      'workflows',
-      'ged',
-      'comms',
-      'intranet',
-      'tasks',
-      'planning',
-      'notifications',
-    ];
+    return ['dashboard', 'superadmin', 'tenants'];
   }
   if (session.space === 'learner') {
-    return ['dashboard', 'learner', 'intranet', 'workflows', 'ged', 'comms', 'tasks', 'planning', 'notifications'];
+    return ['dashboard', 'learner', 'learning', 'intranet', 'planning', 'notifications'];
   }
   if (session.space === 'instructor') {
-    return ['dashboard', 'instructor', 'marketing', 'intranet', 'workflows', 'ged', 'comms', 'tasks', 'planning', 'notifications'];
+    return ['dashboard', 'instructor', 'learning', 'marketing', 'intranet', 'planning', 'notifications'];
   }
   if (session.space === 'provider') {
-    return ['dashboard', 'provider', 'intranet', 'workflows', 'ged', 'comms', 'tasks', 'planning', 'notifications'];
+    return ['dashboard', 'provider', 'learning', 'intranet', 'planning', 'notifications'];
   }
   if (session.space === 'accounting') {
+    if (session.role === 'READ_ONLY') {
+      return ['dashboard', 'accounting', 'crm', 'notifications'];
+    }
     return [
       'dashboard',
       'accounting',
       'crm',
-      'marketing',
       'missions',
       'reports',
       'workflows',
       'ged',
+      'learning',
+      'employees',
       'hr',
       'comms',
       'intranet',
@@ -215,15 +236,16 @@ function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
       'notifications',
     ];
   }
-  // intranet
-  if (session.role === 'OWNER' || session.role === 'DIRECTION') {
+  if (session.role === 'OWNER') {
     return [
       'dashboard',
+      'employees',
       'hr',
       'missions',
       'reports',
       'workflows',
       'ged',
+      'learning',
       'comms',
       'operations',
       'org_admin',
@@ -238,14 +260,39 @@ function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
       'notifications',
     ];
   }
-  if (session.role === 'MANAGER') {
+  if (session.role === 'DIRECTION') {
     return [
       'dashboard',
+      'employees',
       'hr',
       'missions',
       'reports',
       'workflows',
       'ged',
+      'learning',
+      'comms',
+      'operations',
+      'org_admin',
+      'tasks',
+      'planning',
+      'crm',
+      'marketing',
+      'intranet',
+      'events',
+      'training',
+      'notifications',
+    ];
+  }
+  if (session.role === 'MANAGER') {
+    return [
+      'dashboard',
+      'employees',
+      'hr',
+      'missions',
+      'reports',
+      'workflows',
+      'ged',
+      'learning',
       'comms',
       'operations',
       'tasks',
@@ -265,18 +312,58 @@ function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
     'reports',
     'workflows',
     'ged',
+    'learning',
     'comms',
-    'operations',
     'tasks',
     'planning',
     'intranet',
-    'events',
-    'training',
     'notifications',
   ];
 }
 
-export default function App() {
+function ConnexionRouteWrapper({
+  session,
+  onAuthenticated,
+}: {
+  session: AuthSessionSummary | null;
+  onAuthenticated: (nextSession: AuthSessionSummary, targetSection?: ActiveSection) => void;
+}) {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+
+  const spaceParam = searchParams.get('space');
+  const targetParam = searchParams.get('target') as ActiveSection | null;
+  const initialSpace: AuthSpace | undefined =
+    spaceParam === 'intranet' ||
+    spaceParam === 'accounting' ||
+    spaceParam === 'learner' ||
+    spaceParam === 'instructor' ||
+    spaceParam === 'provider' ||
+    spaceParam === 'superadmin'
+      ? spaceParam
+      : undefined;
+
+  if (session && !spaceParam) {
+    return <Navigate to="/app" replace />;
+  }
+
+  return (
+    <LoginScreen
+      initialSpace={initialSpace}
+      onBackToVitrine={() => navigate('/')}
+      onAuthenticated={(nextSession, btnTarget) => {
+        const chosenTarget = btnTarget && btnTarget !== 'dashboard' ? btnTarget : targetParam || btnTarget;
+        onAuthenticated(nextSession, chosenTarget);
+        navigate('/app');
+      }}
+    />
+  );
+}
+
+function AppRouterContent() {
+  const navigate = useNavigate();
+  const location = useLocation();
+
   const [session, setSession] = useState<AuthSessionSummary | null>(() => {
     try {
       const saved = sessionStorage.getItem('tpd_portal_session');
@@ -296,20 +383,73 @@ export default function App() {
   const [brandCustomName, setBrandCustomName] = useState<string | undefined>(undefined);
   const [brandLogoUrl, setBrandLogoUrl] = useState<string | undefined>(undefined);
 
+  const [showcaseOverview, setShowcaseOverview] = useState<PublicShowcaseOverviewPayload | null>(
+    null,
+  );
+
+  const fetchShowcaseOverview = useCallback(() => {
+    fetch('/api/public/showcase-overview')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: PublicShowcaseOverviewPayload | null) => {
+        if (d) setShowcaseOverview(d);
+      })
+      .catch(() => {
+        // graceful fallback inside Vitrine widgets
+      });
+  }, []);
+
+  useEffect(() => {
+    fetchShowcaseOverview();
+  }, [fetchShowcaseOverview, location.pathname]);
+
   const fetchShellSync = useCallback(async () => {
-    if (!session) return;
+    if (!session) {
+      setUnreadNotificationsCount(0);
+      setRecentNotifications([]);
+      return;
+    }
     const headers = buildAuthHeaders(session.space, false);
+    if (session.space === 'superadmin') {
+      setUnreadNotificationsCount(0);
+      setRecentNotifications([]);
+      try {
+        const meRes = await fetch('/api/superadmin/auth/me', { headers, credentials: 'include' });
+        if (meRes.ok) {
+          const meData = (await meRes.json()) as { user?: { avatarUrl?: string } };
+          if (meData.user && meData.user.avatarUrl !== session.avatarUrl) {
+            setSession((prev) => {
+              if (!prev) return prev;
+              const updated = { ...prev, avatarUrl: meData.user?.avatarUrl };
+              sessionStorage.setItem('tpd_portal_session', JSON.stringify(updated));
+              return updated;
+            });
+          }
+        }
+      } catch {
+        // silent sync
+      }
+      return;
+    }
+    const allowed = getAllowedSections(session);
     try {
-      const [notifRes, adminRes] = await Promise.allSettled([
-        fetch('/api/notifications/overview', { headers, credentials: 'include' }),
-        fetch('/api/org-admin/overview', { headers, credentials: 'include' }),
+      const [notifRes, adminRes, meRes] = await Promise.allSettled([
+        allowed.includes('notifications')
+          ? fetch('/api/notifications/overview', { headers, credentials: 'include' })
+          : Promise.resolve(null),
+        allowed.includes('org_admin')
+          ? fetch('/api/org-admin/overview', { headers, credentials: 'include' })
+          : Promise.resolve(null),
+        fetch(`/api/${session.space}/auth/me`, { headers, credentials: 'include' }),
       ]);
-      if (notifRes.status === 'fulfilled' && notifRes.value.ok) {
+      if (notifRes.status === 'fulfilled' && notifRes.value && notifRes.value.ok) {
         const notifData = (await notifRes.value.json()) as NotificationsOverviewPayload;
         setUnreadNotificationsCount(notifData.unreadCount);
         setRecentNotifications(notifData.notifications.slice(0, 6));
+      } else if (!allowed.includes('notifications')) {
+        setUnreadNotificationsCount(0);
+        setRecentNotifications([]);
       }
-      if (adminRes.status === 'fulfilled' && adminRes.value.ok) {
+      if (adminRes.status === 'fulfilled' && adminRes.value && adminRes.value.ok) {
         const orgData = (await adminRes.value.json()) as OrgAdminOverviewPayload;
         if (orgData.theme?.primaryColor) {
           setBrandAccentColor(orgData.theme.primaryColor);
@@ -318,6 +458,23 @@ export default function App() {
           setBrandCustomName(orgData.theme.displayName);
         }
         setBrandLogoUrl(orgData.theme?.logoUrl);
+      }
+      if (meRes.status === 'fulfilled' && meRes.value && meRes.value.ok) {
+        const meData = (await meRes.value.json()) as {
+          user?: { avatarUrl?: string; companyLogoUrl?: string };
+        };
+        if (meData.user && meData.user.avatarUrl !== session.avatarUrl) {
+          setSession((prev) => {
+            if (!prev) return prev;
+            const updated = {
+              ...prev,
+              avatarUrl: meData.user?.avatarUrl,
+              companyLogoUrl: meData.user?.companyLogoUrl ?? prev.companyLogoUrl,
+            };
+            sessionStorage.setItem('tpd_portal_session', JSON.stringify(updated));
+            return updated;
+          });
+        }
       }
     } catch {
       // silent sync
@@ -347,6 +504,33 @@ export default function App() {
     void fetchShellSync();
   }, [fetchShellSync, session]);
 
+  const handleAvatarUpdated = useCallback((targetUserId: string, avatarUrl?: string) => {
+    setSession((prev) => {
+      if (!prev || prev.userId !== targetUserId) return prev;
+      const updated = { ...prev, avatarUrl };
+      sessionStorage.setItem('tpd_portal_session', JSON.stringify(updated));
+      return updated;
+    });
+  }, []);
+
+  const handleUpdateUserAvatar = useCallback(
+    async (dataUrl: string | null) => {
+      if (!session) return;
+      const res = await fetch('/api/profile/avatar', {
+        method: 'PATCH',
+        headers: buildAuthHeaders(session.space, true),
+        credentials: 'include',
+        body: JSON.stringify({ avatarUrl: dataUrl }),
+      });
+      const payload = (await res.json()) as { error?: string; avatarUrl?: string };
+      if (!res.ok) {
+        throw new Error(payload.error || 'Échec de mise à jour de la photo.');
+      }
+      handleAvatarUpdated(session.userId, payload.avatarUrl);
+    },
+    [handleAvatarUpdated, session],
+  );
+
   const allowedSections = useMemo(
     () => (session ? getAllowedSections(session) : []),
     [session],
@@ -373,7 +557,10 @@ export default function App() {
         id: session.organizationId,
         name: session.organizationName,
         subtitle: session.subtitle || session.role,
-        logoUrl: session.companyLogoUrl || brandLogoUrl || ORGANIZATIONS.find((o) => o.id === session.organizationId)?.logoUrl,
+        logoUrl:
+          session.companyLogoUrl ||
+          brandLogoUrl ||
+          ORGANIZATIONS.find((o) => o.id === session.organizationId)?.logoUrl,
       },
     ];
   }, [session, brandLogoUrl]);
@@ -396,11 +583,12 @@ export default function App() {
     };
   }, [selectedOrgId, session, brandLogoUrl]);
 
-  function handleAuthenticated(nextSession: AuthSessionSummary) {
+  function handleAuthenticated(nextSession: AuthSessionSummary, targetSection?: ActiveSection) {
     sessionStorage.setItem('tpd_portal_session', JSON.stringify(nextSession));
     setSession(nextSession);
     setSelectedOrgId(nextSession.organizationId || ORGANIZATIONS[0].id);
-    setActiveSection('dashboard');
+    const allowed = getAllowedSections(nextSession);
+    setActiveSection(targetSection && allowed.includes(targetSection) ? targetSection : 'dashboard');
     setBrandAccentColor(undefined);
     setBrandCustomName(undefined);
     setBrandLogoUrl(nextSession.companyLogoUrl);
@@ -424,145 +612,325 @@ export default function App() {
     setBrandAccentColor(undefined);
     setBrandCustomName(undefined);
     setBrandLogoUrl(undefined);
+    navigate('/connexion');
   }
 
-  if (!session) {
-    return <LoginScreen onAuthenticated={handleAuthenticated} />;
-  }
+  const renderPlatformApp = () => {
+    if (!session) {
+      return <Navigate to="/connexion" replace />;
+    }
 
-  const safeSection: ActiveSection = allowedSections.includes(activeSection)
-    ? activeSection
-    : 'dashboard';
-  const meta = SECTION_META[safeSection];
+    const safeSection: ActiveSection = allowedSections.includes(activeSection)
+      ? activeSection
+      : 'dashboard';
+    const meta = SECTION_META[safeSection];
+
+    return (
+      <PlatformShell
+        key={session.userId}
+        brandTitle={brandCustomName || session.organizationName}
+        brandSubtitle={session.subtitle || session.role}
+        brandLogoUrl={currentOrg.logoUrl || brandLogoUrl}
+        organizations={personalOrgs.map((o) => ({
+          id: o.id,
+          name: o.name,
+          subtitle: 'subtitle' in o ? o.subtitle : o.sector,
+          logoUrl:
+            o.id === session.organizationId && brandLogoUrl !== undefined
+              ? brandLogoUrl
+              : o.logoUrl,
+        }))}
+        selectedOrganizationId={currentOrg.id}
+        onSelectOrganization={setSelectedOrgId}
+        navItems={visibleNavItems}
+        activeId={safeSection}
+        onSelectNav={(id) => {
+          if (allowedSections.includes(id as ActiveSection)) {
+            setActiveSection(id as ActiveSection);
+          }
+        }}
+        pageTitle={meta.title}
+        userName={session.name}
+        userRole={session.role}
+        userAvatarUrl={session.avatarUrl}
+        onUpdateUserAvatar={handleUpdateUserAvatar}
+        onSignOut={() => void handleSignOut()}
+        unreadNotificationsCount={unreadNotificationsCount}
+        recentNotifications={recentNotifications}
+        onOpenNotifications={
+          allowedSections.includes('notifications')
+            ? () => setActiveSection('notifications')
+            : undefined
+        }
+        onMarkAllNotificationsRead={
+          allowedSections.includes('notifications')
+            ? () => void handleMarkAllNotificationsRead()
+            : undefined
+        }
+        onOpenVitrine={() => navigate('/')}
+        accentColor={brandAccentColor}
+      >
+        {safeSection === 'dashboard' && (
+          <Dashboard
+            key={`dash-${session.userId}`}
+            session={session}
+            organization={currentOrg}
+            allowedSections={allowedSections}
+            onNavigate={(section) => {
+              if (allowedSections.includes(section as ActiveSection)) {
+                setActiveSection(section as ActiveSection);
+              }
+            }}
+          />
+        )}
+        {safeSection === 'employees' && (
+          <EmployeesModule
+            key={`emp-${session.userId}`}
+            session={session}
+            onNavigateHr={() => setActiveSection('hr')}
+            onAvatarUpdated={handleAvatarUpdated}
+          />
+        )}
+        {safeSection === 'hr' && (
+          <HrLeavesModule
+            key={`hr-${session.userId}`}
+            session={session}
+            onAvatarUpdated={handleAvatarUpdated}
+          />
+        )}
+        {safeSection === 'workflows' && (
+          <WorkflowsModule key={`wf-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'ged' && <GedModule key={`ged-${session.userId}`} session={session} />}
+        {safeSection === 'learning' && (
+          <LearningStudioModule key={`lrn-studio-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'comms' && (
+          <CommsDirectoryModule key={`comms-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'operations' && (
+          <OperationsModule key={`ops-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'missions' && (
+          <MissionsModule key={`mis-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'reports' && (
+          <ReportsModule key={`rpt-${session.userId}`} session={session} organization={currentOrg} />
+        )}
+        {safeSection === 'org_admin' && (
+          <OrgAdminModule
+            key={`org-${session.userId}`}
+            session={session}
+            onThemeUpdated={(color, displayName, logoUrl) => {
+              setBrandAccentColor(color);
+              setBrandCustomName(displayName);
+              setBrandLogoUrl(logoUrl);
+            }}
+          />
+        )}
+        {safeSection === 'notifications' && (
+          <NotificationsCenterModule
+            key={`notif-${session.userId}`}
+            session={session}
+            onUnreadCountChange={(count) => setUnreadNotificationsCount(count)}
+            onNavigateSection={(sec) => {
+              if (allowedSections.includes(sec as ActiveSection)) {
+                setActiveSection(sec as ActiveSection);
+              }
+            }}
+          />
+        )}
+        {safeSection === 'crm' && (
+          <CrmDocumentsModule key={`crm-${session.userId}`} organization={currentOrg} session={session} />
+        )}
+        {safeSection === 'marketing' && (
+          <MarketingModule key={`mkt-${session.userId}`} session={session} organization={currentOrg} />
+        )}
+        {safeSection === 'accounting' && <AccountingModule key={`acc-${session.userId}`} />}
+        {safeSection === 'intranet' && (
+          <IntranetModule key={`int-${session.userId}`} session={session} organization={currentOrg} />
+        )}
+        {safeSection === 'events' && (
+          <EventOrganizerPortalModule key={`ev-${session.userId}`} organization={currentOrg} session={session} />
+        )}
+        {safeSection === 'training' && (
+          <TrainingManagerPortalModule key={`tr-${session.userId}`} organization={currentOrg} session={session} />
+        )}
+        {safeSection === 'learner' && <LearnerPortalModule key={`lrn-${session.userId}`} />}
+        {safeSection === 'instructor' && <InstructorPortalModule key={`inst-${session.userId}`} />}
+        {safeSection === 'provider' && <ProviderPortalModule key={`prov-${session.userId}`} />}
+        {safeSection === 'superadmin' && (
+          <SuperadminPortalModule
+            key={`sup-${session.userId}`}
+            session={session}
+            initialTab="users"
+          />
+        )}
+        {safeSection === 'tenants' && (
+          <SuperadminTenantsTab key={`ten-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'tasks' && (
+          <TasksKanbanModule
+            key={`tsk-${session.userId}`}
+            session={session}
+            onNavigatePlanning={() => setActiveSection('planning')}
+          />
+        )}
+        {safeSection === 'planning' && (
+          <PlanningModule
+            key={`pln-${session.userId}`}
+            session={session}
+            onNavigateTasks={() => setActiveSection('tasks')}
+          />
+        )}
+      </PlatformShell>
+    );
+  };
 
   return (
-    <PlatformShell
-      key={session.userId}
-      brandTitle={brandCustomName || session.organizationName}
-      brandSubtitle={session.subtitle || session.role}
-      brandLogoUrl={currentOrg.logoUrl || brandLogoUrl}
-      organizations={personalOrgs.map((o) => ({
-        id: o.id,
-        name: o.name,
-        subtitle: 'subtitle' in o ? o.subtitle : o.sector,
-        logoUrl: o.id === session.organizationId && brandLogoUrl !== undefined ? brandLogoUrl : o.logoUrl,
-      }))}
-      selectedOrganizationId={currentOrg.id}
-      onSelectOrganization={setSelectedOrgId}
-      navItems={visibleNavItems}
-      activeId={safeSection}
-      onSelectNav={(id) => {
-        if (allowedSections.includes(id as ActiveSection)) {
-          setActiveSection(id as ActiveSection);
+    <Routes>
+      <Route
+        path="/"
+        element={
+          <VitrineLayout session={session}>
+            <HomePage liveData={showcaseOverview} />
+          </VitrineLayout>
         }
-      }}
-      pageTitle={meta.title}
-      userName={session.name}
-      userRole={session.role}
-      onSignOut={() => void handleSignOut()}
-      unreadNotificationsCount={unreadNotificationsCount}
-      recentNotifications={recentNotifications}
-      onOpenNotifications={() => setActiveSection('notifications')}
-      onMarkAllNotificationsRead={() => void handleMarkAllNotificationsRead()}
-      accentColor={brandAccentColor}
-    >
-      {safeSection === 'dashboard' && (
-        <Dashboard
-          key={`dash-${session.userId}`}
-          session={session}
-          organization={currentOrg}
-          allowedSections={allowedSections}
-          onNavigate={(section) => {
-            if (allowedSections.includes(section as ActiveSection)) {
-              setActiveSection(section as ActiveSection);
-            }
-          }}
-        />
-      )}
-      {safeSection === 'hr' && <HrLeavesModule key={`hr-${session.userId}`} session={session} />}
-      {safeSection === 'workflows' && (
-        <WorkflowsModule key={`wf-${session.userId}`} session={session} />
-      )}
-      {safeSection === 'ged' && <GedModule key={`ged-${session.userId}`} session={session} />}
-      {safeSection === 'comms' && (
-        <CommsDirectoryModule key={`comms-${session.userId}`} session={session} />
-      )}
-      {safeSection === 'operations' && (
-        <OperationsModule key={`ops-${session.userId}`} session={session} />
-      )}
-      {safeSection === 'missions' && (
-        <MissionsModule key={`mis-${session.userId}`} session={session} />
-      )}
-      {safeSection === 'reports' && (
-        <ReportsModule key={`rpt-${session.userId}`} session={session} organization={currentOrg} />
-      )}
-      {safeSection === 'org_admin' && (
-        <OrgAdminModule
-          key={`org-${session.userId}`}
-          session={session}
-          onThemeUpdated={(color, displayName, logoUrl) => {
-            setBrandAccentColor(color);
-            setBrandCustomName(displayName);
-            setBrandLogoUrl(logoUrl);
-          }}
-        />
-      )}
-      {safeSection === 'notifications' && (
-        <NotificationsCenterModule
-          key={`notif-${session.userId}`}
-          session={session}
-          onUnreadCountChange={(count) => setUnreadNotificationsCount(count)}
-          onNavigateSection={(sec) => {
-            if (allowedSections.includes(sec as ActiveSection)) {
-              setActiveSection(sec as ActiveSection);
-            }
-          }}
-        />
-      )}
-      {safeSection === 'crm' && (
-        <CrmDocumentsModule key={`crm-${session.userId}`} organization={currentOrg} session={session} />
-      )}
-      {safeSection === 'marketing' && (
-        <MarketingModule key={`mkt-${session.userId}`} session={session} organization={currentOrg} />
-      )}
-      {safeSection === 'accounting' && <AccountingModule key={`acc-${session.userId}`} />}
-      {safeSection === 'intranet' && (
-        <IntranetModule key={`int-${session.userId}`} session={session} organization={currentOrg} />
-      )}
-      {safeSection === 'events' && (
-        <EventsTrainingModule key={`ev-${session.userId}`} organization={currentOrg} mode="events" session={session} />
-      )}
-      {safeSection === 'training' && (
-        <EventsTrainingModule key={`tr-${session.userId}`} organization={currentOrg} mode="training" session={session} />
-      )}
-      {safeSection === 'learner' && <LearnerPortalModule key={`lrn-${session.userId}`} />}
-      {safeSection === 'instructor' && <InstructorPortalModule key={`inst-${session.userId}`} />}
-      {safeSection === 'provider' && <ProviderPortalModule key={`prov-${session.userId}`} />}
-      {(safeSection === 'superadmin' || safeSection === 'commissions') && (
-        <SuperadminPortalModule
-          key={`sup-${session.userId}`}
-          session={session}
-          initialTab={safeSection === 'commissions' ? 'commissions' : 'users'}
-        />
-      )}
-      {safeSection === 'tenants' && (
-        <SuperadminTenantsTab key={`ten-${session.userId}`} session={session} />
-      )}
-      {safeSection === 'tasks' && (
-        <TasksKanbanModule
-          key={`tsk-${session.userId}`}
-          session={session}
-          onNavigatePlanning={() => setActiveSection('planning')}
-        />
-      )}
-      {safeSection === 'planning' && (
-        <PlanningModule
-          key={`pln-${session.userId}`}
-          session={session}
-          onNavigateTasks={() => setActiveSection('tasks')}
-        />
-      )}
-    </PlatformShell>
+      />
+      <Route
+        path="/bureau-numerique"
+        element={
+          <VitrineLayout session={session}>
+            <BureauNumeriquePage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/evenementiel"
+        element={
+          <VitrineLayout session={session}>
+            <EvenementielPage
+              liveData={showcaseOverview}
+              onRefreshLiveData={fetchShowcaseOverview}
+            />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/evenementiel/prestation/:serviceId"
+        element={
+          <VitrineLayout session={session}>
+            <ServiceDetailPage
+              liveData={showcaseOverview}
+              onRefreshLiveData={fetchShowcaseOverview}
+            />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/formation"
+        element={
+          <VitrineLayout session={session}>
+            <FormationPage
+              liveData={showcaseOverview}
+              onRefreshLiveData={fetchShowcaseOverview}
+            />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/formation/cours/:courseId"
+        element={
+          <VitrineLayout session={session}>
+            <CourseDetailPage
+              liveData={showcaseOverview}
+              onRefreshLiveData={fetchShowcaseOverview}
+            />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/securite"
+        element={
+          <VitrineLayout session={session}>
+            <SecuritePage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/tarifs"
+        element={
+          <VitrineLayout session={session}>
+            <TarifsPage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/a-propos"
+        element={
+          <VitrineLayout session={session}>
+            <AProposPage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/demander-une-demo"
+        element={
+          <VitrineLayout session={session}>
+            <ContactDemoPage defaultMode="demo" />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/contact"
+        element={
+          <VitrineLayout session={session}>
+            <ContactDemoPage defaultMode="contact" />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/verifier-attestation"
+        element={
+          <VitrineLayout session={session}>
+            <VerifyAttestationPage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/verifier-attestation/:code"
+        element={
+          <VitrineLayout session={session}>
+            <VerifyAttestationPage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/pointage-qr"
+        element={
+          <QrAttendancePortalPage
+            session={session}
+            onAuthenticated={handleAuthenticated}
+            onSignOut={handleSignOut}
+          />
+        }
+      />
+      <Route
+        path="/connexion"
+        element={
+          <ConnexionRouteWrapper session={session} onAuthenticated={handleAuthenticated} />
+        }
+      />
+      <Route path="/app" element={renderPlatformApp()} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }
 
+export default function App() {
+  return (
+    <HashRouter>
+      <AppRouterContent />
+    </HashRouter>
+  );
+}

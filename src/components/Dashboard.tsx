@@ -3,7 +3,6 @@ import {
   Activity,
   ArrowUpRight,
   Award,
-  BadgePercent,
   Bell,
   BookOpen,
   Briefcase,
@@ -23,15 +22,16 @@ import {
   GitBranch,
   GraduationCap,
   Inbox,
+  Library,
   Megaphone,
   MessageSquareLock,
   Package,
   Plane,
   Presentation,
   Settings2,
-  Shield,
   ShieldCheck,
   TrendingUp,
+  UserCog,
   Users,
 } from 'lucide-react';
 import {
@@ -47,6 +47,10 @@ import {
   YAxis,
 } from 'recharts';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import {
+  DashboardActivityD3,
+  type ActivityD3Metrics,
+} from './DashboardActivityD3';
 import type {
   AuthSessionSummary,
   CrmPipelineStage,
@@ -65,9 +69,9 @@ export type DashboardTargetSection =
   | 'provider'
   | 'superadmin'
   | 'tenants'
-  | 'commissions'
   | 'tasks'
   | 'planning'
+  | 'employees'
   | 'hr'
   | 'workflows'
   | 'ged'
@@ -76,7 +80,8 @@ export type DashboardTargetSection =
   | 'missions'
   | 'reports'
   | 'org_admin'
-  | 'notifications';
+  | 'notifications'
+  | 'learning';
 
 interface Props {
   session: AuthSessionSummary;
@@ -117,6 +122,7 @@ interface CrmStatsPayload {
 }
 
 interface PlatformDashboardPayload {
+  activityD3?: ActivityD3Metrics;
   crmStats?: CrmStatsPayload;
   events?: EventRecord[];
   trainings?: Array<{
@@ -197,17 +203,6 @@ interface PlatformDashboardPayload {
       suspendedUsers: number;
       activeSessionsTotal: number;
       organizationsCount: number;
-      totalTrackedRecords: number;
-    };
-    commissionKpis?: {
-      grossVolumeFcfa: number;
-      totalCommissionFcfa: number;
-      instructorCommissionFcfa: number;
-      providerCommissionFcfa: number;
-      pendingValidationFcfa: number;
-      collectedOrSettledFcfa: number;
-      pendingCount: number;
-      activeRulesCount: number;
     };
     usersBySpace: Array<{
       space: string;
@@ -224,7 +219,6 @@ interface PlatformDashboardPayload {
       email: string;
       role: string;
       status: string;
-      ownedRecordsCount: number;
     }>;
     recentAuditLogs: Array<{
       id: string;
@@ -312,7 +306,7 @@ const DashboardKpiCard: React.FC<KpiCardProps> = ({
         <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 truncate sm:mb-1">
           {label}
         </h3>
-        <p className="hidden sm:block text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100 truncate">
+        <p className="hidden sm:block font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 truncate">
           {value}
         </p>
         {hint && (
@@ -322,7 +316,7 @@ const DashboardKpiCard: React.FC<KpiCardProps> = ({
     </div>
 
     <div className="sm:hidden text-right shrink-0">
-      <p className="text-base font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+      <p className="font-display text-base font-bold tabular-nums text-gray-900 dark:text-gray-100">
         {value}
       </p>
     </div>
@@ -330,6 +324,8 @@ const DashboardKpiCard: React.FC<KpiCardProps> = ({
 );
 
 interface CrossModuleMetrics {
+  employeesActiveCount: number;
+  employeesOnboardingPct: number;
   hrRemainingDays: number;
   hrPendingApprovals: number;
   workflowInboxCount: number;
@@ -389,6 +385,13 @@ const SynchronizedModulesHub: React.FC<{
 
   const catalog: HubWidgetDef[] = [
     {
+      id: 'employees',
+      title: 'Gestion des Employés',
+      metric: `${metrics.employeesActiveCount} actif(s) · ${metrics.employeesOnboardingPct}% intégration`,
+      icon: <UserCog className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+      iconBg: 'bg-blue-50 dark:bg-blue-950/40',
+    },
+    {
       id: 'hr',
       title: 'RH, Congés & Pointage',
       metric: `${metrics.hrRemainingDays}j solde${metrics.hrPendingApprovals > 0 ? ` · ${metrics.hrPendingApprovals} à valider` : ''}`,
@@ -411,6 +414,13 @@ const SynchronizedModulesHub: React.FC<{
       metric: `${metrics.gedDocsCount} doc(s)${metrics.gedAckPending > 0 ? ` · ${metrics.gedAckPending} à lire` : ''}`,
       icon: <FolderOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
       iconBg: 'bg-indigo-50 dark:bg-indigo-950/40',
+    },
+    {
+      id: 'learning',
+      title: 'Documentation & Apprentissage',
+      metric: 'Carnets RAG · Tuteur & Audio',
+      icon: <Library className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+      iconBg: 'bg-blue-50 dark:bg-blue-950/40',
     },
     {
       id: 'comms',
@@ -528,7 +538,7 @@ const SynchronizedModulesHub: React.FC<{
                   className="flex items-center gap-2.5 text-left min-w-0 flex-1"
                 >
                   <div className={`p-2 rounded-lg shrink-0 ${w.iconBg}`}>{w.icon}</div>
-                  <div className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                  <div className="font-display text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
                     {w.title}
                   </div>
                 </button>
@@ -555,7 +565,7 @@ const SynchronizedModulesHub: React.FC<{
               <button
                 type="button"
                 onClick={() => onNavigate(w.id)}
-                className="mt-2.5 pt-2 border-t border-gray-100 dark:border-gray-800 w-full text-left text-xs font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-300"
+                className="mt-2.5 pt-2 border-t border-gray-100 dark:border-gray-800 w-full text-left text-xs tabular-nums font-semibold text-blue-700 dark:text-blue-300"
               >
                 {w.metric}
               </button>
@@ -585,6 +595,8 @@ export const Dashboard: React.FC<Props> = ({
   const [data, setData] = useState<PlatformDashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [crossMetrics, setCrossMetrics] = useState<CrossModuleMetrics>({
+    employeesActiveCount: 0,
+    employeesOnboardingPct: 100,
     hrRemainingDays: 0,
     hrPendingApprovals: 0,
     workflowInboxCount: 0,
@@ -624,22 +636,44 @@ export const Dashboard: React.FC<Props> = ({
         if (active) setLoading(false);
       });
 
-    // Fetch live summaries from Cahier des Charges modules in parallel
+    // Fetch live summaries from Cahier des Charges modules in parallel strictly gated by allowedSections
+    const has = (sec: DashboardTargetSection) => allowedSections.includes(sec);
     Promise.allSettled([
-      fetch('/api/hr/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/workflows/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/ged/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/comms/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/operations/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/notifications/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/tasks', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      session.space === 'superadmin'
+      has('hr')
+        ? fetch('/api/hr/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('workflows')
+        ? fetch('/api/workflows/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('ged')
+        ? fetch('/api/ged/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('comms')
+        ? fetch('/api/comms/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('operations')
+        ? fetch('/api/operations/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('notifications')
+        ? fetch('/api/notifications/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('tasks')
+        ? fetch('/api/tasks', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      session.space === 'superadmin' && has('tenants')
         ? fetch('/api/superadmin/tenants/overview', { headers, credentials: 'include' }).then((r) =>
             r.ok ? r.json() : null,
           )
         : Promise.resolve(null),
-      fetch('/api/missions/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/reports/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null)),
+      has('missions')
+        ? fetch('/api/missions/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('reports')
+        ? fetch('/api/reports/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
+      has('employees')
+        ? fetch('/api/employees/overview', { headers, credentials: 'include' }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null),
     ]).then((results) => {
       if (!active) return;
       const val = (idx: number) =>
@@ -655,6 +689,7 @@ export const Dashboard: React.FC<Props> = ({
       const ten = val(7);
       const mis = val(8);
       const rpt = val(9);
+      const emp = val(10);
 
       const unreadMemos = Array.isArray(comms?.memos)
         ? comms.memos.filter(
@@ -673,6 +708,8 @@ export const Dashboard: React.FC<Props> = ({
         : 0;
 
       setCrossMetrics({
+        employeesActiveCount: emp?.stats?.totalActive ?? 0,
+        employeesOnboardingPct: emp?.stats?.avgOnboardingPct ?? 100,
         hrRemainingDays: hr?.myBalance?.remainingDays ?? 0,
         hrPendingApprovals: Array.isArray(hr?.teamPendingLeaves) ? hr.teamPendingLeaves.length : 0,
         workflowInboxCount: Array.isArray(wf?.pendingForMe) ? wf.pendingForMe.length : 0,
@@ -701,7 +738,7 @@ export const Dashboard: React.FC<Props> = ({
     return () => {
       active = false;
     };
-  }, [session.space, session.userId]);
+  }, [session.space, session.userId, allowedSections]);
 
   const crmStats = data?.crmStats;
   const conversionDonutData = useMemo(() => {
@@ -909,7 +946,7 @@ export const Dashboard: React.FC<Props> = ({
                       </div>
                       <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{enr.courseTitle}</div>
                     </div>
-                    <span className="font-mono tabular-nums text-xs font-semibold text-blue-700 dark:text-blue-300 shrink-0">
+                    <span className="tabular-nums text-xs font-semibold text-blue-700 dark:text-blue-300 shrink-0">
                       {enr.progressPct}% · {enr.attendanceStatus}
                     </span>
                   </div>
@@ -918,6 +955,15 @@ export const Dashboard: React.FC<Props> = ({
             )}
           </div>
         </div>
+
+        {data?.activityD3 && (
+          <DashboardActivityD3
+            metrics={data.activityD3}
+            space={session.space}
+            allowedSections={allowedSections}
+            onNavigate={onNavigate}
+          />
+        )}
 
         <SynchronizedModulesHub
           session={session}
@@ -1025,7 +1071,7 @@ export const Dashboard: React.FC<Props> = ({
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="font-mono tabular-nums text-xs font-bold text-gray-900 dark:text-gray-100">
+                      <div className="tabular-nums text-xs font-bold text-gray-900 dark:text-gray-100">
                         {formatFcfa(req.amountFcfa)}
                       </div>
                       <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">{req.stage}</div>
@@ -1036,6 +1082,15 @@ export const Dashboard: React.FC<Props> = ({
             )}
           </div>
         </div>
+
+        {data?.activityD3 && (
+          <DashboardActivityD3
+            metrics={data.activityD3}
+            space={session.space}
+            allowedSections={allowedSections}
+            onNavigate={onNavigate}
+          />
+        )}
 
         <SynchronizedModulesHub
           session={session}
@@ -1079,48 +1134,16 @@ export const Dashboard: React.FC<Props> = ({
             value={ss.kpis.organizationsCount}
           />
           <DashboardKpiCard
-            onClick={() => onNavigate('superadmin')}
-            icon={<Shield className="h-5 w-5 text-purple-600 dark:text-purple-400" />}
+            onClick={() => onNavigate('tenants')}
+            icon={<Building2 className="h-5 w-5 text-purple-600 dark:text-purple-400" />}
             iconBgClass="bg-purple-50 dark:bg-purple-900/20"
             trailingIcon={<ArrowUpRight className="h-4 w-4 text-purple-500" />}
-            label="Objets métiers suivis"
-            value={ss.kpis.totalTrackedRecords}
+            label="Tenants gérés"
+            value={crossMetrics.tenantsCount}
+            hint={`${formatShortFcfa(crossMetrics.tenantsMrrFcfa)} FCFA MRR`}
+            hintClass="text-purple-600 dark:text-purple-400"
           />
         </div>
-
-        {ss.commissionKpis && (
-          <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-gradient-to-r from-blue-50/80 via-white to-emerald-50/60 dark:from-blue-950/30 dark:via-gray-900 dark:to-emerald-950/20 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-                <BadgePercent className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-gray-900 dark:text-gray-100">
-                  Commissions Plateforme (Formateurs Pro & Prestataires)
-                </h3>
-                <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
-                  Total généré :{' '}
-                  <span className="font-mono font-bold text-blue-700 dark:text-blue-300">
-                    {formatFcfa(ss.commissionKpis.totalCommissionFcfa)}
-                  </span>{' '}
-                  · À valider / prélever :{' '}
-                  <span className="font-mono font-semibold text-amber-700 dark:text-amber-300">
-                    {formatFcfa(ss.commissionKpis.pendingValidationFcfa)} ({ss.commissionKpis.pendingCount} dossiers)
-                  </span>{' '}
-                  · {ss.commissionKpis.activeRulesCount} barème(s) actif(s)
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('commissions')}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition"
-            >
-              Gérer les commissions & barèmes
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
           <div className="lg:col-span-7 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-6 shadow-xs">
@@ -1170,7 +1193,7 @@ export const Dashboard: React.FC<Props> = ({
                   className="p-3 rounded-xl border border-gray-100 dark:border-gray-800 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+                    <span className="text-[10px] font-bold tracking-wide px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
                       {log.action}
                     </span>
                     <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-200 truncate">
@@ -1271,14 +1294,14 @@ export const Dashboard: React.FC<Props> = ({
                 className="w-full text-left p-3.5 min-h-[56px] rounded-xl border border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 active:scale-[0.99] transition-all flex items-center justify-between gap-3 touch-manipulation"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-mono font-semibold text-blue-600 dark:text-blue-400">
+                  <div className="text-xs tabular-nums font-semibold text-blue-600 dark:text-blue-400">
                     {ent.entryNumber} · {ent.journalCode}
                   </div>
                   <div className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
                     {ent.description}
                   </div>
                 </div>
-                <span className="text-xs font-mono tabular-nums text-gray-400 shrink-0">{ent.entryDate}</span>
+                <span className="text-xs tabular-nums text-gray-400 shrink-0">{ent.entryDate}</span>
               </button>
             ))}
           </div>
@@ -1295,11 +1318,9 @@ export const Dashboard: React.FC<Props> = ({
   }
 
   // =========================================================================
-  // 5. TABLEAU PERSONNEL EMPLOYÉ (INTRANET + ÉVÉNEMENTS + FORMATIONS — SANS CRM NI COMPTA)
+  // 5. TABLEAU PERSONNEL EMPLOYÉ (INTRANET, RH, TÂCHES, MISSIONS — SANS CRM NI COMPTA)
   // =========================================================================
   if (session.space === 'intranet' && session.role === 'EMPLOYEE') {
-    const events = data?.events || [];
-    const trainings = data?.trainings || [];
     const messages = data?.recentMessages || [];
 
     return (
@@ -1309,22 +1330,22 @@ export const Dashboard: React.FC<Props> = ({
             onClick={() => onNavigate('intranet')}
             icon={<MessageSquareLock className="h-5 w-5 text-blue-600 dark:text-blue-400" />}
             iconBgClass="bg-blue-50 dark:bg-blue-900/20"
-            label="Mes canaux Intranet"
+            label="Mes canaux Teams"
             value={data?.intranetChannelsCount ?? 1}
           />
           <DashboardKpiCard
-            onClick={() => onNavigate('events')}
+            onClick={() => onNavigate('hr')}
             icon={<CalendarDays className="h-5 w-5 text-orange-600 dark:text-orange-400" />}
             iconBgClass="bg-orange-50 dark:bg-orange-900/20"
-            label="Mes missions événementielles"
-            value={events.length}
+            label="Solde de congés"
+            value={`${crossMetrics.hrRemainingDays} j`}
           />
           <DashboardKpiCard
-            onClick={() => onNavigate('training')}
-            icon={<GraduationCap className="h-5 w-5 text-purple-600 dark:text-purple-400" />}
+            onClick={() => onNavigate('tasks')}
+            icon={<ClipboardList className="h-5 w-5 text-purple-600 dark:text-purple-400" />}
             iconBgClass="bg-purple-50 dark:bg-purple-900/20"
-            label="Formations ouvertes"
-            value={trainings.length}
+            label="Tâches ouvertes"
+            value={crossMetrics.tasksOpenCount}
           />
         </div>
 
@@ -1332,29 +1353,57 @@ export const Dashboard: React.FC<Props> = ({
           <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-6 shadow-xs space-y-3 sm:space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                Événements assignés à {session.name}
+                Mes démarches &amp; dossiers — {session.name}
               </h3>
               <button
                 type="button"
-                onClick={() => onNavigate('events')}
+                onClick={() => onNavigate('workflows')}
                 className="min-h-[36px] inline-flex items-center text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline touch-manipulation"
               >
-                Voir l’événementiel
+                Ouvrir Workflows
               </button>
             </div>
-            {events.map((ev) => (
-              <div key={ev.id} className="p-3.5 rounded-xl border border-gray-100 dark:border-gray-800 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-sm text-gray-900 dark:text-gray-100 truncate">
-                    {ev.title}
-                  </span>
-                  <span className="font-mono tabular-nums text-xs text-blue-600 dark:text-blue-400 shrink-0">
-                    {ev.date}
-                  </span>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('missions')}
+                className="w-full text-left p-3.5 rounded-xl border border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center justify-between gap-3 transition"
+              >
+                <div>
+                  <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">Ordres de mission</div>
+                  <div className="text-xs text-gray-500 dark:text-gray-400">Suivi des déplacements &amp; justificatifs</div>
                 </div>
-                <div className="text-xs text-gray-500 dark:text-gray-400">{ev.venue}</div>
-              </div>
-            ))}
+                <span className="tabular-nums text-xs font-semibold text-blue-600 dark:text-blue-400">
+                  {crossMetrics.missionsOpenCount} dossier(s)
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('reports')}
+                className="w-full text-left p-3.5 rounded-xl border border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center justify-between gap-3 transition"
+              >
+                <div>
+                  <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">Rapports de travail &amp; mission</div>
+                  <div className="text-xs text-gray-500 dark:text-gray-400">Rédaction et transmission hiérarchique</div>
+                </div>
+                <span className="tabular-nums text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                  {crossMetrics.reportsTotalCount} rapport(s)
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('ged')}
+                className="w-full text-left p-3.5 rounded-xl border border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center justify-between gap-3 transition"
+              >
+                <div>
+                  <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">Documents &amp; GED</div>
+                  <div className="text-xs text-gray-500 dark:text-gray-400">Procédures et pièces accessibles</div>
+                </div>
+                <span className="tabular-nums text-xs font-semibold text-purple-600 dark:text-purple-400">
+                  {crossMetrics.gedDocsCount} document(s)
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-6 shadow-xs space-y-3 sm:space-y-4">
@@ -1431,7 +1480,7 @@ export const Dashboard: React.FC<Props> = ({
           hintClass="text-green-600 dark:text-green-400"
         />
 
-        {session.role === 'OWNER' ? (
+        {session.role === 'OWNER' && allowedSections.includes('accounting') ? (
           <DashboardKpiCard
             onClick={() => onNavigate('accounting')}
             icon={<Calculator className="h-5 w-5 text-green-600 dark:text-green-400" />}
@@ -1493,7 +1542,7 @@ export const Dashboard: React.FC<Props> = ({
           <div className="lg:col-span-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-5 shadow-xs">
             <div className="flex items-center justify-between gap-2 mb-4">
               <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Pipeline commercial</h4>
-              <span className="text-xs font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-300 shrink-0">
+              <span className="text-xs tabular-nums font-semibold text-blue-700 dark:text-blue-300 shrink-0">
                 {safeCrm.totalLeads} fiche(s)
               </span>
             </div>
@@ -1548,7 +1597,7 @@ export const Dashboard: React.FC<Props> = ({
                 </PieChart>
               </ResponsiveContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+                <span className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
                   {safeCrm.conversionRate}%
                 </span>
                 <span className="text-[11px] text-gray-500 dark:text-gray-400">convertis</span>
@@ -1558,13 +1607,13 @@ export const Dashboard: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-xs">
               <div>
                 <span className="text-gray-500 dark:text-gray-400 block">Gagnés</span>
-                <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                <span className="tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
                   {safeCrm.convertedLeads}/{safeCrm.totalLeads}
                 </span>
               </div>
               <div className="text-right">
                 <span className="text-gray-500 dark:text-gray-400 block">Qualification</span>
-                <span className="font-mono tabular-nums font-semibold text-indigo-600 dark:text-indigo-400">
+                <span className="tabular-nums font-semibold text-indigo-600 dark:text-indigo-400">
                   {safeCrm.qualificationRate}%
                 </span>
               </div>
@@ -1576,12 +1625,12 @@ export const Dashboard: React.FC<Props> = ({
             <div className="flex items-start justify-between gap-2 mb-4">
               <div className="min-w-0">
                 <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Devis en attente</h4>
-                <span className="text-xs font-mono tabular-nums text-gray-500 dark:text-gray-400">
+                <span className="text-xs tabular-nums text-gray-500 dark:text-gray-400">
                   {safeCrm.pendingQuotesCount} devis
                 </span>
               </div>
               <div className="text-right shrink-0">
-                <div className="text-sm font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                <div className="font-display text-sm font-bold tabular-nums text-amber-600 dark:text-amber-400">
                   {formatFcfa(safeCrm.pendingQuotesTotal)}
                 </div>
                 <div className="text-[11px] text-gray-400 dark:text-gray-500">Volume TTC</div>
@@ -1619,10 +1668,19 @@ export const Dashboard: React.FC<Props> = ({
         </div>
       </section>
 
+      {data?.activityD3 && (
+        <DashboardActivityD3
+          metrics={data.activityD3}
+          space={session.space}
+          allowedSections={allowedSections}
+          onNavigate={onNavigate}
+        />
+      )}
+
       {/* Content Grid — Vertical Flow on Mobile */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-8">
         <div className="lg:col-span-2 space-y-4 sm:space-y-6">
-          {session.role === 'OWNER' ? (
+          {session.role === 'OWNER' && allowedSections.includes('accounting') ? (
             <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-6 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4 sm:mb-6">
                 <h3 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
@@ -1664,7 +1722,7 @@ export const Dashboard: React.FC<Props> = ({
                       <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{dl.title}</p>
                       <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{dl.obligation}</p>
                     </div>
-                    <div className="text-xs font-mono tabular-nums text-gray-500 dark:text-gray-400 shrink-0">
+                    <div className="text-xs tabular-nums text-gray-500 dark:text-gray-400 shrink-0">
                       {dl.dueDate}
                     </div>
                   </button>
@@ -1700,7 +1758,7 @@ export const Dashboard: React.FC<Props> = ({
                         {ev.client} · {ev.venue}
                       </p>
                     </div>
-                    <div className="text-xs font-mono tabular-nums text-gray-500 dark:text-gray-400 shrink-0">
+                    <div className="text-xs tabular-nums text-gray-500 dark:text-gray-400 shrink-0">
                       {ev.date}
                     </div>
                   </button>
@@ -1773,7 +1831,7 @@ export const Dashboard: React.FC<Props> = ({
             <div className="space-y-4">
               <div className="flex justify-between items-center">
                 <span className="text-sm text-gray-600 dark:text-gray-400">Mon recouvrement CRM</span>
-                <span className="text-sm font-medium font-mono tabular-nums text-gray-900 dark:text-gray-100">
+                <span className="text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100">
                   {recoveryPct}%
                 </span>
               </div>
@@ -1783,7 +1841,7 @@ export const Dashboard: React.FC<Props> = ({
 
               <div className="flex justify-between items-center">
                 <span className="text-sm text-gray-600 dark:text-gray-400">Remplissage formations</span>
-                <span className="text-sm font-medium font-mono tabular-nums text-gray-900 dark:text-gray-100">
+                <span className="text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100">
                   {trainingFillPct}%
                 </span>
               </div>
@@ -1816,11 +1874,11 @@ export const Dashboard: React.FC<Props> = ({
                 >
                   <div className="min-w-0 pr-3">
                     <div className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">{tr.title}</div>
-                    <div className="text-xs text-gray-500 dark:text-gray-400 font-mono truncate">
+                    <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums truncate">
                       {tr.date} · {tr.instructor}
                     </div>
                   </div>
-                  <span className="text-sm font-semibold font-mono tabular-nums text-gray-900 dark:text-gray-100 shrink-0">
+                  <span className="text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-100 shrink-0">
                     {tr.seatsTaken}/{tr.maxSeats}
                   </span>
                 </button>

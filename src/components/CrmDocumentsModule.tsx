@@ -55,6 +55,8 @@ import type {
   DocumentPayment,
   DocumentStatus,
   OrganizationOption,
+  PublicDemoRequest,
+  PublicDemoStatus,
   WhatsappFollowUp,
   WhatsappRelanceStatus,
 } from '../types';
@@ -171,6 +173,9 @@ function buildWhatsappUrl(phone: string, message: string): string {
 export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) => {
   const activeSpace = session?.space || 'intranet';
   const isReadOnlyAccounting = activeSpace === 'accounting';
+  const isStrictReadOnly = isReadOnlyAccounting && session?.role === 'READ_ONLY';
+  const canManageDemoRequests =
+    activeSpace === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(session?.role || '');
 
   const [activeTab, setActiveTab] = useState<CrmTab>(() =>
     activeSpace === 'accounting' ? 'documents' : 'overview',
@@ -238,12 +243,23 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
   const [actNextStep, setActNextStep] = useState('');
   const [actFollowUpDate, setActFollowUpDate] = useState('');
 
+  const [demoRequests, setDemoRequests] = useState<PublicDemoRequest[]>([]);
+
   const refreshCrm = React.useCallback(async () => {
     try {
-      const res = await fetch('/api/crm/overview', {
-        headers: buildAuthHeaders(activeSpace, false),
-        credentials: 'include',
-      });
+      const hdrs = buildAuthHeaders(activeSpace, false);
+      const [res, demoRes] = await Promise.all([
+        fetch('/api/crm/overview', { headers: hdrs, credentials: 'include' }),
+        canManageDemoRequests
+          ? fetch('/api/public/demo-requests', { headers: hdrs, credentials: 'include' })
+          : Promise.resolve(null),
+      ]);
+      if (demoRes && demoRes.ok) {
+        const dData = (await demoRes.json()) as { requests?: PublicDemoRequest[] };
+        setDemoRequests(dData.requests || []);
+      } else if (!canManageDemoRequests) {
+        setDemoRequests([]);
+      }
       if (!res.ok) return;
       const data = (await res.json()) as Partial<CrmStorePayload>;
       const loadedDocs = data.documents || [];
@@ -258,7 +274,22 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
     } catch {
       // ignore network error
     }
-  }, [activeSpace]);
+  }, [activeSpace, canManageDemoRequests]);
+
+  async function updateDemoRequestStatus(reqId: string, status: PublicDemoStatus) {
+    if (!canManageDemoRequests) return;
+    const res = await fetch(`/api/public/demo-requests/${reqId}`, {
+      method: 'PATCH',
+      headers: buildAuthHeaders(activeSpace, true),
+      credentials: 'include',
+      body: JSON.stringify({ status }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { requests?: PublicDemoRequest[] };
+      if (data.requests) setDemoRequests(data.requests);
+      notify('Statut de la demande de démonstration mis à jour.');
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -623,6 +654,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
   }
 
   async function updateDocStatus(docId: string, status: DocumentStatus) {
+    if (isStrictReadOnly) return;
     const res = await fetch(`/api/crm/documents/${docId}/status`, {
       method: 'PATCH',
       headers: buildAuthHeaders(activeSpace, true),
@@ -652,6 +684,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
 
   async function handleAddPayment(e: React.FormEvent) {
     e.preventDefault();
+    if (isStrictReadOnly) return;
     if (!selectedDoc) return;
     const amount = Number(payAmount);
     if (!amount || amount <= 0) return;
@@ -976,7 +1009,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
             >
               <Users className="w-5 h-5 text-blue-600 dark:text-blue-400 mb-3" />
               <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Contacts</div>
-              <div className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100 mt-1">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
                 {kpis.totalContacts}
               </div>
               <div className="text-xs text-gray-400 dark:text-gray-500 mt-1.5">
@@ -994,7 +1027,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
             >
               <Users className="w-5 h-5 text-blue-600 dark:text-blue-400 mb-3" />
               <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Clients / prospects</div>
-              <div className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100 mt-1">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
                 {kpis.clientsProspectsCount}
               </div>
             </button>
@@ -1009,7 +1042,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
             >
               <Users className="w-5 h-5 text-blue-600 dark:text-blue-400 mb-3" />
               <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Fournisseurs</div>
-              <div className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100 mt-1">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
                 {kpis.suppliersCount}
               </div>
             </button>
@@ -1024,19 +1057,26 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
             >
               <ArrowUpRight className="w-5 h-5 text-blue-600 dark:text-blue-400 mb-3" />
               <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Prospects qualifiés</div>
-              <div className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100 mt-1">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
                 {kpis.qualifiedProspectsCount}
               </div>
             </button>
 
             <button
               type="button"
-              onClick={() => setActiveTab('campaigns')}
-              className="text-left p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 hover:border-blue-300 dark:hover:border-blue-700 transition-colors"
+              disabled={isReadOnlyAccounting}
+              onClick={() => {
+                if (!isReadOnlyAccounting) setActiveTab('campaigns');
+              }}
+              className={`text-left p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 transition-colors ${
+                isReadOnlyAccounting
+                  ? 'opacity-75 cursor-default'
+                  : 'hover:border-blue-300 dark:hover:border-blue-700'
+              }`}
             >
               <MessageCircle className="w-5 h-5 text-blue-600 dark:text-blue-400 mb-3" />
               <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Campagnes actives</div>
-              <div className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100 mt-1">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
                 {kpis.activeCampaignsCount}
               </div>
               <div className="text-xs text-gray-400 dark:text-gray-500 mt-1.5">
@@ -1323,13 +1363,15 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                   <MessageSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   Relances WhatsApp à traiter
                 </h3>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('whatsapp')}
-                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  Ouvrir la file ({followUps.length})
-                </button>
+                {!isReadOnlyAccounting && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('whatsapp')}
+                    className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Ouvrir la file ({followUps.length})
+                  </button>
+                )}
               </div>
               {followUps.length === 0 ? (
                 <p className="text-sm text-gray-500 dark:text-gray-400">Aucune relance préparée pour le moment.</p>
@@ -1391,6 +1433,64 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
               </div>
             </div>
           </div>
+
+          {/* Demandes de démo reçues depuis le Site Vitrine Teranex */}
+          {canManageDemoRequests && demoRequests.length > 0 && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-white dark:bg-gray-900 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                    <Megaphone className="w-4 h-4 text-amber-600" />
+                    Demandes de démonstration — Site Vitrine Teranex ({demoRequests.length})
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Leads captés en temps réel depuis la page Contact du site vitrine public.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {demoRequests.slice(0, 6).map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-3.5 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/60 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-mono font-bold text-amber-700 dark:text-amber-400">
+                          {req.reference} · {req.offer}
+                        </div>
+                        <div className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                          {req.fullName} — {req.organization}
+                        </div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400">
+                          {req.roleTitle} · {req.email} · {req.phone}
+                        </div>
+                      </div>
+                      <select
+                        aria-label={`Statut demande ${req.reference}`}
+                        value={req.status}
+                        onChange={(e) =>
+                          void updateDemoRequestStatus(req.id, e.target.value as PublicDemoStatus)
+                        }
+                        className="px-2 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-[11px] font-semibold text-gray-800 dark:text-gray-200 shrink-0"
+                      >
+                        <option value="NOUVELLE">Nouvelle</option>
+                        <option value="CONTACTEE">Contactée</option>
+                        <option value="DEMO_PLANIFIEE">Démo planifiée</option>
+                        <option value="CONVERTIE">Convertie client</option>
+                      </select>
+                    </div>
+                    {req.message && (
+                      <p className="text-xs text-gray-600 dark:text-gray-400 line-clamp-2">
+                        {req.message}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1640,7 +1740,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                 </div>
 
                 <div className="space-y-2.5 pt-2 border-t border-gray-100 dark:border-gray-800">
-                  {c.type !== 'SUPPLIER' && (
+                  {!isReadOnlyAccounting && c.type !== 'SUPPLIER' && (
                     <div className="flex items-center justify-between gap-2">
                       <select
                         value={c.pipelineStage || 'NOUVEAU'}
@@ -1669,7 +1769,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                   )}
 
                   <div className="flex flex-wrap gap-1.5">
-                    {c.type !== 'SUPPLIER' && (
+                    {!isReadOnlyAccounting && c.type !== 'SUPPLIER' && (
                       <button
                         type="button"
                         onClick={() => queueWhatsappForContact(c)}
@@ -1679,18 +1779,20 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                         Relancer WhatsApp
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewContactId(c.id);
-                        setShowNewDoc(true);
-                        setActiveTab('documents');
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 text-xs font-medium"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      Document
-                    </button>
+                    {!isReadOnlyAccounting && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewContactId(c.id);
+                          setShowNewDoc(true);
+                          setActiveTab('documents');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 text-xs font-medium"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Document
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1926,7 +2028,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                     <div className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                       {KIND_LABELS[selectedDoc.kind]}
                     </div>
-                    <h3 className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100 mt-0.5">
+                    <h3 className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-0.5">
                       {selectedDoc.number}
                     </h3>
                     <div className="text-sm text-gray-600 dark:text-gray-400 mt-1">
@@ -1936,7 +2038,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 no-print">
-                    {selectedDoc.status === 'DRAFT' && (
+                    {!isStrictReadOnly && selectedDoc.status === 'DRAFT' && (
                       <button
                         type="button"
                         onClick={() => updateDocStatus(selectedDoc.id, 'VALIDATED')}
@@ -2009,7 +2111,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                               <span>
                                 {line.deliveredQuantity}/{line.quantity}
                               </span>
-                              {line.deliveredQuantity < line.quantity && (
+                              {!isReadOnlyAccounting && line.deliveredQuantity < line.quantity && (
                                 <button
                                   type="button"
                                   onClick={() => recordPartialDelivery(selectedDoc.id, line.id, 1)}
@@ -2064,7 +2166,7 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                           </div>
                         )}
 
-                        {remaining > 0 && (
+                        {!isStrictReadOnly && remaining > 0 && (
                           <form onSubmit={handleAddPayment} className="no-print flex flex-wrap gap-2 pt-2">
                             <input
                               type="number"

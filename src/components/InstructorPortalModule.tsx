@@ -18,6 +18,7 @@ import {
   Lock,
   LogOut,
   MapPin,
+  MessageSquare,
   Plus,
   Presentation,
   Search,
@@ -45,6 +46,10 @@ import type {
 import { CourseCreatorWizard, type CourseWizardDraft } from './CourseCreatorWizard';
 import { InstructorCourseOrganizationTab } from './InstructorCourseOrganizationTab';
 import { TrainingRequestsRealtimePanel } from './TrainingRequestsRealtimePanel';
+import {
+  InstructorChatPanel,
+  type InstructorChatInitialTarget,
+} from './InstructorChatPanel';
 import { CompactImageUploader } from './ui/MediaAvatar';
 
 const BUNDLED_COVER_MAP: Record<string, string> = {
@@ -134,8 +139,10 @@ export const InstructorPortalModule: React.FC = () => {
 
   // Dashboard views & filters
   const [activeTab, setActiveTab] = useState<
-    'courses' | 'organization' | 'requests' | 'wizard' | 'enrollments'
+    'courses' | 'organization' | 'requests' | 'chat' | 'wizard' | 'enrollments'
   >('courses');
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const [chatTarget, setChatTarget] = useState<InstructorChatInitialTarget | null>(null);
   const [viewLayout, setViewLayout] = useState<'table' | 'cards'>('table');
   const [searchQuery, setSearchQuery] = useState('');
   const [modalityFilter, setModalityFilter] = useState<TrainingModality | 'ALL'>('ALL');
@@ -143,6 +150,7 @@ export const InstructorPortalModule: React.FC = () => {
 
   // Action states
   const [editingCourse, setEditingCourse] = useState<InstructorCourse | null>(null);
+  const [wizardAiMode, setWizardAiMode] = useState(false);
   const [savingCourse, setSavingCourse] = useState(false);
   const [previewCourse, setPreviewCourse] = useState<InstructorCourse | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -158,7 +166,14 @@ export const InstructorPortalModule: React.FC = () => {
   const loadDashboard = useCallback(async (activeToken?: string | null) => {
     const hdrs: Record<string, string> = {};
     if (activeToken) hdrs.Authorization = `Bearer ${activeToken}`;
-    const res = await fetch('/api/instructor/dashboard', { headers: hdrs, credentials: 'include' });
+    const [res, chatRes] = await Promise.all([
+      fetch('/api/instructor/dashboard', { headers: hdrs, credentials: 'include' }),
+      fetch('/api/instructor-chat/overview', { headers: hdrs, credentials: 'include' }),
+    ]);
+    if (chatRes.ok) {
+      const chatData = (await chatRes.json()) as { unreadTotal?: number };
+      setChatUnreadCount(chatData.unreadTotal || 0);
+    }
     if (!res.ok) return;
     const data = (await res.json()) as {
       instructor: InstructorProfile;
@@ -253,11 +268,19 @@ export const InstructorPortalModule: React.FC = () => {
 
   function openCreateWizard() {
     setEditingCourse(null);
+    setWizardAiMode(false);
+    setActiveTab('wizard');
+  }
+
+  function openCreateAiWizard() {
+    setEditingCourse(null);
+    setWizardAiMode(true);
     setActiveTab('wizard');
   }
 
   function openEditWizard(course: InstructorCourse) {
     setEditingCourse(course);
+    setWizardAiMode(false);
     setActiveTab('wizard');
   }
 
@@ -463,6 +486,14 @@ export const InstructorPortalModule: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={openCreateAiWizard}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-900/50 text-orange-700 dark:text-orange-300 border border-orange-300 dark:border-orange-800 text-xs font-bold shadow-sm transition whitespace-nowrap"
+          >
+            <BookOpen className="w-4 h-4" />
+            Créer avec l’IA
+          </button>
+          <button
+            type="button"
             onClick={openCreateWizard}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold shadow-sm transition whitespace-nowrap"
           >
@@ -506,7 +537,7 @@ export const InstructorPortalModule: React.FC = () => {
             <TrendingUp className="h-4 w-4 text-green-500" />
           </div>
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Cours au catalogue</h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">{courses.length}</p>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{courses.length}</p>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {publishedCount} publiés · {draftCount} brouillons
           </p>
@@ -520,7 +551,7 @@ export const InstructorPortalModule: React.FC = () => {
             <TrendingUp className="h-4 w-4 text-green-500" />
           </div>
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Apprenants B2B</h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">{totalEnrolled}</p>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{totalEnrolled}</p>
           <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">
             {enrollments.length} suivis en cohorte active
           </p>
@@ -531,10 +562,10 @@ export const InstructorPortalModule: React.FC = () => {
             <div className="p-2 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg">
               <TrendingUp className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <span className="text-xs font-mono font-semibold text-emerald-600">FCFA</span>
+            <span className="text-xs font-semibold text-emerald-600">FCFA</span>
           </div>
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Volume facturé</h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {new Intl.NumberFormat('fr-FR').format(totalRevenue)}
           </p>
         </div>
@@ -547,7 +578,7 @@ export const InstructorPortalModule: React.FC = () => {
             <Award className="h-4 w-4 text-amber-500" />
           </div>
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Réussite moyenne</h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">{avgCompletion}%</p>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{avgCompletion}%</p>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Satisfaction moyenne 4.9 / 5</p>
         </div>
       </div>
@@ -588,6 +619,23 @@ export const InstructorPortalModule: React.FC = () => {
           >
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
             Demandes & Suivi temps réel ({trainingRequestsPayload?.kpis.total ?? 0})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('chat')}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 ${
+              activeTab === 'chat'
+                ? 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
+                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-orange-500" />
+            Messagerie directe
+            {chatUnreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white font-mono tabular-nums text-[10px] font-bold">
+                {chatUnreadCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1010,10 +1058,14 @@ export const InstructorPortalModule: React.FC = () => {
       {/* TAB 2: STUDIO CRÉATION / ÉDITION 4 ÉTAPES */}
       {activeTab === 'wizard' && (
         <CourseCreatorWizard
+          key={`${editingCourse?.id || 'new'}-${wizardAiMode ? 'ai' : 'std'}`}
           initialCourse={editingCourse}
           saving={savingCourse}
+          openAiAssistant={wizardAiMode}
+          authHeaders={authHeaders}
           onCancel={() => {
             setEditingCourse(null);
+            setWizardAiMode(false);
             setActiveTab('courses');
           }}
           onSave={handleSaveCourse}
@@ -1146,7 +1198,25 @@ export const InstructorPortalModule: React.FC = () => {
               return copy;
             });
           }}
+          onOpenDirectChat={(target) => {
+            setChatTarget(target);
+            setActiveTab('chat');
+          }}
           onNotify={(msg) => setFeedbackBanner(msg)}
+        />
+      )}
+
+      {/* TAB 6: MESSAGERIE INSTANTANÉE EN TEMPS RÉEL (FORMATEUR <-> RESPONSABLES FORMATIONS) */}
+      {activeTab === 'chat' && (
+        <InstructorChatPanel
+          wsToken={token || ''}
+          wsSpace="instructor"
+          authHeaders={authHeaders}
+          initialTarget={chatTarget}
+          onTargetConsumed={() => setChatTarget(null)}
+          contextRequests={trainingRequestsPayload?.requests || []}
+          contextCourses={courses}
+          onUnreadChange={setChatUnreadCount}
         />
       )}
 

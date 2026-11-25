@@ -471,26 +471,24 @@ function daysBetween(dateStr: string | undefined): number {
 }
 
 function collectCandidatePool(actor: MarketingActor, sourceScope: MarketingAudienceSource): MarketingAudienceMember[] {
-  const isSuperadmin = actor.space === 'superadmin';
   const orgContacts = store.crmContacts.filter((c) => {
-    if (isSuperadmin) return true;
     if (actor.space === 'accounting') return c.type === 'CLIENT' || c.type === 'PROSPECT';
     return c.organizationId === actor.organizationId || c.ownerUserId === actor.id;
   });
 
   const orgDocs = store.crmDocuments.filter((d) => {
-    if (isSuperadmin) return true;
     if (actor.space === 'accounting') return true;
     return d.organizationId === actor.organizationId || d.ownerUserId === actor.id;
   });
 
   const candidates = new Map<string, MarketingAudienceMember>();
 
-  const includeCrmContacts = sourceScope === 'CRM_CONTACTS' || sourceScope === 'MULTI_SOURCE';
-  const includeQuotes = sourceScope === 'OPEN_QUOTES' || sourceScope === 'MULTI_SOURCE';
-  const includeInvoices = sourceScope === 'UNPAID_INVOICES' || sourceScope === 'MULTI_SOURCE';
+  const isInstructor = actor.space === 'instructor';
+  const includeCrmContacts = !isInstructor && (sourceScope === 'CRM_CONTACTS' || sourceScope === 'MULTI_SOURCE');
+  const includeQuotes = !isInstructor && (sourceScope === 'OPEN_QUOTES' || sourceScope === 'MULTI_SOURCE');
+  const includeInvoices = !isInstructor && (sourceScope === 'UNPAID_INVOICES' || sourceScope === 'MULTI_SOURCE');
   const includeTraining = sourceScope === 'TRAINING_REQUESTS' || sourceScope === 'MULTI_SOURCE';
-  const includeEvents = sourceScope === 'EVENT_GUESTS' || sourceScope === 'MULTI_SOURCE';
+  const includeEvents = !isInstructor && (sourceScope === 'EVENT_GUESTS' || sourceScope === 'MULTI_SOURCE');
 
   if (includeCrmContacts) {
     for (const c of orgContacts) {
@@ -617,7 +615,7 @@ function collectCandidatePool(actor: MarketingActor, sourceScope: MarketingAudie
 
   if (includeEvents) {
     for (const ev of store.platformEvents) {
-      if (!isSuperadmin && ev.organizationId !== actor.organizationId && ev.ownerUserId !== actor.id) continue;
+      if (ev.organizationId !== actor.organizationId && ev.ownerUserId !== actor.id) continue;
       candidates.set(`ev-${ev.id}`, {
         id: `ev-${ev.id}`,
         name: ev.client,
@@ -709,8 +707,7 @@ function interpolateTemplate(template: string, member: MarketingAudienceMember, 
 }
 
 function canAccessMarketing(actor: MarketingActor): boolean {
-  if (actor.space === 'superadmin') return true;
-  if (actor.space === 'accounting' || actor.space === 'instructor') return true;
+  if (actor.space === 'instructor') return true;
   if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'DIRECTION' || actor.role === 'MANAGER')) {
     return true;
   }
@@ -721,7 +718,6 @@ function isOwnedOrAdmin<T extends { organizationId: string; ownerUserId: string 
   actor: MarketingActor,
   item: T,
 ): boolean {
-  if (actor.space === 'superadmin') return true;
   if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'DIRECTION')) {
     return item.organizationId === actor.organizationId || item.ownerUserId === 'int-u-1';
   }

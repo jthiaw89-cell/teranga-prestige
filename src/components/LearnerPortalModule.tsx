@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import confetti from 'canvas-confetti';
 import {
   ArrowLeft,
@@ -39,10 +40,12 @@ import {
   UserCheck,
   Users,
   Video,
+  ExternalLink,
   Volume2,
   X,
 } from 'lucide-react';
 import { ProfileAvatar } from './ui/MediaAvatar';
+import { VerifiableQrCode } from './ui/VerifiableQrCode';
 import type {
   LearnerCourse,
   LearnerCourseSection,
@@ -500,21 +503,45 @@ export const LearnerPortalModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-end justify-between gap-4 text-xs text-gray-600 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-gray-600 pt-2">
           <div>
             <div className="font-semibold text-gray-900">Formateur référent</div>
             <div>{certificateCourse.instructor}</div>
+            <div className="mt-2 font-semibold text-gray-900">Direction Pédagogique</div>
+            <div>Teranga Prestige Digital</div>
           </div>
-          <div className="text-center">
+
+          <div className="text-center space-y-1">
             <div className="font-mono font-bold text-gray-900">
               N° {certificateCourse.certificate.certificateNumber}
             </div>
             <div>Délivré à Dakar le {certificateCourse.certificate.issuedAt}</div>
+            <div className="pt-1 no-print">
+              <Link
+                to={`/verifier-attestation/${encodeURIComponent(
+                  certificateCourse.certificate.certificateNumber,
+                )}`}
+                onClick={() => setCertificateCourse(null)}
+                className="inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Vérifier l’authenticité
+              </Link>
+            </div>
           </div>
-          <div className="text-right">
-            <div className="font-semibold text-gray-900">Direction Pédagogique</div>
-            <div>Teranga Prestige Digital</div>
-          </div>
+
+          <Link
+            to={`/verifier-attestation/${encodeURIComponent(
+              certificateCourse.certificate.certificateNumber,
+            )}`}
+            onClick={() => setCertificateCourse(null)}
+            title="Scanner ou cliquer pour vérifier ce certificat"
+          >
+            <VerifiableQrCode
+              code={certificateCourse.certificate.certificateNumber}
+              size={92}
+            />
+          </Link>
         </div>
       </div>
     </div>
@@ -1734,7 +1761,7 @@ export const LearnerPortalModule: React.FC = () => {
           <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
             Parcours B2B inscrits
           </h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">{courses.length}</p>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{courses.length}</p>
         </div>
 
         <div className="p-5 sm:p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
@@ -1747,7 +1774,7 @@ export const LearnerPortalModule: React.FC = () => {
           <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
             Progression globale
           </h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">{overallProgress}%</p>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{overallProgress}%</p>
           <p className="text-xs text-green-600 dark:text-green-400 mt-1">
             {completedLessons}/{totalLessons} modules validés
           </p>
@@ -1763,7 +1790,7 @@ export const LearnerPortalModule: React.FC = () => {
           <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
             Volume horaire suivi
           </h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {completedHours}h / {totalHours}h
           </p>
         </div>
@@ -1778,7 +1805,7 @@ export const LearnerPortalModule: React.FC = () => {
           <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
             Certificats obtenus
           </h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {certificatesEarned.length}
           </p>
         </div>
@@ -1881,8 +1908,6 @@ export const LearnerPortalModule: React.FC = () => {
                 const done = course.lessons.filter((l) => l.completed).length;
                 const pct =
                   course.lessons.length > 0 ? Math.round((done / course.lessons.length) * 100) : 0;
-                const modMeta = MODALITY_META[course.modality];
-                const ModIcon = modMeta.icon;
 
                 return (
                   <div
@@ -1902,23 +1927,12 @@ export const LearnerPortalModule: React.FC = () => {
                           />
                         )}
                         <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/25 to-transparent" />
-                        <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold ${modMeta.badgeClass}`}
-                          >
-                            <ModIcon className="w-3 h-3" />
-                            {modMeta.label}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-black/55 text-white font-mono text-[11px] font-bold">
-                            {pct}%
-                          </span>
-                        </div>
                         <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between text-xs text-white">
                           <span className="inline-flex items-center gap-1 font-semibold">
                             <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
                             {course.rating ?? 4.8}
                           </span>
-                          <span className="font-mono text-[11px] text-slate-200">
+                          <span className="tabular-nums text-[11px] text-slate-200">
                             {course.lessons.length} leçons · {course.durationHours}h
                           </span>
                         </div>
@@ -1943,13 +1957,31 @@ export const LearnerPortalModule: React.FC = () => {
                           />
                           <span className="truncate">Formateur : {course.instructor}</span>
                         </div>
-                        <div className="w-full bg-gray-200 dark:bg-gray-800 rounded-full h-2">
+                        <div className="flex items-center gap-2.5 pt-1">
                           <div
-                            className={`h-2 rounded-full transition-all ${
-                              pct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                            className="flex-1 bg-gray-200 dark:bg-gray-800 rounded-full h-2 overflow-hidden"
+                            role="progressbar"
+                            aria-valuenow={pct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label={`Progression : ${pct}%`}
+                          >
+                            <div
+                              className={`h-2 rounded-full transition-all ${
+                                pct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span
+                            className={`text-xs font-bold tabular-nums shrink-0 ${
+                              pct === 100
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-gray-700 dark:text-gray-200'
                             }`}
-                            style={{ width: `${pct}%` }}
-                          />
+                          >
+                            {pct}%
+                          </span>
                         </div>
                       </div>
                     </div>

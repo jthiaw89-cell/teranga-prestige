@@ -159,6 +159,7 @@ export const CompactImageUploader: React.FC<{
         preserveTransparency: variant === 'logo',
         quality: 0.86,
         maxFileSizeMb: 5,
+        allowSvg: variant === 'logo',
       });
       await onUpload(dataUrl);
     } catch (err) {
@@ -183,7 +184,7 @@ export const CompactImageUploader: React.FC<{
           <input
             ref={inputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+            accept={variant === 'logo' ? 'image/png,image/jpeg,image/webp,image/svg+xml' : 'image/png,image/jpeg,image/webp'}
             className="hidden"
             onChange={(e) => void handleFileChange(e)}
           />

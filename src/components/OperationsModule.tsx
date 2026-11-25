@@ -214,7 +214,7 @@ export const OperationsModule: React.FC<Props> = ({ session }) => {
             <span>Courriers en traitement</span>
             <Inbox className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.openMailCount}
           </p>
         </div>
@@ -224,7 +224,7 @@ export const OperationsModule: React.FC<Props> = ({ session }) => {
             <span>Visiteurs actuellement sur site</span>
             <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {stats.visitorsOnSite}
           </p>
         </div>
@@ -234,7 +234,7 @@ export const OperationsModule: React.FC<Props> = ({ session }) => {
             <span>Réservations actives</span>
             <Car className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {(data?.bookings || []).length}
           </p>
         </div>

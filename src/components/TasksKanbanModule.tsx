@@ -18,10 +18,10 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  User,
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import { ProfileAvatar } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
   PlatformTask,
@@ -513,10 +513,10 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
             <span>Portefeuille de tâches</span>
             <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.total}
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
             {stats.todo} à faire · {stats.done} terminée(s)
           </p>
         </div>
@@ -526,10 +526,10 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
             <span>En cours & révision</span>
             <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.inProgress + stats.inReview}
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
             {stats.inProgress} actives · {stats.inReview} en validation
           </p>
         </div>
@@ -539,7 +539,7 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
             <span>Taux d’avancement</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {stats.completionRate}%
           </p>
           <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full mt-2 overflow-hidden">
@@ -555,10 +555,10 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
             <span>Priorités & retards</span>
             <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.urgent + stats.overdue}
           </p>
-          <p className="text-xs text-rose-600 dark:text-rose-400 mt-1 font-mono tabular-nums">
+          <p className="text-xs text-rose-600 dark:text-rose-400 mt-1 tabular-nums">
             {stats.urgent} urgente(s) · {stats.overdue} en retard
           </p>
         </div>
@@ -864,8 +864,8 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
                           {/* Bottom Row: Assignee + Due Date + Touch Column Move Buttons */}
                           <div className="pt-2.5 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2 text-[11px]">
                             <div className="flex items-center gap-2 min-w-0 text-gray-500 dark:text-gray-400">
-                              <span className="inline-flex items-center gap-1 truncate">
-                                <User className="w-3 h-3 shrink-0" />
+                              <span className="inline-flex items-center gap-1.5 truncate">
+                                <ProfileAvatar src={task.assigneeAvatarUrl} name={task.assigneeName} size="xs" />
                                 <span className="truncate">{task.assigneeName}</span>
                               </span>
                               {task.dueDate && (
@@ -1008,7 +1008,10 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
                           </select>
                         </td>
                         <td className="py-3 px-3 text-gray-700 dark:text-gray-300 whitespace-nowrap">
-                          {task.assigneeName}
+                          <span className="inline-flex items-center gap-2">
+                            <ProfileAvatar src={task.assigneeAvatarUrl} name={task.assigneeName} size="xs" />
+                            <span>{task.assigneeName}</span>
+                          </span>
                         </td>
                         <td
                           className={`py-3 px-3 font-mono tabular-nums whitespace-nowrap ${
@@ -1119,9 +1122,12 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
                           >
                             {task.title}
                           </button>
-                          <div className="text-xs text-gray-500 dark:text-gray-400">
-                            {task.assigneeName}
-                            {task.syncToPlanning ? ' · Synchronisée avec le Planning' : ''}
+                          <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                            <ProfileAvatar src={task.assigneeAvatarUrl} name={task.assigneeName} size="xs" />
+                            <span>
+                              {task.assigneeName}
+                              {task.syncToPlanning ? ' · Synchronisée avec le Planning' : ''}
+                            </span>
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1432,8 +1438,9 @@ export const TasksKanbanModule: React.FC<Props> = ({ session, onNavigatePlanning
                           className="p-2.5 rounded-lg bg-gray-50 dark:bg-gray-950 text-xs space-y-0.5"
                         >
                           <div className="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
-                            <span className="font-semibold text-gray-800 dark:text-gray-200">
-                              {c.authorName}
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-gray-800 dark:text-gray-200">
+                              <ProfileAvatar src={c.authorAvatarUrl} name={c.authorName} size="xs" />
+                              <span>{c.authorName}</span>
                             </span>
                             <span className="font-mono tabular-nums">
                               {c.createdAt.slice(0, 16).replace('T', ' ')}

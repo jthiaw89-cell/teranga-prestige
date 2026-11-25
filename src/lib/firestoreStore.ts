@@ -177,6 +177,8 @@ interface SnapshotApiResponse {
   teamsChannels?: Array<Record<string, unknown>>;
   teamsMessages?: Array<Record<string, unknown>>;
   leaveRequests?: Array<Record<string, unknown>>;
+  courses?: Array<Record<string, unknown>>;
+  serviceOffers?: Array<Record<string, unknown>>;
 }
 
 const syncedHashes = new Map<string, string>();
@@ -362,6 +364,8 @@ export async function hydrateWorkspaceFromFirestore(
     'teams_channels',
     'teams_messages',
     'leave_requests',
+    'courses',
+    'service_offers',
   ] as const;
 
   const pulled: Record<string, Array<Record<string, unknown>>> = {};
@@ -404,6 +408,8 @@ export async function hydrateWorkspaceFromFirestore(
         missions: pulled.missions,
         planningEvents: pulled.planning_events,
         gedDocuments: pulled.ged_documents,
+        courses: pulled.courses,
+        serviceOffers: pulled.service_offers,
       }),
     });
   }
@@ -797,6 +803,114 @@ export async function syncBackendSnapshotToFirestore(
           reason: payload.reason,
         },
         status !== 'EN_ATTENTE',
+      ),
+    );
+  }
+
+  for (const crs of (snap.courses || []).slice(0, 30)) {
+    const id = sanitizeId(String(crs.id || ''), 'ic');
+    const pricingRaw = String(crs.pricingModel || 'ONE_TIME');
+    const pricingModel: 'ONE_TIME' | 'SUBSCRIPTION' | 'B2B_LICENSE' | 'FREE' =
+      ['ONE_TIME', 'SUBSCRIPTION', 'B2B_LICENSE', 'FREE'].includes(pricingRaw)
+        ? (pricingRaw as 'ONE_TIME' | 'SUBSCRIPTION' | 'B2B_LICENSE' | 'FREE')
+        : 'ONE_TIME';
+    const levelRaw = String(crs.level || 'TOUS_NIVEAUX');
+    const level: 'TOUS_NIVEAUX' | 'DEBUTANT' | 'INTERMEDIAIRE' | 'AVANCE' =
+      ['TOUS_NIVEAUX', 'DEBUTANT', 'INTERMEDIAIRE', 'AVANCE'].includes(levelRaw)
+        ? (levelRaw as 'TOUS_NIVEAUX' | 'DEBUTANT' | 'INTERMEDIAIRE' | 'AVANCE')
+        : 'TOUS_NIVEAUX';
+    const modRaw = String(crs.modality || 'EN_LIGNE');
+    const modality: 'EN_LIGNE' | 'HYBRIDE' | 'PRESENTIEL' =
+      ['EN_LIGNE', 'HYBRIDE', 'PRESENTIEL'].includes(modRaw)
+        ? (modRaw as 'EN_LIGNE' | 'HYBRIDE' | 'PRESENTIEL')
+        : 'EN_LIGNE';
+    const stRaw = String(crs.status || 'DRAFT');
+    const status: 'PUBLISHED' | 'DRAFT' | 'ARCHIVED' =
+      stRaw === 'PUBLISHED' || stRaw === 'ARCHIVED' ? stRaw : 'DRAFT';
+    const chapters = Array.isArray(crs.chapters)
+      ? (crs.chapters as Array<{ lessons?: unknown[] }>)
+      : [];
+    const lessonsCount = chapters.reduce(
+      (sum, ch) => sum + (Array.isArray(ch.lessons) ? ch.lessons.length : 0),
+      0,
+    );
+
+    const payload = {
+      id,
+      workspaceId,
+      ownerId: uid,
+      title: truncate(String(crs.title || ''), 180, 'Formation'),
+      category: truncate(String(crs.category || ''), 100, 'Formations & Masterclasses'),
+      pricingModel,
+      priceFcfa: clampNum(crs.priceFcfa, 0),
+      level,
+      modality,
+      estimatedDuration: truncate(String(crs.estimatedDuration || ''), 60, '4h 00min'),
+      chaptersCount: chapters.length,
+      lessonsCount,
+      description: truncate(String(crs.description || ''), 2000),
+      status,
+    };
+    jobs.push(
+      upsertWorkspaceRecord(
+        workspaceId,
+        'courses',
+        id,
+        payload,
+        {
+          title: payload.title,
+          category: payload.category,
+          pricingModel: payload.pricingModel,
+          priceFcfa: payload.priceFcfa,
+          level: payload.level,
+          modality: payload.modality,
+          estimatedDuration: payload.estimatedDuration,
+          chaptersCount: payload.chaptersCount,
+          lessonsCount: payload.lessonsCount,
+          description: payload.description,
+          status: payload.status,
+        },
+        status === 'ARCHIVED',
+      ),
+    );
+  }
+
+  for (const off of (snap.serviceOffers || []).slice(0, 30)) {
+    const id = sanitizeId(String(off.id || ''), 'po');
+    const stRaw = String(off.status || 'DRAFT');
+    const status: 'PUBLISHED' | 'DRAFT' | 'ARCHIVED' =
+      stRaw === 'PUBLISHED' || stRaw === 'ARCHIVED' ? stRaw : 'DRAFT';
+    const services = Array.isArray(off.includedServices) ? off.includedServices : [];
+    const payload = {
+      id,
+      workspaceId,
+      ownerId: uid,
+      title: truncate(String(off.title || ''), 180, 'Prestation'),
+      category: truncate(String(off.category || ''), 100, 'Traiteur & Gastronomie'),
+      priceFcfa: clampNum(off.priceFcfa, 0),
+      locationZone: truncate(String(off.locationZone || ''), 160, 'Dakar'),
+      capacityGuests: clampNum(off.capacityGuests, 0),
+      servicesCount: services.length,
+      description: truncate(String(off.description || ''), 2000),
+      status,
+    };
+    jobs.push(
+      upsertWorkspaceRecord(
+        workspaceId,
+        'service_offers',
+        id,
+        payload,
+        {
+          title: payload.title,
+          category: payload.category,
+          priceFcfa: payload.priceFcfa,
+          locationZone: payload.locationZone,
+          capacityGuests: payload.capacityGuests,
+          servicesCount: payload.servicesCount,
+          description: payload.description,
+          status: payload.status,
+        },
+        status === 'ARCHIVED',
       ),
     );
   }

@@ -330,6 +330,47 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidInstructorCourse(data, workspaceId, courseId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'title', 'category', 'pricingModel', 'priceFcfa', 'level', 'modality', 'estimatedDuration', 'chaptersCount', 'lessonsCount', 'description', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'title', 'category', 'pricingModel', 'priceFcfa', 'level', 'modality', 'estimatedDuration', 'chaptersCount', 'lessonsCount', 'description', 'status', 'createdAt', 'updatedAt']) &&
+        data.id == courseId &&
+        data.workspaceId == workspaceId &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+        data.pricingModel in ['ONE_TIME', 'SUBSCRIPTION', 'B2B_LICENSE', 'FREE'] &&
+        data.priceFcfa is number && data.priceFcfa >= 0 &&
+        data.level in ['TOUS_NIVEAUX', 'DEBUTANT', 'INTERMEDIAIRE', 'AVANCE'] &&
+        data.modality in ['EN_LIGNE', 'HYBRIDE', 'PRESENTIEL'] &&
+        data.estimatedDuration is string && data.estimatedDuration.size() <= 60 &&
+        data.chaptersCount is number && data.chaptersCount >= 0 &&
+        data.lessonsCount is number && data.lessonsCount >= 0 &&
+        data.description is string && data.description.size() <= 2000 &&
+        data.status in ['PUBLISHED', 'DRAFT', 'ARCHIVED'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProviderOffer(data, workspaceId, offerId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'title', 'category', 'priceFcfa', 'locationZone', 'capacityGuests', 'servicesCount', 'description', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'title', 'category', 'priceFcfa', 'locationZone', 'capacityGuests', 'servicesCount', 'description', 'status', 'createdAt', 'updatedAt']) &&
+        data.id == offerId &&
+        data.workspaceId == workspaceId &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+        data.priceFcfa is number && data.priceFcfa >= 0 &&
+        data.locationZone is string && data.locationZone.size() <= 160 &&
+        data.capacityGuests is number && data.capacityGuests >= 0 &&
+        data.servicesCount is number && data.servicesCount >= 0 &&
+        data.description is string && data.description.size() <= 2000 &&
+        data.status in ['PUBLISHED', 'DRAFT', 'ARCHIVED'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Trusted Admin Registry: readable only by owner/admin; client writes denied
@@ -753,6 +794,62 @@ service cloud.firestore {
             )
           );
         allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(leaveId) && ((isWorkspaceMember(workspaceId) && existing().ownerId == request.auth.uid) || isAdmin());
+      }
+
+      match /courses/{courseId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(courseId) && (isWorkspaceMember(workspaceId) || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdminEmail());
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) && isValidId(courseId) &&
+          isValidInstructorCourse(incoming(), workspaceId, courseId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceMember(workspaceId);
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) && isValidId(courseId) &&
+          isValidInstructorCourse(incoming(), workspaceId, courseId) && (
+            (isAdmin() && incoming().id == existing().id && incoming().workspaceId == existing().workspaceId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time) || (
+              isWorkspaceMember(workspaceId) &&
+              existing().ownerId == request.auth.uid &&
+              existing().status != 'ARCHIVED' &&
+              incoming().id == existing().id &&
+              incoming().workspaceId == existing().workspaceId &&
+              incoming().ownerId == existing().ownerId &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'pricingModel', 'priceFcfa', 'level', 'modality', 'estimatedDuration', 'chaptersCount', 'lessonsCount', 'description', 'status', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(courseId) && ((isWorkspaceMember(workspaceId) && existing().ownerId == request.auth.uid) || isAdmin());
+      }
+
+      match /service_offers/{offerId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(offerId) && (isWorkspaceMember(workspaceId) || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdminEmail());
+        allow create: if isVerifiedUser() &&
+          isValidId(workspaceId) && isValidId(offerId) &&
+          isValidProviderOffer(incoming(), workspaceId, offerId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWorkspaceMember(workspaceId);
+        allow update: if isVerifiedUser() &&
+          isValidId(workspaceId) && isValidId(offerId) &&
+          isValidProviderOffer(incoming(), workspaceId, offerId) && (
+            (isAdmin() && incoming().id == existing().id && incoming().workspaceId == existing().workspaceId && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time) || (
+              isWorkspaceMember(workspaceId) &&
+              existing().ownerId == request.auth.uid &&
+              existing().status != 'ARCHIVED' &&
+              incoming().id == existing().id &&
+              incoming().workspaceId == existing().workspaceId &&
+              incoming().ownerId == existing().ownerId &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'priceFcfa', 'locationZone', 'capacityGuests', 'servicesCount', 'description', 'status', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(workspaceId) && isValidId(offerId) && ((isWorkspaceMember(workspaceId) && existing().ownerId == request.auth.uid) || isAdmin());
       }
     }
   }

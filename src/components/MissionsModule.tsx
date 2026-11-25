@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
 import { exportMissionOrderPdf } from '../lib/missionPdfExport';
+import { ProfileAvatar } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
   MissionAgentCategory,
@@ -657,10 +658,10 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
             <span>Ordres en circuit de visa</span>
             <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.inApproval}
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
             Sur {stats.total} dossier(s) suivi(s)
           </p>
         </div>
@@ -670,7 +671,7 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
             <span>Missions autorisées / terrain</span>
             <Plane className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400">
             {stats.activeMissions}
           </p>
         </div>
@@ -680,10 +681,10 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
             <span>Engagements budgétaires</span>
             <Wallet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {formatFcfa(stats.totalCommittedFcfa)}
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
             Avances mandatées : {formatFcfa(stats.totalAdvancePaidFcfa)}
           </p>
         </div>
@@ -693,7 +694,7 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
             <span>Rapports & Liquidations</span>
             <ClipboardCheck className="w-4 h-4 text-violet-600 dark:text-violet-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.awaitingReport}
           </p>
         </div>
@@ -823,8 +824,9 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
                         </h3>
 
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600 dark:text-gray-400">
-                          <span className="font-semibold text-gray-800 dark:text-gray-200">
-                            {m.agentName} ({m.agentJobTitle})
+                          <span className="inline-flex items-center gap-2 font-semibold text-gray-800 dark:text-gray-200">
+                            <ProfileAvatar src={m.agentAvatarUrl} name={m.agentName} size="sm" />
+                            <span>{m.agentName} ({m.agentJobTitle})</span>
                           </span>
                           <span className="inline-flex items-center gap-1">
                             <MapPin className="w-3.5 h-3.5" />

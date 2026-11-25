@@ -220,7 +220,7 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
             <span>Notes de service publiées</span>
             <Megaphone className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.publishedMemos}
           </p>
         </div>
@@ -230,7 +230,7 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
             <span>Lectures obligatoires à signer</span>
             <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.unreadRequiredMemos}
           </p>
         </div>
@@ -240,7 +240,7 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
             <span>Sondages internes ouverts</span>
             <BarChart3 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.openPolls}
           </p>
         </div>
@@ -250,7 +250,7 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
             <span>Annuaire collaborateurs</span>
             <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.directoryCount}
           </p>
         </div>
@@ -343,9 +343,12 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
                 <p className="text-sm text-gray-700 dark:text-gray-300 leading-relaxed">{memo.body}</p>
 
                 <div className="pt-2 border-t border-gray-100 dark:border-gray-800 flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-xs text-gray-500 dark:text-gray-400">
-                    Signataire : {memo.authorName} ({memo.authorRole})
-                    {memo.lastReminderAt && ` · Relancée le ${memo.lastReminderAt.slice(0, 10)}`}
+                  <span className="inline-flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                    <ProfileAvatar src={memo.authorAvatarUrl} name={memo.authorName} size="xs" />
+                    <span>
+                      Signataire : {memo.authorName} ({memo.authorRole})
+                      {memo.lastReminderAt && ` · Relancée le ${memo.lastReminderAt.slice(0, 10)}`}
+                    </span>
                   </span>
                   <div className="flex items-center gap-2">
                     {memo.requiresAck && !hasRead && (

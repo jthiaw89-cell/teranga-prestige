@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import { ProfileAvatar } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
   EventRecord,
@@ -205,7 +206,7 @@ export const PlanningModule: React.FC<Props> = ({ session, onNavigateTasks }) =>
   const canRescheduleTraining =
     session.space === 'superadmin' ||
     session.space === 'instructor' ||
-    (session.space === 'intranet' && (session.role === 'OWNER' || session.role === 'MANAGER'));
+    (session.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(session.role));
 
   const allItems = useMemo<UnifiedPlanningItem[]>(() => {
     if (!data) return [];
@@ -752,10 +753,10 @@ export const PlanningModule: React.FC<Props> = ({ session, onNavigateTasks }) =>
             <span>Charge de la semaine</span>
             <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {weekStats.totalHours} h
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
             {weekStats.weekItemsCount} créneau(x) cette semaine
           </p>
         </div>
@@ -765,10 +766,10 @@ export const PlanningModule: React.FC<Props> = ({ session, onNavigateTasks }) =>
             <span>Rendez-vous & réunions</span>
             <CalendarDays className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {data?.entries.length || 0}
           </p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-mono tabular-nums">
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
             {weekStats.confirmedEntries} confirmé(s)
           </p>
         </div>
@@ -778,7 +779,7 @@ export const PlanningModule: React.FC<Props> = ({ session, onNavigateTasks }) =>
             <span>Tâches Kanban liées</span>
             <CheckSquare className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {weekStats.syncedTasksCount}
           </p>
         </div>
@@ -788,7 +789,7 @@ export const PlanningModule: React.FC<Props> = ({ session, onNavigateTasks }) =>
             <span>Événements & sessions</span>
             <GraduationCap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {weekStats.eventsAndTrainingsCount}
           </p>
         </div>
@@ -1559,17 +1560,20 @@ export const PlanningModule: React.FC<Props> = ({ session, onNavigateTasks }) =>
                       key={colleague.userId}
                       className="grid grid-cols-[240px_repeat(7,minmax(0,1fr))] border-b last:border-b-0 border-gray-100 dark:border-gray-800 hover:bg-gray-50/40 dark:hover:bg-gray-800/20"
                     >
-                      <div className="px-4 py-3 border-r border-gray-200 dark:border-gray-800 flex flex-col justify-center min-w-0">
-                        <div className="text-xs font-bold text-gray-900 dark:text-gray-100 truncate">
-                          {colleague.name}
-                          {colleague.isSelf && (
-                            <span className="ml-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
-                              · Vous
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
-                          {colleague.jobTitle} · {colleague.site}
+                      <div className="px-4 py-3 border-r border-gray-200 dark:border-gray-800 flex items-center gap-2.5 min-w-0">
+                        <ProfileAvatar src={colleague.avatarUrl} name={colleague.name} size="sm" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-gray-900 dark:text-gray-100 truncate">
+                            {colleague.name}
+                            {colleague.isSelf && (
+                              <span className="ml-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                                · Vous
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
+                            {colleague.jobTitle} · {colleague.site}
+                          </div>
                         </div>
                       </div>
 
@@ -1696,8 +1700,15 @@ export const PlanningModule: React.FC<Props> = ({ session, onNavigateTasks }) =>
                         }`
                       : ''}
                   </div>
-                  <div className="text-sm font-bold text-gray-900 dark:text-gray-100">
-                    {selectedUnavailability.userName} — {selectedUnavailability.displayLabel}
+                  <div className="flex items-center gap-2 text-sm font-bold text-gray-900 dark:text-gray-100">
+                    <ProfileAvatar
+                      src={selectedUnavailability.userAvatarUrl}
+                      name={selectedUnavailability.userName}
+                      size="sm"
+                    />
+                    <span>
+                      {selectedUnavailability.userName} — {selectedUnavailability.displayLabel}
+                    </span>
                   </div>
                   <div className="text-xs text-gray-600 dark:text-gray-400">
                     {selectedUnavailability.department} · {selectedUnavailability.site}

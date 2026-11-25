@@ -3,13 +3,55 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-display: "Sora", "Plus Jakarta Sans", sans-serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Fraunces", Georgia, Cambria, "Times New Roman", serif;
+  --font-mono: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-teranex-navy: #0B1F3A;
+  --color-teranex-navy-deep: #071426;
+  --color-teranex-gold: #D68910;
+  --color-teranex-gold-light: #D9A441;
+  --color-teranex-emerald: #0F9D73;
+  --color-teranex-coral: #F26B4E;
+  --color-teranex-ivory: #FAF7F2;
 }
 
 @layer base {
-  body {
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea {
     font-family: var(--font-sans);
+  }
+  body {
+    font-size: clamp(1rem, 0.96rem + 0.25vw, 1.125rem);
+    line-height: 1.6;
+  }
+  h1, h2, h3, h4, h5, h6, .font-display {
+    font-family: var(--font-display);
+  }
+  .font-mono {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+  }
+  .font-editorial,
+  blockquote {
+    font-family: var(--font-serif);
+  }
+  .recharts-wrapper,
+  .recharts-wrapper text {
+    font-family: var(--font-sans);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

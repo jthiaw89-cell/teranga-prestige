@@ -221,10 +221,10 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
             <span>Organisations (Tenants)</span>
             <Building2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.totalTenants}
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
             {kpis.activeTenants} actives · {kpis.trialTenants} en essai 30j
           </p>
         </div>
@@ -234,10 +234,10 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
             <span>MRR Mensuel Récurrent</span>
             <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {kpis.mrrFcfa.toLocaleString('fr-FR')} FCFA
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
             ARR : {kpis.arrFcfa.toLocaleString('fr-FR')} FCFA · Churn {kpis.churnPct}%
           </p>
         </div>
@@ -247,7 +247,7 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
             <span>Encaissements Locaux</span>
             <CreditCard className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {(data?.invoices || []).filter((i) => i.status === 'PAYEE').length} / {(data?.invoices || []).length}
           </p>
         </div>
@@ -257,7 +257,7 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
             <span>Tickets Support Ouverts</span>
             <LifeBuoy className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.openTickets}
           </p>
         </div>
@@ -295,14 +295,16 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
           >
             <RefreshCw className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Provisionner un tenant</span>
-          </button>
+          {session.role === 'SUPERADMIN' && (
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Provisionner un tenant</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -324,40 +326,48 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
                     <h3 className="text-base font-bold text-gray-900 dark:text-gray-100 mt-0.5 truncate">
                       {t.name}
                     </h3>
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 hover:bg-gray-100 dark:hover:bg-gray-800 text-[11px] font-semibold text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                          className="hidden"
-                          disabled={updatingLogoId === t.id}
-                          onChange={(e) => void handleInlineTenantLogoPick(t.id, e)}
-                        />
-                        {updatingLogoId === t.id ? 'Envoi...' : t.logoUrl ? 'Modifier logo' : 'Importer logo'}
-                      </label>
-                      {t.logoUrl && (
-                        <button
-                          type="button"
-                          disabled={updatingLogoId === t.id}
-                          onClick={() => void updateTenantLogo(t.id, '')}
-                          className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
-                        >
-                          Retirer
-                        </button>
-                      )}
-                    </div>
+                    {session.role === 'SUPERADMIN' && (
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 hover:bg-gray-100 dark:hover:bg-gray-800 text-[11px] font-semibold text-gray-700 dark:text-gray-200 cursor-pointer">
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                            className="hidden"
+                            disabled={updatingLogoId === t.id}
+                            onChange={(e) => void handleInlineTenantLogoPick(t.id, e)}
+                          />
+                          {updatingLogoId === t.id ? 'Envoi...' : t.logoUrl ? 'Modifier logo' : 'Importer logo'}
+                        </label>
+                        {t.logoUrl && (
+                          <button
+                            type="button"
+                            disabled={updatingLogoId === t.id}
+                            onClick={() => void updateTenantLogo(t.id, '')}
+                            className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
+                          >
+                            Retirer
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
-                <select
-                  value={t.status}
-                  onChange={(e) => void updateTenantStatus(t.id, e.target.value as TenantStatus)}
-                  aria-label={`Statut ${t.name}`}
-                  className="min-h-[34px] px-2.5 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 shrink-0"
-                >
-                  <option value="ACTIF">Actif</option>
-                  <option value="ESSAI_30J">Essai 30j</option>
-                  <option value="SUSPENDU_IMPAYE">Suspendu (lecture seule)</option>
-                </select>
+                {session.role === 'SUPERADMIN' ? (
+                  <select
+                    value={t.status}
+                    onChange={(e) => void updateTenantStatus(t.id, e.target.value as TenantStatus)}
+                    aria-label={`Statut ${t.name}`}
+                    className="min-h-[34px] px-2.5 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 shrink-0"
+                  >
+                    <option value="ACTIF">Actif</option>
+                    <option value="ESSAI_30J">Essai 30j</option>
+                    <option value="SUSPENDU_IMPAYE">Suspendu (lecture seule)</option>
+                  </select>
+                ) : (
+                  <span className="min-h-[34px] inline-flex items-center px-2.5 py-1 text-xs font-semibold rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-700 dark:text-gray-300 shrink-0">
+                    {t.status === 'ACTIF' ? 'Actif' : t.status === 'ESSAI_30J' ? 'Essai 30j' : 'Suspendu'}
+                  </span>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums pt-2 border-t border-gray-100 dark:border-gray-800">
@@ -421,7 +431,7 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                         <CheckCircle2 className="w-3.5 h-3.5" /> Payée ({inv.paidAt})
                       </span>
-                    ) : (
+                    ) : session.role === 'SUPERADMIN' ? (
                       <div className="flex flex-wrap gap-1.5">
                         <button
                           type="button"
@@ -438,6 +448,10 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
                           Orange Money
                         </button>
                       </div>
+                    ) : (
+                      <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                        En attente de règlement
+                      </span>
                     )}
                   </td>
                 </tr>

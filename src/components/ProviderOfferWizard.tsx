@@ -5,15 +5,19 @@ import {
   ArrowRight,
   Briefcase,
   Check,
+  Edit3,
   ImagePlus,
+  Loader2,
   MapPin,
   Plus,
   Save,
+  SlidersHorizontal,
   Trash2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
+import { buildAuthHeaders } from '../lib/authHeaders';
 import serviceTraiteurImg from '../assets/images/service_traiteur_gala_1794941483603.jpg';
 import serviceDjImg from '../assets/images/service_dj_sonorisation_1794941483737.jpg';
 import serviceDecorImg from '../assets/images/service_decor_scenographie_1794941483444.jpg';
@@ -57,6 +61,8 @@ export interface ProviderOfferDraft {
 interface Props {
   initialOffer?: ProviderServiceOffer | null;
   saving?: boolean;
+  openAiAssistant?: boolean;
+  authHeaders?: Record<string, string>;
   onCancel: () => void;
   onSave: (draft: ProviderOfferDraft, status: ProviderOfferStatus) => Promise<void>;
 }
@@ -99,6 +105,8 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 export const ProviderOfferWizard: React.FC<Props> = ({
   initialOffer,
   saving = false,
+  openAiAssistant = false,
+  authHeaders,
   onCancel,
   onSave,
 }) => {
@@ -106,6 +114,17 @@ export const ProviderOfferWizard: React.FC<Props> = ({
   const [formError, setFormError] = useState('');
   const [imageUrlInput, setImageUrlInput] = useState('');
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // AI Assistant state
+  const [aiOpen, setAiOpen] = useState<boolean>(openAiAssistant);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiZone, setAiZone] = useState('Dakar, Diamniadio, Saly');
+  const [aiCapacity, setAiCapacity] = useState<number>(150);
+  const [aiBudgetHint, setAiBudgetHint] = useState<string>('');
+  const [aiRefineText, setAiRefineText] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiSuccess, setAiSuccess] = useState('');
 
   const [draft, setDraft] = useState<ProviderOfferDraft>(() => {
     if (initialOffer) {
@@ -200,6 +219,118 @@ export const ProviderOfferWizard: React.FC<Props> = ({
     await onSave(draft, targetStatus);
   }
 
+  function resolveProviderCoverByKey(coverKey?: string): string {
+    if (coverKey === 'dj') return PROVIDER_STUDIO_COVERS[1].url;
+    if (coverKey === 'decor') return PROVIDER_STUDIO_COVERS[2].url;
+    return PROVIDER_STUDIO_COVERS[0].url;
+  }
+
+  async function handleGenerateWithAi() {
+    if (!aiPrompt.trim()) {
+      setAiError('Décrivez la prestation événementielle ou B2B à générer.');
+      return;
+    }
+    setAiError('');
+    setAiSuccess('');
+    setAiLoading(true);
+    try {
+      const headers = { ...buildAuthHeaders('provider'), ...(authHeaders || {}) };
+      const res = await fetch('/api/ai/generate-offer', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          prompt: aiPrompt.trim(),
+          category: draft.category,
+          locationZone: aiZone.trim() || draft.locationZone,
+          capacityGuests: aiCapacity || draft.capacityGuests,
+          budgetHintFcfa: aiBudgetHint ? Number(aiBudgetHint) : undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        draft?: ProviderOfferDraft & { coverKey?: string };
+        error?: string;
+      };
+      if (!res.ok || !data.draft) {
+        setAiError(data.error || 'Génération IA impossible pour le moment.');
+        return;
+      }
+      const generated = data.draft;
+      const suggestedCover = resolveProviderCoverByKey(generated.coverKey);
+      setDraft((prev) => ({
+        ...prev,
+        title: generated.title || prev.title,
+        category: generated.category || prev.category,
+        priceFcfa: generated.priceFcfa ?? prev.priceFcfa,
+        referencePriceFcfa: generated.referencePriceFcfa,
+        description: generated.description || prev.description,
+        locationZone: generated.locationZone || prev.locationZone,
+        capacityGuests: generated.capacityGuests ?? prev.capacityGuests,
+        includedServices:
+          Array.isArray(generated.includedServices) && generated.includedServices.length > 0
+            ? generated.includedServices
+            : prev.includedServices,
+        images: prev.images.length > 0 ? prev.images : [suggestedCover],
+      }));
+      setAiSuccess(
+        `Prestation structurée par l’IA (${generated.includedServices?.length || 0} services inclus).`,
+      );
+    } catch {
+      setAiError('Connexion au service IA impossible.');
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  async function handleRefineWithAi() {
+    if (!aiRefineText.trim()) return;
+    setAiError('');
+    setAiSuccess('');
+    setAiLoading(true);
+    try {
+      const headers = { ...buildAuthHeaders('provider'), ...(authHeaders || {}) };
+      const res = await fetch('/api/ai/refine-draft', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({
+          kind: 'offer',
+          draft,
+          instruction: aiRefineText.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        draft?: ProviderOfferDraft & { coverKey?: string };
+        error?: string;
+      };
+      if (!res.ok || !data.draft) {
+        setAiError(data.error || 'Affinage IA impossible.');
+        return;
+      }
+      const refined = data.draft;
+      setDraft((prev) => ({
+        ...prev,
+        title: refined.title || prev.title,
+        category: refined.category || prev.category,
+        priceFcfa: refined.priceFcfa ?? prev.priceFcfa,
+        referencePriceFcfa: refined.referencePriceFcfa,
+        description: refined.description || prev.description,
+        locationZone: refined.locationZone || prev.locationZone,
+        capacityGuests: refined.capacityGuests ?? prev.capacityGuests,
+        includedServices:
+          Array.isArray(refined.includedServices) && refined.includedServices.length > 0
+            ? refined.includedServices
+            : prev.includedServices,
+      }));
+      setAiRefineText('');
+      setAiSuccess('Fiche prestation mise à jour par l’IA.');
+    } catch {
+      setAiError('Connexion au service IA impossible.');
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
   const steps: { id: 1 | 2 | 3 | 4; label: string }[] = [
     { id: 1, label: '1. Détails' },
     { id: 2, label: '2. Prestation & logistique' },
@@ -242,6 +373,152 @@ export const ProviderOfferWizard: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Assistant IA Prestataire */}
+      <div className="mx-6 mt-5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 overflow-hidden">
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-amber-500 text-gray-950 flex items-center justify-center shrink-0">
+              <Briefcase className="w-4 h-4" />
+            </div>
+            <span className="text-xs sm:text-sm font-bold text-gray-900 dark:text-gray-100">
+              Assistant IA — Concepteur de prestations
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAiOpen((o) => !o)}
+            className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-gray-900 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-900/30 transition"
+          >
+            {aiOpen ? 'Masquer l’assistant' : 'Ouvrir l’assistant IA'}
+          </button>
+        </div>
+
+        {aiOpen && (
+          <div className="px-4 pb-4 pt-2 border-t border-amber-200/70 dark:border-amber-900/40 space-y-3">
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                'Traiteur Gala Corporate VIP (200 personnes)',
+                'Sonorisation, LED & Régie Conférence CICAD',
+                'Scénographie & Décoration Sommet Économique',
+                'Pause-café & Déjeuner Séminaire Entreprise',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setAiPrompt(preset)}
+                  className="px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-gray-900 hover:border-amber-400 text-[11px] font-medium text-gray-700 dark:text-gray-300"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={2}
+              value={aiPrompt}
+              onChange={(e) => setAiPrompt(e.target.value)}
+              placeholder="Décrivez la prestation souhaitée (type d’événement, équipements inclus, zone, budget)..."
+              className="w-full px-3.5 py-2 text-xs sm:text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-xl focus:outline-none focus:border-amber-500"
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+              <div className="sm:col-span-4">
+                <input
+                  type="text"
+                  value={aiZone}
+                  onChange={(e) => setAiZone(e.target.value)}
+                  placeholder="Zone (Dakar, Saly...)"
+                  aria-label="Zone d'intervention"
+                  className="w-full px-3 py-2 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <input
+                  type="number"
+                  min={10}
+                  value={aiCapacity}
+                  onChange={(e) => setAiCapacity(Number(e.target.value) || 50)}
+                  placeholder="Invités"
+                  aria-label="Capacité invités"
+                  className="w-full px-3 py-2 text-xs font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <input
+                  type="number"
+                  min={0}
+                  step={10000}
+                  value={aiBudgetHint}
+                  onChange={(e) => setAiBudgetHint(e.target.value)}
+                  placeholder="Budget cible FCFA"
+                  aria-label="Budget indicatif"
+                  className="w-full px-3 py-2 text-xs font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-3 flex justify-end">
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => void handleGenerateWithAi()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold shadow-sm disabled:opacity-50 transition whitespace-nowrap"
+                >
+                  {aiLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  )}
+                  {aiLoading ? 'Génération...' : 'Générer l’offre'}
+                </button>
+              </div>
+            </div>
+
+            {(draft.title.trim() || draft.includedServices.some((s) => s.name.trim())) && (
+              <div className="pt-2 border-t border-amber-200/60 dark:border-amber-900/40 flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={aiRefineText}
+                  onChange={(e) => setAiRefineText(e.target.value)}
+                  placeholder="Affiner l’offre (ex. Adapte pour 300 convives avec service VIP...)"
+                  className="flex-1 px-3 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                />
+                <button
+                  type="button"
+                  disabled={aiLoading || !aiRefineText.trim()}
+                  onClick={() => void handleRefineWithAi()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-gray-900 hover:bg-amber-100 dark:hover:bg-amber-900/30 text-xs font-semibold text-amber-800 dark:text-amber-300 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Affiner
+                </button>
+              </div>
+            )}
+
+            {aiError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {aiError}
+              </div>
+            )}
+
+            {aiSuccess && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  <Check className="w-4 h-4 shrink-0" />
+                  {aiSuccess}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="text-emerald-800 dark:text-emerald-200 underline whitespace-nowrap"
+                >
+                  Voir les services inclus
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="p-6 sm:p-8 space-y-6">
         {/* ÉTAPE 1 : DÉTAILS */}
         {step === 1 && (
@@ -280,7 +557,7 @@ export const ProviderOfferWizard: React.FC<Props> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-800 dark:text-gray-200 mb-1.5">
-                  Tarif de la prestation (FCFA)
+                  Tarif indicatif « à partir de » (FCFA)
                 </label>
                 <input
                   type="number"
@@ -603,12 +880,15 @@ export const ProviderOfferWizard: React.FC<Props> = ({
                         </div>
                       )}
                       <div className="text-sm font-bold font-mono text-orange-600 dark:text-orange-400">
-                        {new Intl.NumberFormat('fr-FR').format(draft.priceFcfa)} FCFA
+                        À partir de {new Intl.NumberFormat('fr-FR').format(draft.priceFcfa)} FCFA
                       </div>
                     </div>
                   </div>
                 </div>
               </div>
+            </div>
+            <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+              Votre offre sera transmise au <strong>Responsable Événementiel</strong> pour validation avant sa mise en ligne sur le site vitrine public.
             </div>
           </div>
         )}
@@ -660,15 +940,15 @@ export const ProviderOfferWizard: React.FC<Props> = ({
             <button
               type="button"
               disabled={saving}
-              onClick={() => void handleSubmitOffer('PUBLISHED')}
+              onClick={() => void handleSubmitOffer('PENDING_VALIDATION')}
               className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
               {saving
-                ? 'Publication...'
+                ? 'Envoi pour validation...'
                 : initialOffer
-                ? 'Mettre à jour la prestation'
-                : 'Publier dans le catalogue'}
+                ? 'Mettre à jour & soumettre pour validation'
+                : 'Soumettre pour validation & publication Vitrine'}
             </button>
           )}
         </div>

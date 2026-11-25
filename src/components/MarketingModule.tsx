@@ -635,10 +635,10 @@ export const MarketingModule: React.FC<Props> = ({ session, organization }) => {
                 <span>Pipeline récupérable</span>
                 <Target className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               </div>
-              <div className="mt-2 text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+              <div className="mt-2 font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
                 {formatFcfa(summary.recoverablePipelineFcfa)}
               </div>
-              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
                 {summary.smartAudiencesCount} segments actifs
               </div>
             </div>
@@ -648,10 +648,10 @@ export const MarketingModule: React.FC<Props> = ({ session, organization }) => {
                 <span>Revenus convertis</span>
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               </div>
-              <div className="mt-2 text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+              <div className="mt-2 font-display text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
                 {formatFcfa(summary.recoveredRevenueFcfa)}
               </div>
-              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
                 Conversion {summary.conversionRate}%
               </div>
             </div>
@@ -661,10 +661,10 @@ export const MarketingModule: React.FC<Props> = ({ session, organization }) => {
                 <span>Envois multi-canaux</span>
                 <Send className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               </div>
-              <div className="mt-2 text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+              <div className="mt-2 font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
                 {summary.totalDispatched}
               </div>
-              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
                 {summary.activeCampaignsCount} campagne(s) active(s)
               </div>
             </div>
@@ -674,10 +674,10 @@ export const MarketingModule: React.FC<Props> = ({ session, organization }) => {
                 <span>Workflows de relance</span>
                 <Zap className="w-4 h-4 text-amber-600 dark:text-amber-400" />
               </div>
-              <div className="mt-2 text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+              <div className="mt-2 font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
                 {summary.activeAutomationsCount}
               </div>
-              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+              <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
                 {summary.totalReachableContacts} cibles éligibles
               </div>
             </div>

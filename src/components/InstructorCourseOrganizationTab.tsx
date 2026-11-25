@@ -354,7 +354,7 @@ export const InstructorCourseOrganizationTab: React.FC<Props> = ({
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
             Séances actives & à venir
           </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <div className="mt-1.5 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.activeCount}
           </div>
           <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -366,7 +366,7 @@ export const InstructorCourseOrganizationTab: React.FC<Props> = ({
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
             Préparation pédagogique
           </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <div className="mt-1.5 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {stats.readinessPct}%
           </div>
         </div>
@@ -375,7 +375,7 @@ export const InstructorCourseOrganizationTab: React.FC<Props> = ({
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
             Remplissage des cohortes
           </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+          <div className="mt-1.5 font-display text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400">
             {stats.filledSeats} / {stats.totalSeats}
           </div>
         </div>
@@ -384,7 +384,7 @@ export const InstructorCourseOrganizationTab: React.FC<Props> = ({
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">
             Séquences & chapitres
           </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <div className="mt-1.5 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.totalChapters}
           </div>
           <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">

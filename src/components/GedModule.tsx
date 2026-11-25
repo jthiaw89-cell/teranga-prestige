@@ -398,10 +398,10 @@ export const GedModule: React.FC<Props> = ({ session }) => {
             <span>Documents indexés</span>
             <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.totalDocs}
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
             {stats.totalSizeMb} Mo
           </p>
         </div>
@@ -411,7 +411,7 @@ export const GedModule: React.FC<Props> = ({ session }) => {
             <span>Accusés de lecture requis</span>
             <FileCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.pendingAcknowledgements}
           </p>
         </div>
@@ -421,7 +421,7 @@ export const GedModule: React.FC<Props> = ({ session }) => {
             <span>Documents signés</span>
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {stats.signedDocs}
           </p>
         </div>
@@ -431,7 +431,7 @@ export const GedModule: React.FC<Props> = ({ session }) => {
             <span>Bibliothèques actives</span>
             <FolderOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {(data?.folders || []).length}
           </p>
         </div>

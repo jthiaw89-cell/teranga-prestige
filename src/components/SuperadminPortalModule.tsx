@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  BadgePercent,
   Ban,
   Building2,
   CheckCircle2,
@@ -13,7 +12,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -22,20 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { buildAuthHeaders } from '../lib/authHeaders';
-import { SuperadminCommissionsTab } from './SuperadminCommissionsTab';
 import { SuperadminTenantsTab } from './SuperadminTenantsTab';
 import { CompanyLogo, CompactImageUploader, ProfileAvatar } from './ui/MediaAvatar';
 import type {
@@ -52,7 +37,7 @@ interface Props {
   initialTab?: SuperadminTab;
 }
 
-type SuperadminTab = 'users' | 'tenants' | 'commissions' | 'analytics' | 'audit';
+type SuperadminTab = 'users' | 'tenants' | 'audit';
 
 const SPACE_META: Record<
   AuthSpace,
@@ -119,6 +104,7 @@ function formatDateTime(iso?: string): string {
 }
 
 export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab }) => {
+  const isFullSuperadmin = session.role === 'SUPERADMIN';
   const [overview, setOverview] = useState<SuperadminOverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -428,7 +414,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
   if (loading && !overview) {
     return (
       <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-8 text-center text-sm text-gray-500 dark:text-gray-400">
-        Chargement de la console Superadmin & suivi utilisateurs...
+        Chargement de la console Superadmin (Tenants &amp; Utilisateurs)...
       </div>
     );
   }
@@ -439,24 +425,18 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
     suspendedUsers: 0,
     activeSessionsTotal: 0,
     organizationsCount: 0,
-    totalTrackedRecords: 0,
   };
-
-  const statusPieData = [
-    { name: 'Actifs', value: kpis.activeUsers, fill: '#10b981' },
-    { name: 'Suspendus', value: kpis.suspendedUsers, fill: '#ef4444' },
-  ];
 
   return (
     <div className="space-y-6">
       {/* KPI Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
         <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
           <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
             <span>Utilisateurs</span>
             <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.totalUsers}
           </p>
         </div>
@@ -466,7 +446,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
             <span>Comptes actifs</span>
             <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {kpis.activeUsers}
           </p>
         </div>
@@ -476,7 +456,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
             <span>Suspendus</span>
             <Ban className="w-4 h-4 text-rose-600 dark:text-rose-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400">
             {kpis.suspendedUsers}
           </p>
         </div>
@@ -486,7 +466,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
             <span>Sessions actives</span>
             <Activity className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.activeSessionsTotal}
           </p>
         </div>
@@ -496,18 +476,8 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
             <span>Organisations</span>
             <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.organizationsCount}
-          </p>
-        </div>
-
-        <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
-          <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-            <span>Objets suivis</span>
-            <Shield className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
-            {kpis.totalTrackedRecords}
           </p>
         </div>
       </div>
@@ -541,6 +511,15 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
         </div>
       )}
 
+      {!isFullSuperadmin && (
+        <div className="p-3.5 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium flex items-center gap-2">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>
+            Profil Sécurité Admin — Supervision, audit de sécurité, suspension des comptes et révocation de sessions actives. La création, modification ou suppression définitive de comptes/tenants est réservée au Superadmin principal.
+          </span>
+        </div>
+      )}
+
       {/* Navigation Tabs + Primary Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 rounded-xl bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 overflow-x-auto">
@@ -548,8 +527,6 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
             [
               { id: 'users', label: `Utilisateurs (${overview?.users.length ?? 0})`, icon: Users },
               { id: 'tenants', label: 'Tenants & Facturation FCFA', icon: Building2 },
-              { id: 'commissions', label: 'Commissions & Barèmes', icon: BadgePercent },
-              { id: 'analytics', label: 'Analytique & Modules', icon: Activity },
               { id: 'audit', label: `Journal d’audit (${overview?.auditLogs.length ?? 0})`, icon: ShieldAlert },
             ] as const
           ).map((tab) => {
@@ -583,14 +560,16 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             Actualiser
           </button>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition touch-manipulation"
-          >
-            <UserPlus className="w-4 h-4" />
-            Nouvel utilisateur
-          </button>
+          {isFullSuperadmin && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition touch-manipulation"
+            >
+              <UserPlus className="w-4 h-4" />
+              Nouvel utilisateur
+            </button>
+          )}
         </div>
       </div>
 
@@ -648,7 +627,6 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                     <th className="py-3 px-3">Utilisateur</th>
                     <th className="py-3 px-3">Espace & Rôle</th>
                     <th className="py-3 px-3">Organisation / Entité</th>
-                    <th className="py-3 px-3">Activité suivie</th>
                     <th className="py-3 px-3">Sessions & Dernier accès</th>
                     <th className="py-3 px-3">Statut</th>
                     <th className="py-3 px-3 text-right sticky right-0 z-10 bg-gray-50 dark:bg-gray-950 border-l border-gray-200 dark:border-gray-800 whitespace-nowrap">
@@ -659,7 +637,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                 <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-xs">
                   {filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-sm text-gray-500 dark:text-gray-400">
+                      <td colSpan={6} className="py-10 text-center text-sm text-gray-500 dark:text-gray-400">
                         Aucun utilisateur ne correspond à vos filtres.
                       </td>
                     </tr>
@@ -729,14 +707,6 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                             </div>
                           </td>
                           <td className="py-3.5 px-3">
-                            <div className="font-mono font-semibold tabular-nums text-gray-900 dark:text-gray-100">
-                              {u.ownedRecordsCount} élément(s)
-                            </div>
-                            <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                              {u.activitySummary}
-                            </div>
-                          </td>
-                          <td className="py-3.5 px-3">
                             <div className="flex items-center gap-1.5">
                               <span
                                 className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
@@ -776,14 +746,16 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(u)}
-                                title="Modifier le compte"
-                                className="p-2 rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-800 transition"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
+                              {isFullSuperadmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(u)}
+                                  title="Modifier le compte"
+                                  className="p-2 rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-800 transition"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                              )}
                               {!isSelf && (
                                 <button
                                   type="button"
@@ -814,7 +786,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                                   <LogOut className="w-4 h-4" />
                                 </button>
                               )}
-                              {!isSelf && (
+                              {isFullSuperadmin && !isSelf && (
                                 <>
                                   {confirmDeleteKey === delKey ? (
                                     <div className="inline-flex items-center gap-1 ml-1">
@@ -924,9 +896,9 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
 
                     <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-xs">
                       <div>
-                        <span className="text-[11px] text-gray-400 block">Activité</span>
+                        <span className="text-[11px] text-gray-400 block">Sessions actives</span>
                         <span className="font-mono font-semibold text-gray-900 dark:text-gray-100">
-                          {u.activitySummary}
+                          {u.activeSessionsCount} session(s)
                         </span>
                       </div>
                       <div>
@@ -946,14 +918,16 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                         <Eye className="w-3.5 h-3.5" />
                         Suivi
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(u)}
-                        className="min-h-[42px] flex-1 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-200 inline-flex items-center justify-center gap-1.5"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        Modifier
-                      </button>
+                      {isFullSuperadmin && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(u)}
+                          className="min-h-[42px] flex-1 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-200 inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Modifier
+                        </button>
+                      )}
                       {!isSelf && (
                         <button
                           type="button"
@@ -976,114 +950,9 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
         </div>
       )}
 
-      {/* TAB 2: ANALYTIQUE & MODULES PLATEFORME */}
-      {activeTab === 'analytics' && overview && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-8 p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
-              <div className="mb-4">
-                <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                  Répartition des utilisateurs & sessions actives par espace
-                </h3>
-              </div>
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={overview.usersBySpace} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />
-                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#6b7280' }} axisLine={false} tickLine={false} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#6b7280' }} axisLine={false} tickLine={false} />
-                    <Tooltip />
-                    <Bar dataKey="total" name="Comptes totaux" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={36} />
-                    <Bar dataKey="sessions" name="Sessions actives" fill="#10b981" radius={[6, 6, 0, 0]} maxBarSize={36} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
-            <div className="lg:col-span-4 p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex flex-col justify-between">
-              <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                État de conformité des comptes
-              </h3>
-              <div className="h-48 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={statusPieData}
-                      dataKey="value"
-                      nameKey="name"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={48}
-                      outerRadius={72}
-                      paddingAngle={3}
-                    >
-                      {statusPieData.map((entry) => (
-                        <Cell key={entry.name} fill={entry.fill} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-xs pt-2 border-t border-gray-100 dark:border-gray-800">
-                <div className="flex items-center justify-between px-2 py-1 rounded bg-emerald-50/70 dark:bg-emerald-950/30">
-                  <span className="text-emerald-700 dark:text-emerald-300 font-medium">Actifs</span>
-                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
-                    {kpis.activeUsers}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between px-2 py-1 rounded bg-rose-50/70 dark:bg-rose-950/30">
-                  <span className="text-rose-700 dark:text-rose-300 font-medium">Suspendus</span>
-                  <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
-                    {kpis.suspendedUsers}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-4">
-            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-              Volume des données synchronisées par pôle
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {[
-                { label: 'Contacts CRM', value: overview.moduleStats.crmContacts },
-                { label: 'Devis & Factures CRM', value: overview.moduleStats.crmDocuments },
-                { label: 'Écritures SYSCOHADA', value: overview.moduleStats.accountingEntries },
-                { label: 'Formations Pro', value: overview.moduleStats.instructorCourses },
-                { label: 'Inscriptions B2B', value: overview.moduleStats.learnerEnrollments },
-                { label: 'Offres Prestataires', value: overview.moduleStats.providerOffers },
-                { label: 'Demandes Prestations', value: overview.moduleStats.providerRequests },
-                { label: 'Événements Corporate', value: overview.moduleStats.platformEvents },
-              ].map((stat) => (
-                <div
-                  key={stat.label}
-                  className="p-3.5 rounded-xl border border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950"
-                >
-                  <div className="text-xs text-gray-500 dark:text-gray-400">{stat.label}</div>
-                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
-                    {stat.value}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* TAB 1B: GESTION MULTI-TENANTS & FACTURATION FCFA */}
       {activeTab === 'tenants' && (
         <SuperadminTenantsTab session={session} />
-      )}
-
-      {/* TAB 1C: GESTION COMPLÈTE DES COMMISSIONS FORMATEURS & PRESTATAIRES */}
-      {activeTab === 'commissions' && (
-        <SuperadminCommissionsTab
-          onNotify={(msg) => setNotice(msg)}
-          onError={(err) => setError(err)}
-          onSyncAuditLogs={() => void fetchOverview(true)}
-        />
       )}
 
       {/* TAB 3: JOURNAL D'AUDIT & SÉCURITÉ */}
@@ -1211,7 +1080,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
             </div>
 
             <div className="p-5 overflow-y-auto space-y-5">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl border border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
                   <span className="text-[11px] text-gray-400 block">Espace</span>
                   <span className="text-xs font-semibold text-gray-900 dark:text-gray-100">
@@ -1230,12 +1099,6 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                     {inspectedUser.activeSessionsCount}
                   </span>
                 </div>
-                <div className="p-3 rounded-xl border border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
-                  <span className="text-[11px] text-gray-400 block">Objets suivis</span>
-                  <span className="text-xs font-mono font-bold text-gray-900 dark:text-gray-100">
-                    {inspectedUser.ownedRecordsCount}
-                  </span>
-                </div>
               </div>
 
               <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 space-y-2 text-xs">
@@ -1248,12 +1111,6 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                 <div className="flex justify-between gap-2">
                   <span className="text-gray-500">Intitulé / Spécialité</span>
                   <span className="text-gray-800 dark:text-gray-200">{inspectedUser.subtitle}</span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-gray-500">Résumé d’activité</span>
-                  <span className="font-mono text-gray-800 dark:text-gray-200">
-                    {inspectedUser.activitySummary}
-                  </span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-gray-500">Créé le</span>

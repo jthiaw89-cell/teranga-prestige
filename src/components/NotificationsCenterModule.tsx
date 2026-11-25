@@ -143,7 +143,7 @@ export const NotificationsCenterModule: React.FC<Props> = ({
             <span>Alertes non lues</span>
             <Bell className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {data?.unreadCount ?? 0}
           </p>
         </div>
@@ -153,10 +153,10 @@ export const NotificationsCenterModule: React.FC<Props> = ({
             <span>Délivrabilité multicanale (24h)</span>
             <Send className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {delivery?.deliveryRatePct ?? 99.4}%
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums">
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
             {delivery?.sent24h ?? 0} envois
           </p>
         </div>
@@ -166,7 +166,7 @@ export const NotificationsCenterModule: React.FC<Props> = ({
             <span>Quota SMS local utilisé</span>
             <Smartphone className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {delivery?.smsQuotaUsed ?? 0} / {delivery?.smsQuotaLimit ?? 500}
           </p>
         </div>

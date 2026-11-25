@@ -2,9 +2,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Bell,
+  Camera,
   CheckCheck,
   ChevronDown,
   ChevronsRight,
+  Globe,
   LogOut,
   Menu,
   Moon,
@@ -14,7 +16,7 @@ import {
 } from "lucide-react";
 import type { NotificationItem } from "../../types";
 import { resolveMediaUrl } from "../../lib/mediaAssets";
-import { CompanyLogo } from "./MediaAvatar";
+import { CompanyLogo, CompactImageUploader, ProfileAvatar } from "./MediaAvatar";
 
 export interface SidebarNavItem {
   id: string;
@@ -44,11 +46,14 @@ interface PlatformShellProps {
   pageSubtitle?: string;
   userName: string;
   userRole: string;
+  userAvatarUrl?: string;
+  onUpdateUserAvatar?: (dataUrl: string | null) => Promise<void>;
   onSignOut: () => void;
   unreadNotificationsCount?: number;
   recentNotifications?: NotificationItem[];
   onOpenNotifications?: () => void;
   onMarkAllNotificationsRead?: () => void;
+  onOpenVitrine?: () => void;
   accentColor?: string;
   children: React.ReactNode;
 }
@@ -66,11 +71,14 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
   pageTitle,
   userName,
   userRole,
+  userAvatarUrl,
+  onUpdateUserAvatar,
   onSignOut,
   unreadNotificationsCount = 0,
   recentNotifications = [],
   onOpenNotifications,
   onMarkAllNotificationsRead,
+  onOpenVitrine,
   accentColor,
   children,
 }) => {
@@ -86,6 +94,9 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [mobileOrgMenuOpen, setMobileOrgMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarError, setAvatarError] = useState("");
 
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -193,7 +204,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
               <div className="flex items-center gap-2.5 min-w-0">
                 <Logo accentColor={accentColor} logoUrl={currentOrg?.logoUrl || brandLogoUrl} brandName={currentOrg?.name || brandTitle} />
                 <div className="min-w-0">
-                  <span className="block text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                  <span className="font-display block text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
                     {currentOrg?.name || brandTitle}
                   </span>
                   <span className="block text-xs text-gray-500 dark:text-gray-400 truncate">
@@ -275,7 +286,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                     <span className="truncate">{item.title}</span>
                   </span>
                   {item.notifs ? (
-                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs font-mono tabular-nums shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs tabular-nums shrink-0">
                       {item.notifs}
                     </span>
                   ) : null}
@@ -287,14 +298,46 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
               <div className="px-3 py-1 text-xs font-medium text-gray-500 dark:text-gray-400">
                 Compte &amp; Session
               </div>
-              <div className="px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-gray-800/70">
-                <div className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
-                  {userName}
+              <div className="px-3.5 py-2.5 rounded-xl bg-gray-50 dark:bg-gray-800/70 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ProfileAvatar src={userAvatarUrl} name={userName} size="sm" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+                      {userName}
+                    </div>
+                    <div className="text-xs font-medium text-blue-600 dark:text-blue-400 truncate mt-0.5">
+                      {userRole}
+                    </div>
+                  </div>
                 </div>
-                <div className="text-xs font-mono text-blue-600 dark:text-blue-400 truncate mt-0.5">
-                  {userRole}
-                </div>
+                {onUpdateUserAvatar && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvatarError("");
+                      setAvatarModalOpen(true);
+                    }}
+                    title="Changer ma photo de profil"
+                    className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 hover:text-blue-600 shrink-0"
+                  >
+                    <Camera className="w-4 h-4" />
+                  </button>
+                )}
               </div>
+
+              {onOpenVitrine && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenVitrine();
+                  }}
+                  className="w-full min-h-[46px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 active:scale-[0.98] transition-all touch-manipulation"
+                >
+                  <Globe className="h-5 w-5 shrink-0" />
+                  <span>Site vitrine Teranex</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -364,14 +407,41 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                 <div className="px-3 py-1.5 text-xs font-medium text-gray-500 dark:text-gray-400">
                   Compte &amp; Session
                 </div>
-                <div className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/60 mx-1 mb-1">
-                  <div className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate">
-                    {userName}
+                <div className="px-2.5 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/60 mx-1 mb-1 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ProfileAvatar src={userAvatarUrl} name={userName} size="sm" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate">
+                        {userName}
+                      </div>
+                      <div className="text-[11px] font-medium text-blue-600 dark:text-blue-400 truncate">
+                        {userRole}
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-[11px] font-mono text-blue-600 dark:text-blue-400 truncate">
-                    {userRole}
-                  </div>
+                  {onUpdateUserAvatar && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAvatarError("");
+                        setAvatarModalOpen(true);
+                      }}
+                      title="Modifier ma photo de profil"
+                      className="p-1.5 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-500 hover:text-blue-600 dark:text-gray-400 shrink-0"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
+                {onOpenVitrine && (
+                  <Option
+                    Icon={Globe}
+                    title="Site vitrine Teranex"
+                    isSelected={false}
+                    onClick={onOpenVitrine}
+                    open={open}
+                  />
+                )}
                 <Option
                   Icon={Settings}
                   title={isDark ? "Mode Clair" : "Mode Sombre"}
@@ -406,7 +476,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
               <Menu className="h-5 w-5" />
             </button>
             <div className="min-w-0">
-              <div className="text-sm font-bold text-gray-900 dark:text-gray-100 truncate">
+              <div className="font-display text-sm font-bold text-gray-900 dark:text-gray-100 truncate">
                 {activeNavItem?.title || pageTitle}
               </div>
               <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
@@ -416,29 +486,41 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => {
+                if (onUpdateUserAvatar) {
+                  setAvatarError("");
+                  setAvatarModalOpen(true);
+                }
+              }}
+              className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs whitespace-nowrap hover:border-blue-300 transition-colors"
+            >
+              <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
               <span className="font-semibold text-gray-900 dark:text-gray-100 max-w-[140px] truncate">
                 {userName}
               </span>
               <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
-              <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
+              <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
                 {userRole}
               </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setNotifOpen((v) => !v)}
-              aria-label="Notifications"
-              className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all touch-manipulation"
-            >
-              <Bell className="h-4 w-4 sm:h-5 sm:w-5" />
-              {unreadNotificationsCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
-                  {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
-                </span>
-              )}
             </button>
+
+            {onOpenNotifications && (
+              <button
+                type="button"
+                onClick={() => setNotifOpen((v) => !v)}
+                aria-label="Notifications"
+                className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all touch-manipulation"
+              >
+                <Bell className="h-4 w-4 sm:h-5 sm:w-5" />
+                {unreadNotificationsCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] tabular-nums font-bold flex items-center justify-center">
+                    {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsDark(!isDark)}
@@ -465,15 +547,25 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
           {/* Mobile Vertical Page Title Block (<= lg) */}
           <div className="lg:hidden mb-4 no-print space-y-2">
             <div className="sm:hidden flex items-center justify-end gap-2">
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-[11px] max-w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onUpdateUserAvatar) {
+                    setAvatarError("");
+                    setAvatarModalOpen(true);
+                  }
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-[11px] max-w-full"
+              >
+                <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
                 <span className="font-semibold text-gray-900 dark:text-gray-100 truncate">
                   {userName}
                 </span>
                 <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
-                <span className="font-mono text-blue-700 dark:text-blue-300 shrink-0">
+                <span className="text-blue-700 dark:text-blue-300 font-medium shrink-0">
                   {userRole}
                 </span>
-              </div>
+              </button>
               <button
                 type="button"
                 onClick={onSignOut}
@@ -499,27 +591,51 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0 ml-auto pt-0.5 relative whitespace-nowrap">
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs">
-                <span className="font-semibold text-gray-900 dark:text-gray-100">{userName}</span>
-                <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
-                <span className="font-mono text-[11px] text-blue-700 dark:text-blue-300">
-                  {userRole}
-                </span>
-              </div>
+              {onOpenVitrine && (
+                <button
+                  type="button"
+                  onClick={onOpenVitrine}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100 text-xs font-semibold transition-colors"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>Site vitrine</span>
+                </button>
+              )}
 
               <button
                 type="button"
-                onClick={() => setNotifOpen((v) => !v)}
-                aria-label="Notifications"
-                className="relative p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+                onClick={() => {
+                  if (onUpdateUserAvatar) {
+                    setAvatarError("");
+                    setAvatarModalOpen(true);
+                  }
+                }}
+                title={onUpdateUserAvatar ? "Cliquez pour modifier votre photo de profil" : undefined}
+                className="flex items-center gap-2 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs hover:border-blue-300 transition-colors"
               >
-                <Bell className="h-5 w-5" />
-                {unreadNotificationsCount > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
-                    {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
-                  </span>
-                )}
+                <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
+                <span className="font-semibold text-gray-900 dark:text-gray-100">{userName}</span>
+                <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
+                <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                  {userRole}
+                </span>
               </button>
+
+              {onOpenNotifications && (
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen((v) => !v)}
+                  aria-label="Notifications"
+                  className="relative p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+                >
+                  <Bell className="h-5 w-5" />
+                  {unreadNotificationsCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white text-[10px] tabular-nums font-bold flex items-center justify-center">
+                      {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -543,7 +659,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
           </header>
 
           {/* Responsive Session & Notifications Popover */}
-          {notifOpen && (
+          {notifOpen && onOpenNotifications && (
             <div className="fixed left-3 right-3 top-16 lg:left-auto lg:right-6 lg:top-20 lg:w-96 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 shadow-xl z-40 space-y-3 no-print">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -551,7 +667,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                     Notifications
                   </span>
                   {unreadNotificationsCount > 0 && (
-                    <span className="font-mono text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                    <span className="tabular-nums text-[11px] font-bold text-rose-600 dark:text-rose-400">
                       {unreadNotificationsCount} non lue(s)
                     </span>
                   )}
@@ -578,8 +694,11 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                 </div>
               </div>
 
-              <div className="text-xs p-2.5 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200">
-                Session : <span className="font-semibold">{userName}</span> ({userRole})
+              <div className="text-xs p-2.5 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 flex items-center gap-2">
+                <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
+                <span className="truncate">
+                  Session : <span className="font-semibold">{userName}</span> ({userRole})
+                </span>
               </div>
 
               {recentNotifications.length === 0 ? (
@@ -638,6 +757,87 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
           )}
 
           {children}
+
+          {avatarModalOpen && onUpdateUserAvatar && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+              <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-gray-900 dark:text-gray-100">
+                      Ma photo de profil
+                    </h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {userName} · {userRole}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAvatarModalOpen(false)}
+                    className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                    aria-label="Fermer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {avatarError && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                    {avatarError}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <CompactImageUploader
+                    variant="avatar"
+                    label="Photo affichée sur toute la plateforme"
+                    currentUrl={userAvatarUrl}
+                    name={userName}
+                    uploading={avatarBusy}
+                    onUpload={async (dataUrl) => {
+                      setAvatarError("");
+                      setAvatarBusy(true);
+                      try {
+                        await onUpdateUserAvatar(dataUrl);
+                      } catch (err) {
+                        setAvatarError(
+                          err instanceof Error ? err.message : "Impossible de mettre à jour la photo.",
+                        );
+                      } finally {
+                        setAvatarBusy(false);
+                      }
+                    }}
+                    onRemove={async () => {
+                      setAvatarError("");
+                      setAvatarBusy(true);
+                      try {
+                        await onUpdateUserAvatar(null);
+                      } catch (err) {
+                        setAvatarError(
+                          err instanceof Error ? err.message : "Impossible de retirer la photo.",
+                        );
+                      } finally {
+                        setAvatarBusy(false);
+                      }
+                    }}
+                    onError={(msg) => setAvatarError(msg)}
+                  />
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    PNG, JPG ou WebP ≤ 5 Mo · Synchronisée immédiatement sur votre compte et vos modules
+                  </p>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setAvatarModalOpen(false)}
+                    className="px-4 py-2 rounded-xl bg-gray-900 dark:bg-blue-600 text-white text-xs font-semibold hover:opacity-90"
+                  >
+                    Fermer
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </main>
       </div>
     </div>
@@ -724,7 +924,7 @@ const TitleSection: React.FC<TitleSectionProps> = ({
           <Logo accentColor={accentColor} logoUrl={brandLogoUrl} brandName={brandTitle} />
           {open && (
             <div className="min-w-0">
-              <span className="block text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+              <span className="font-display block text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
                 {brandTitle}
               </span>
               <span className="block text-xs text-gray-500 dark:text-gray-400 truncate">

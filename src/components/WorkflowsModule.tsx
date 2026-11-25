@@ -6,7 +6,6 @@ import {
   FilePlus2,
   GitBranch,
   Inbox,
-  MessageSquare,
   Plus,
   QrCode,
   RefreshCw,
@@ -15,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import { ProfileAvatar } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
   DynamicFormTemplate,
@@ -273,7 +273,7 @@ export const WorkflowsModule: React.FC<Props> = ({ session }) => {
             <span>Boîte « À traiter »</span>
             <Inbox className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.toApproveCount}
           </p>
         </div>
@@ -283,7 +283,7 @@ export const WorkflowsModule: React.FC<Props> = ({ session }) => {
             <span>Mes demandes en cours</span>
             <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.myPending}
           </p>
         </div>
@@ -293,7 +293,7 @@ export const WorkflowsModule: React.FC<Props> = ({ session }) => {
             <span>Dossiers approuvés</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {stats.approvedCount}
           </p>
         </div>
@@ -303,7 +303,7 @@ export const WorkflowsModule: React.FC<Props> = ({ session }) => {
             <span>Délai moyen traitement</span>
             <GitBranch className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="mt-2 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {stats.avgTurnaroundHours} h
           </p>
         </div>
@@ -430,7 +430,10 @@ export const WorkflowsModule: React.FC<Props> = ({ session }) => {
                           <span aria-hidden="true">·</span>
                           <span>{wf.category}</span>
                           <span aria-hidden="true">·</span>
-                          <span>{wf.requesterName}</span>
+                          <span className="inline-flex items-center gap-1.5 font-sans font-medium text-gray-700 dark:text-gray-300">
+                            <ProfileAvatar src={wf.requesterAvatarUrl} name={wf.requesterName} size="xs" />
+                            <span>{wf.requesterName}</span>
+                          </span>
                           {wf.amountFcfa ? (
                             <>
                               <span aria-hidden="true">·</span>
@@ -488,7 +491,7 @@ export const WorkflowsModule: React.FC<Props> = ({ session }) => {
                     <div className="space-y-1.5 pt-2 border-t border-gray-100 dark:border-gray-800">
                       {wf.comments.map((c) => (
                         <div key={c.id} className="text-xs text-gray-600 dark:text-gray-300 flex items-center gap-2">
-                          <MessageSquare className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                          <ProfileAvatar src={c.authorAvatarUrl} name={c.authorName} size="xs" />
                           <span className="font-semibold">{c.authorName} :</span>
                           <span>{c.content}</span>
                         </div>

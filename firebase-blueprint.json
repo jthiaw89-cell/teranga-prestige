@@ -424,6 +424,51 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "ownerId", "employeeName", "leaveType", "startDate", "endDate", "daysCount", "status", "reason", "createdAt", "updatedAt"]
+    },
+    "InstructorCourseMeta": {
+      "title": "InstructorCourseMeta",
+      "description": "Instructor training course metadata synchronized with Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "pricingModel": { "type": "string", "enum": ["ONE_TIME", "SUBSCRIPTION", "B2B_LICENSE", "FREE"] },
+        "priceFcfa": { "type": "number" },
+        "level": { "type": "string", "enum": ["TOUS_NIVEAUX", "DEBUTANT", "INTERMEDIAIRE", "AVANCE"] },
+        "modality": { "type": "string", "enum": ["EN_LIGNE", "HYBRIDE", "PRESENTIEL"] },
+        "estimatedDuration": { "type": "string", "maxLength": 60 },
+        "chaptersCount": { "type": "number" },
+        "lessonsCount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["PUBLISHED", "DRAFT", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerId", "title", "category", "pricingModel", "priceFcfa", "level", "modality", "estimatedDuration", "chaptersCount", "lessonsCount", "description", "status", "createdAt", "updatedAt"]
+    },
+    "ProviderOfferMeta": {
+      "title": "ProviderOfferMeta",
+      "description": "Event/B2B provider service offer metadata synchronized with Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "priceFcfa": { "type": "number" },
+        "locationZone": { "type": "string", "maxLength": 160 },
+        "capacityGuests": { "type": "number" },
+        "servicesCount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["PUBLISHED", "DRAFT", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerId", "title", "category", "priceFcfa", "locationZone", "capacityGuests", "servicesCount", "description", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -494,6 +539,14 @@
     "/workspaces/{workspaceId}/leave_requests/{leaveId}": {
       "schema": { "$ref": "#/entities/LeaveRequestMeta" },
       "description": "HR leave requests for employees."
+    },
+    "/workspaces/{workspaceId}/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/InstructorCourseMeta" },
+      "description": "Instructor training courses created manually or with AI Assistant."
+    },
+    "/workspaces/{workspaceId}/service_offers/{offerId}": {
+      "schema": { "$ref": "#/entities/ProviderOfferMeta" },
+      "description": "Provider service offers created manually or with AI Assistant."
     }
   }
 }

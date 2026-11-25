@@ -19,12 +19,16 @@ import type { AccountDirectoryEntry, AuthSessionSummary, AuthSpace } from '../ty
 export type { AuthSessionSummary };
 
 interface Props {
+  initialSpace?: AuthSpace;
+  onBackToVitrine?: () => void;
   onAuthenticated: (
     session: AuthSessionSummary,
     targetSection:
       | 'dashboard'
       | 'accounting'
       | 'intranet'
+      | 'events'
+      | 'training'
       | 'learner'
       | 'instructor'
       | 'provider'
@@ -112,6 +116,7 @@ const FALLBACK_ACCOUNTS: AccountDirectoryEntry[] = [
     subtitle: 'Cloud, IA & Systèmes Souverains · Thiès / Dakar',
     organizationId: 'Thiès / Dakar',
     organizationName: 'Formateur · Thiès / Dakar',
+    avatarUrl: '/src/assets/images/avatar_instructor_ibrahima_1795100808153.jpg',
   },
   {
     userId: 'inst-2',
@@ -122,6 +127,7 @@ const FALLBACK_ACCOUNTS: AccountDirectoryEntry[] = [
     subtitle: 'Cybersécurité & Audit SYSCOHADA · Dakar Plateau',
     organizationId: 'Dakar Plateau',
     organizationName: 'Formateur · Dakar Plateau',
+    avatarUrl: '/src/assets/images/avatar_instructor_ndeye_1795100808407.jpg',
   },
   {
     userId: 'prov-1',
@@ -131,7 +137,8 @@ const FALLBACK_ACCOUNTS: AccountDirectoryEntry[] = [
     role: 'PROVIDER',
     subtitle: 'Coordinateur Logistique · Teranex Connect',
     organizationId: 'Teranex Connect Événements',
-    organizationName: 'Teranex Connect Événements',
+    organizationName: 'Teranga Connect Événements',
+    avatarUrl: '/src/assets/images/avatar_provider_serigne_1795100808386.jpg',
   },
   {
     userId: 'prov-2',
@@ -142,6 +149,7 @@ const FALLBACK_ACCOUNTS: AccountDirectoryEntry[] = [
     subtitle: 'Chef Exécutive · Teranga Gastronomie',
     organizationId: 'Teranga Gastronomie & Réceptions',
     organizationName: 'Teranga Gastronomie & Réceptions',
+    avatarUrl: '/src/assets/images/avatar_provider_khady_1795100811591.jpg',
   },
   {
     userId: 'sup-1',
@@ -174,10 +182,20 @@ const SPACE_LABELS: Record<AuthSpace, string> = {
   superadmin: 'Superadmin',
 };
 
-export const LoginScreen: React.FC<Props> = ({ onAuthenticated }) => {
-  const [loginMode, setLoginMode] = useState<AuthSpace>('intranet');
+export const LoginScreen: React.FC<Props> = ({
+  initialSpace,
+  onBackToVitrine,
+  onAuthenticated,
+}) => {
+  const [loginMode, setLoginMode] = useState<AuthSpace>(initialSpace || 'intranet');
   const [authAction, setAuthAction] = useState<'login' | 'register'>('login');
   const [accounts, setAccounts] = useState<AccountDirectoryEntry[]>(FALLBACK_ACCOUNTS);
+
+  useEffect(() => {
+    if (initialSpace) {
+      setLoginMode(initialSpace);
+    }
+  }, [initialSpace]);
 
   const [organizationId, setOrganizationId] = useState('tpd-demo-intranet');
   const [email, setEmail] = useState('');
@@ -217,7 +235,20 @@ export const LoginScreen: React.FC<Props> = ({ onAuthenticated }) => {
     ]);
   }
 
-  async function loginWithSpace(space: AuthSpace, demoUserId?: string) {
+  async function loginWithSpace(
+    space: AuthSpace,
+    demoUserId?: string,
+    targetSection:
+      | 'dashboard'
+      | 'accounting'
+      | 'intranet'
+      | 'events'
+      | 'training'
+      | 'learner'
+      | 'instructor'
+      | 'provider'
+      | 'superadmin' = 'dashboard',
+  ) {
     setError('');
     setLoading(true);
     try {
@@ -259,8 +290,10 @@ export const LoginScreen: React.FC<Props> = ({ onAuthenticated }) => {
         organizationId: u.organizationId || u.companyName || u.city || 'teranga-personal',
         organizationName: u.organizationName || u.companyName || (u.city ? `Formateur · ${u.city}` : 'Espace Personnel'),
         subtitle: u.title || u.jobTitle || u.specialty || u.roleTitle,
+        avatarUrl: u.avatarUrl,
+        companyLogoUrl: u.companyLogoUrl,
       };
-      onAuthenticated(summary, 'dashboard');
+      onAuthenticated(summary, targetSection);
     } catch {
       setError('Impossible de joindre le service d’authentification.');
     } finally {
@@ -358,12 +391,23 @@ export const LoginScreen: React.FC<Props> = ({ onAuthenticated }) => {
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex flex-col justify-center px-4 py-10">
       <div className="max-w-2xl w-full mx-auto space-y-6">
-        <div className="text-center space-y-2">
+        <div className="text-center space-y-2 relative">
+          {onBackToVitrine && (
+            <div className="flex justify-start mb-2">
+              <button
+                type="button"
+                onClick={onBackToVitrine}
+                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                ← Retour au site vitrine Teranex
+              </button>
+            </div>
+          )}
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-blue-600 text-white flex items-center justify-center mx-auto shadow-sm">
             <Briefcase className="w-6 h-6" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100">
-            Teranga Prestige Digital
+          <h1 className="font-display text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100">
+            Teranex · Teranga Prestige Digital
           </h1>
         </div>
 
@@ -490,7 +534,7 @@ export const LoginScreen: React.FC<Props> = ({ onAuthenticated }) => {
                   value={organizationId}
                   onChange={(e) => setOrganizationId(e.target.value)}
                   placeholder="tpd-demo-intranet"
-                  className="w-full px-3.5 py-2 text-sm font-mono bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg focus:outline-none focus:border-blue-500"
+                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg focus:outline-none focus:border-blue-500"
                 />
               </div>
             )}
@@ -603,11 +647,31 @@ export const LoginScreen: React.FC<Props> = ({ onAuthenticated }) => {
 
           {/* Individual User Accounts Directory for this space */}
           <div className="pt-4 border-t border-gray-100 dark:border-gray-800 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                 Comptes utilisateurs ({spaceAccounts.length})
               </div>
+              {loginMode === 'intranet' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void loginWithSpace('intranet', 'int-u-2', 'events')}
+                    className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-[11px] font-bold transition"
+                  >
+                    Portail Organisateur →
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void loginWithSpace('intranet', 'int-u-2', 'training')}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition"
+                  >
+                    Portail Responsable Formation →
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -641,13 +705,13 @@ export const LoginScreen: React.FC<Props> = ({ onAuthenticated }) => {
                       {acc.companyLogoUrl && (
                         <CompanyLogo src={acc.companyLogoUrl} name={acc.organizationName} size="xs" />
                       )}
-                      <span className="px-1.5 py-0.5 rounded bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 font-mono text-[10px] font-semibold text-gray-600 dark:text-gray-300">
+                      <span className="px-1.5 py-0.5 rounded bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-[10px] font-semibold text-gray-600 dark:text-gray-300">
                         {acc.role}
                       </span>
                     </div>
                   </div>
                   <div className="text-xs text-gray-500 dark:text-gray-400 truncate mt-1">{acc.subtitle}</div>
-                  <div className="text-[11px] font-mono text-gray-400 dark:text-gray-500 truncate mt-0.5">
+                  <div className="text-[11px] text-gray-400 dark:text-gray-500 truncate mt-0.5">
                     {acc.email}
                   </div>
                 </button>

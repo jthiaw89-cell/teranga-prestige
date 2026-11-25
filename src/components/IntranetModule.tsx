@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   CircleDot,
   Download,
+  Eye,
   FileCode2,
   FilePlus2,
   FileText,
@@ -26,7 +27,6 @@ import {
   Search,
   Send,
   Smile,
-  Sparkles,
   Square,
   Upload,
   UserPlus,
@@ -87,6 +87,70 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+interface PendingCollabUpload {
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+  extractedText?: string;
+}
+
+const TEXT_UPLOAD_EXTENSIONS = new Set([
+  'txt',
+  'md',
+  'markdown',
+  'csv',
+  'tsv',
+  'json',
+  'html',
+  'htm',
+  'xml',
+  'yml',
+  'yaml',
+  'sql',
+  'log',
+  'js',
+  'ts',
+  'tsx',
+  'jsx',
+  'py',
+  'css',
+]);
+
+function isTextExtractableFile(file: File): boolean {
+  if (file.type.startsWith('text/')) return true;
+  if (['application/json', 'application/xml', 'application/javascript'].includes(file.type)) {
+    return true;
+  }
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  return TEXT_UPLOAD_EXTENSIONS.has(ext);
+}
+
+async function readCollabFileForUpload(file: File): Promise<PendingCollabUpload> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Lecture du fichier impossible.'));
+    reader.readAsDataURL(file);
+  });
+
+  let extractedText: string | undefined;
+  if (isTextExtractableFile(file)) {
+    const rawText = await file.text();
+    if (rawText.trim().length > 0) {
+      extractedText = rawText.slice(0, 400_000);
+    }
+  }
+
+  return {
+    filename: file.name,
+    mimeType: file.type || 'application/octet-stream',
+    sizeBytes: file.size,
+    dataUrl,
+    extractedText,
+  };
+}
+
 export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
   const [workspace, setWorkspace] = useState<TeamsWorkspacePayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -120,6 +184,10 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
   const [newDocOpen, setNewDocOpen] = useState(false);
   const [newDocTitle, setNewDocTitle] = useState('');
   const [newDocCategory, setNewDocCategory] = useState<TeamsDocCategory>('PROJET');
+  const [newDocUploadFile, setNewDocUploadFile] = useState<PendingCollabUpload | null>(null);
+  const [newDocDragActive, setNewDocDragActive] = useState(false);
+  const [newDocSubmitting, setNewDocSubmitting] = useState(false);
+  const [showSourcePreview, setShowSourcePreview] = useState(false);
   const [gradeInput, setGradeInput] = useState('');
   const [feedbackInput, setFeedbackInput] = useState('');
   const isRemoteDocUpdateRef = useRef(false);
@@ -650,29 +718,127 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
     }
   }
 
-  async function handleCreateDoc(e: React.FormEvent) {
-    e.preventDefault();
-    if (!activeConversation || !newDocTitle.trim()) return;
-    const res = await fetch('/api/teams/docs', {
-      method: 'POST',
-      headers: buildAuthHeaders(activeSpace, true),
-      credentials: 'include',
-      body: JSON.stringify({
-        conversationId: activeConversation.id,
-        title: newDocTitle.trim(),
-        category: newDocCategory,
-      }),
-    });
-    const json = (await res.json()) as TeamsWorkspacePayload & { doc?: TeamsCollabDoc; error?: string };
-    if (!res.ok) {
-      setError(json.error || 'Création document impossible.');
+  async function handleSelectNewDocFile(file: File | null | undefined) {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Fichier supérieur à 5 Mo.');
       return;
     }
-    setWorkspace(json);
-    if (json.doc) setActiveDocId(json.doc.id);
-    setNewDocOpen(false);
-    setNewDocTitle('');
-    setChannelTab('collab');
+    try {
+      const prepared = await readCollabFileForUpload(file);
+      setNewDocUploadFile(prepared);
+      if (!newDocTitle.trim()) {
+        const baseTitle = file.name.replace(/\.[^/.]+$/, '').trim() || file.name;
+        setNewDocTitle(baseTitle);
+      }
+      setError(null);
+    } catch {
+      setError('Impossible de lire ce fichier.');
+    }
+  }
+
+  async function handleCreateDoc(e: React.FormEvent) {
+    e.preventDefault();
+    const resolvedTitle =
+      newDocTitle.trim() ||
+      (newDocUploadFile ? newDocUploadFile.filename.replace(/\.[^/.]+$/, '').trim() || newDocUploadFile.filename : '');
+    if (!activeConversation || !resolvedTitle || newDocSubmitting) return;
+
+    setNewDocSubmitting(true);
+    try {
+      const res = await fetch('/api/teams/docs', {
+        method: 'POST',
+        headers: buildAuthHeaders(activeSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({
+          conversationId: activeConversation.id,
+          title: resolvedTitle,
+          category: newDocCategory,
+          content: newDocUploadFile?.extractedText,
+          sourceFileName: newDocUploadFile?.filename,
+          sourceMimeType: newDocUploadFile?.mimeType,
+          sourceSizeBytes: newDocUploadFile?.sizeBytes,
+          sourceDataUrl: newDocUploadFile?.dataUrl,
+        }),
+      });
+      const json = (await res.json()) as TeamsWorkspacePayload & { doc?: TeamsCollabDoc; error?: string };
+      if (!res.ok) {
+        setError(json.error || 'Création document impossible.');
+        return;
+      }
+      setWorkspace(json);
+      if (json.doc) setActiveDocId(json.doc.id);
+      setShowSourcePreview(false);
+      setNewDocOpen(false);
+      setNewDocTitle('');
+      setNewDocUploadFile(null);
+      setChannelTab('collab');
+      if (newDocUploadFile) {
+        setNotice(`Document collaboratif « ${resolvedTitle} » importé et prêt pour la coédition.`);
+      }
+    } finally {
+      setNewDocSubmitting(false);
+    }
+  }
+
+  async function handleQuickUploadCollabDocs(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length || !activeConversation) return;
+
+    const category: TeamsDocCategory =
+      activeConversation.kind === 'FORMATION' ? 'DEVOIR_GROUPE' : 'PROJET';
+    let lastUploadedDocId: string | null = null;
+    let uploadedCount = 0;
+
+    for (const file of files) {
+      if (file.size > 5 * 1024 * 1024) {
+        setError(`${file.name} dépasse la limite de 5 Mo.`);
+        continue;
+      }
+      try {
+        const prepared = await readCollabFileForUpload(file);
+        const title = file.name.replace(/\.[^/.]+$/, '').trim() || file.name;
+        const res = await fetch('/api/teams/docs', {
+          method: 'POST',
+          headers: buildAuthHeaders(activeSpace, true),
+          credentials: 'include',
+          body: JSON.stringify({
+            conversationId: activeConversation.id,
+            title,
+            category,
+            content: prepared.extractedText,
+            sourceFileName: prepared.filename,
+            sourceMimeType: prepared.mimeType,
+            sourceSizeBytes: prepared.sizeBytes,
+            sourceDataUrl: prepared.dataUrl,
+          }),
+        });
+        const json = (await res.json()) as TeamsWorkspacePayload & { doc?: TeamsCollabDoc; error?: string };
+        if (res.ok) {
+          setWorkspace(json);
+          if (json.doc) lastUploadedDocId = json.doc.id;
+          uploadedCount += 1;
+        } else {
+          setError(json.error || `Impossible d’importer ${file.name}.`);
+        }
+      } catch {
+        setError(`Lecture impossible pour ${file.name}.`);
+      }
+    }
+
+    if (lastUploadedDocId) {
+      setActiveDocId(lastUploadedDocId);
+      setShowSourcePreview(false);
+      setChannelTab('collab');
+    }
+    if (uploadedCount > 0) {
+      setNotice(
+        uploadedCount === 1
+          ? 'Nouveau document collaboratif importé et prêt pour la coédition.'
+          : `${uploadedCount} documents collaboratifs importés et prêts pour la coédition.`,
+      );
+    }
   }
 
   async function handleUploadSharedFile(e: React.ChangeEvent<HTMLInputElement>, category: TeamsFileCategory) {
@@ -931,7 +1097,7 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(0, 0, 640, 360);
         ctx.fillStyle = '#10b981';
-        ctx.font = 'bold 20px sans-serif';
+        ctx.font = 'bold 20px "Sora", "Plus Jakarta Sans", sans-serif';
         ctx.fillText(meeting.title, 32, 180);
       }
       if (typeof canvas.captureStream === 'function') {
@@ -1825,23 +1991,37 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                   <div className="xl:col-span-5 space-y-4">
                     {/* Collaborative Docs */}
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                           Documents coédités ({convDocs.length})
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNewDocCategory(
-                              activeConversation.kind === 'FORMATION' ? 'DEVOIR_GROUPE' : 'PROJET',
-                            );
-                            setNewDocOpen(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
-                        >
-                          <FilePlus2 className="w-3 h-3" />
-                          Nouveau doc
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <label className="cursor-pointer px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold inline-flex items-center gap-1">
+                            <Upload className="w-3 h-3" />
+                            Uploader
+                            <input
+                              type="file"
+                              multiple
+                              accept=".txt,.md,.markdown,.csv,.tsv,.json,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.html,.xml,.png,.jpg,.jpeg,.webp"
+                              className="hidden"
+                              onChange={(e) => void handleQuickUploadCollabDocs(e)}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewDocCategory(
+                                activeConversation.kind === 'FORMATION' ? 'DEVOIR_GROUPE' : 'PROJET',
+                              );
+                              setNewDocUploadFile(null);
+                              setNewDocOpen(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                          >
+                            <FilePlus2 className="w-3 h-3" />
+                            Nouveau doc
+                          </button>
+                        </div>
                       </div>
 
                       <div className="space-y-1.5">
@@ -1849,7 +2029,10 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                           <button
                             key={d.id}
                             type="button"
-                            onClick={() => setActiveDocId(d.id)}
+                            onClick={() => {
+                              setActiveDocId(d.id);
+                              setShowSourcePreview(false);
+                            }}
                             className={`w-full text-left rounded-lg border p-2.5 transition ${
                               activeDoc?.id === d.id
                                 ? 'border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/20'
@@ -1866,10 +2049,16 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                                 </span>
                               )}
                             </div>
-                            <div className="text-[10px] text-slate-500 mt-1 flex items-center justify-between">
-                              <span>Modifié par {d.lastEditedByName}</span>
-                              <span>{d.versions.length} version(s)</span>
+                            <div className="text-[10px] text-slate-500 mt-1 flex items-center justify-between gap-2">
+                              <span className="truncate">Modifié par {d.lastEditedByName}</span>
+                              <span className="shrink-0">{d.versions.length} version(s)</span>
                             </div>
+                            {d.sourceFileName && (
+                              <div className="mt-1 inline-flex items-center gap-1 text-[10px] text-indigo-600 dark:text-indigo-400 truncate max-w-full">
+                                <Paperclip className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{d.sourceFileName}</span>
+                              </div>
+                            )}
                           </button>
                         ))}
                       </div>
@@ -1977,6 +2166,66 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                           </div>
                         </div>
 
+                        {activeDoc.sourceDataUrl && activeDoc.sourceFileName && (
+                          <div className="rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/20 p-2.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0 text-xs">
+                                <Paperclip className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {activeDoc.sourceFileName}
+                                </span>
+                                {activeDoc.sourceSizeBytes && (
+                                  <span className="text-[11px] text-slate-500 shrink-0">
+                                    ({Math.max(1, Math.round(activeDoc.sourceSizeBytes / 1024))} Ko)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {(/^data:image\/(png|jpe?g|webp|gif);/i.test(activeDoc.sourceDataUrl) ||
+                                  /^data:application\/pdf;/i.test(activeDoc.sourceDataUrl)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowSourcePreview((prev) => !prev)}
+                                    className="px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    {showSourcePreview ? 'Masquer aperçu' : 'Aperçu'}
+                                  </button>
+                                )}
+                                <a
+                                  href={activeDoc.sourceDataUrl}
+                                  download={activeDoc.sourceFileName}
+                                  className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  Télécharger l&apos;original
+                                </a>
+                              </div>
+                            </div>
+
+                            {showSourcePreview &&
+                              /^data:image\/(png|jpe?g|webp|gif);/i.test(activeDoc.sourceDataUrl) && (
+                                <img
+                                  src={activeDoc.sourceDataUrl}
+                                  alt={activeDoc.sourceFileName}
+                                  className="max-h-72 rounded-lg border border-slate-200 dark:border-slate-700 object-contain bg-white dark:bg-slate-900"
+                                />
+                              )}
+                            {showSourcePreview &&
+                              /^data:application\/pdf;/i.test(activeDoc.sourceDataUrl) && (
+                                <object
+                                  data={activeDoc.sourceDataUrl}
+                                  type="application/pdf"
+                                  className="w-full h-72 rounded-lg border border-slate-200 dark:border-slate-700 bg-white"
+                                >
+                                  <p className="text-xs text-slate-500 p-3">
+                                    Aperçu PDF indisponible dans ce navigateur. Utilisez « Télécharger l&apos;original ».
+                                  </p>
+                                </object>
+                              )}
+                          </div>
+                        )}
+
                         <textarea
                           rows={12}
                           value={docContentBuffer}
@@ -2001,7 +2250,10 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                               </button>
                             </div>
 
-                            {(session?.space === 'instructor' || session?.role === 'OWNER' || session?.role === 'MANAGER') && (
+                            {(session?.space === 'instructor' ||
+                              session?.role === 'OWNER' ||
+                              session?.role === 'DIRECTION' ||
+                              session?.role === 'MANAGER') && (
                               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
                                 <input
                                   type="text"
@@ -2260,13 +2512,19 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 Nouveau document collaboratif
               </h3>
-              <button type="button" onClick={() => setNewDocOpen(false)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewDocOpen(false);
+                  setNewDocUploadFile(null);
+                }}
+              >
                 <X className="w-4 h-4 text-slate-400" />
               </button>
             </div>
             <input
               type="text"
-              required
+              required={!newDocUploadFile}
               value={newDocTitle}
               onChange={(e) => setNewDocTitle(e.target.value)}
               placeholder="Titre du document ou devoir..."
@@ -2283,19 +2541,92 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
               <option value="COURS_SUPPORT">Support de cours</option>
               <option value="ONBOARDING">Guide d’intégration</option>
             </select>
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setNewDocDragActive(true);
+              }}
+              onDragLeave={() => setNewDocDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setNewDocDragActive(false);
+                void handleSelectNewDocFile(e.dataTransfer.files?.[0]);
+              }}
+              className={`rounded-xl border-2 border-dashed p-3.5 text-center transition ${
+                newDocDragActive
+                  ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
+              }`}
+            >
+              {newDocUploadFile ? (
+                <div className="flex items-center justify-between gap-2 text-left">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {newDocUploadFile.filename}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {Math.max(1, Math.round(newDocUploadFile.sizeBytes / 1024))} Ko
+                        {newDocUploadFile.extractedText
+                          ? ' · Contenu texte chargé dans l’éditeur'
+                          : ' · Fichier joint pour coédition et téléchargement'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNewDocUploadFile(null)}
+                    className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    title="Retirer le fichier"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <label className="cursor-pointer block space-y-1">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                    <Upload className="w-4 h-4" />
+                    Importer un document depuis votre ordinateur
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Glisser-déposer ou parcourir (.md, .txt, .csv, .json, .pdf, .docx, images — max 5 Mo)
+                  </div>
+                  <input
+                    type="file"
+                    accept=".txt,.md,.markdown,.csv,.tsv,.json,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.html,.xml,.png,.jpg,.jpeg,.webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleSelectNewDocFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setNewDocOpen(false)}
+                onClick={() => {
+                  setNewDocOpen(false);
+                  setNewDocUploadFile(null);
+                }}
                 className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
               >
                 Annuler
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                disabled={newDocSubmitting}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold"
               >
-                Créer &amp; Coéditer
+                {newDocSubmitting
+                  ? 'Importation...'
+                  : newDocUploadFile
+                    ? 'Importer & Coéditer'
+                    : 'Créer & Coéditer'}
               </button>
             </div>
           </form>

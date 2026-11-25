@@ -33,7 +33,7 @@ export interface TeamsActor {
 }
 
 export interface RegisterTeamsDeps {
-  server: http.Server;
+  server?: http.Server;
   getActiveActor: (req: Request) => TeamsActor | null;
   resolveActorFromIncoming: (req: IncomingMessage) => TeamsActor | null;
   addAuditLog: (entry: {
@@ -393,7 +393,7 @@ const teamsSharedFiles: TeamsSharedFile[] = [
   },
 ];
 
-export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void {
+export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { wss: WebSocketServer } {
   const { server, getActiveActor, resolveActorFromIncoming, addAuditLog } = deps;
 
   // WebSocket client registry & presence tracking
@@ -401,7 +401,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   const socketMeta = new WeakMap<WebSocket, { actor: TeamsActor; openDocId?: string }>();
   const customPresence = new Map<string, TeamsPresenceStatus>();
 
-  function getDirectoryParticipants(): TeamsParticipantSummary[] {
+  function getDirectoryParticipants(actor?: TeamsActor): TeamsParticipantSummary[] {
     const getLivePresence = (userId: string): TeamsPresenceStatus => {
       const manual = customPresence.get(userId);
       if (manual) return manual;
@@ -416,7 +416,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
         : 'OFFLINE';
     };
 
-    return [
+    const all: TeamsParticipantSummary[] = [
       ...store.intranetUsers.map((u) => ({
         userId: u.id,
         name: u.name,
@@ -472,18 +472,48 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
         avatarUrl: u.avatarUrl,
         presence: getLivePresence(u.id),
       })),
-      ...store.superadminUsers.map((u) => ({
-        userId: u.id,
-        name: u.name,
-        email: u.email,
-        role: u.role,
-        space: 'superadmin' as const,
-        title: u.title,
-        organizationName: 'Administration Plateforme',
-        avatarUrl: u.avatarUrl,
-        presence: getLivePresence(u.id),
-      })),
     ];
+
+    if (!actor) return all;
+
+    return all.filter((p) => {
+      if (p.userId === actor.id) return true;
+      if (actor.space === 'learner' || actor.space === 'instructor') {
+        return (
+          p.space === 'instructor' ||
+          p.space === 'learner' ||
+          (p.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(p.role))
+        );
+      }
+      if (actor.space === 'provider') {
+        return (
+          p.space === 'provider' ||
+          (p.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(p.role))
+        );
+      }
+      if (actor.space === 'accounting') {
+        if (actor.role === 'READ_ONLY') {
+          return (
+            p.space === 'accounting' ||
+            (p.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(p.role))
+          );
+        }
+        return (
+          p.space === 'intranet' ||
+          p.space === 'accounting' ||
+          p.space === 'instructor' ||
+          p.space === 'provider'
+        );
+      }
+      if (actor.space === 'intranet') {
+        if (['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) {
+          return true;
+        }
+        // EMPLOYEE: internal staff + partners only (not external learners)
+        return p.space === 'intranet' || p.space === 'accounting';
+      }
+      return false;
+    });
   }
 
   function syncChannelsFromIntranetStore(): void {
@@ -521,13 +551,26 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   }
 
   function canAccessConversation(actor: TeamsActor, conv: TeamsConversationRecord): boolean {
-    if (actor.space === 'superadmin') return true;
+    if (actor.space === 'superadmin') return false;
+    if (actor.space === 'accounting' && actor.role === 'READ_ONLY') return false;
     if (conv.memberIds.includes(actor.id)) return true;
     if (conv.kind === 'DM' || conv.kind === 'GROUP') return false;
     if (!conv.isPrivate) {
-      if (conv.kind === 'FORMATION') return true;
+      if (conv.kind === 'FORMATION') {
+        return (
+          actor.space === 'learner' ||
+          actor.space === 'instructor' ||
+          (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role))
+        );
+      }
       if (actor.space === 'intranet' && conv.organizationId === actor.organizationId) return true;
-      if (actor.space === 'accounting' && conv.organizationId === 'tpd-demo-intranet') return true;
+      if (
+        actor.space === 'accounting' &&
+        ['OWNER', 'ACCOUNTANT'].includes(actor.role) &&
+        conv.organizationId === 'tpd-demo-intranet'
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -563,13 +606,21 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
     broadcastToUsers(conv.memberIds, eventType, payload, excludeUserId);
   }
 
-  // --- WebSocket Server on /ws/teams ---
-  const wss = new WebSocketServer({ server, path: '/ws/teams' });
+  // --- WebSocket Server on /ws/teams (routed via central httpServer upgrade dispatcher) ---
+  const wss = new WebSocketServer({ noServer: true });
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const actor = resolveActorFromIncoming(req);
     if (!actor) {
       ws.close(4001, 'Authentification requise');
+      return;
+    }
+    if (actor.space === 'superadmin') {
+      ws.close(4003, 'Accès Teams interdit au Superadmin');
+      return;
+    }
+    if (actor.space === 'accounting' && actor.role === 'READ_ONLY') {
+      ws.close(4003, 'Accès Teams interdit au profil Lecture seule');
       return;
     }
 
@@ -710,7 +761,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   function buildTeamsWorkspace(actor: TeamsActor): TeamsWorkspacePayload {
     syncChannelsFromIntranetStore();
 
-    const directory = getDirectoryParticipants();
+    const directory = getDirectoryParticipants(actor);
     const currentUser: TeamsParticipantSummary = directory.find((d) => d.userId === actor.id) || {
       userId: actor.id,
       name: actor.name,
@@ -751,15 +802,32 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
 
   // --- REST API Routes ---
 
-  app.get('/api/teams/workspace', (req: Request, res: Response) => {
+  function requireTeamsActor(req: Request, res: Response): TeamsActor | null {
     const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!actor) {
+      res.status(401).json({ error: 'Authentification requise.' });
+      return null;
+    }
+    if (actor.space === 'superadmin') {
+      res.status(403).json({ error: 'Accès interdit au Superadmin : espace Teams & Réunions isolé.' });
+      return null;
+    }
+    if (actor.space === 'accounting' && actor.role === 'READ_ONLY') {
+      res.status(403).json({ error: 'Accès Teams non autorisé pour le profil Audit / Lecture seule.' });
+      return null;
+    }
+    return actor;
+  }
+
+  app.get('/api/teams/workspace', (req: Request, res: Response) => {
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
     return res.json(buildTeamsWorkspace(actor));
   });
 
   app.post('/api/teams/conversations', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       kind?: TeamsConversationKind;
@@ -775,6 +843,28 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
     const rawMembers = Array.isArray(body.memberIds) ? body.memberIds.filter(Boolean) : [];
     const uniqueMembers = Array.from(new Set([actor.id, ...rawMembers]));
 
+    // Enforce conversation kind permissions by space & role
+    const allowedKindsByActor = (): TeamsConversationKind[] => {
+      if (actor.space === 'learner' || actor.space === 'provider') return ['DM', 'GROUP'];
+      if (actor.space === 'instructor') return ['DM', 'GROUP', 'FORMATION'];
+      if (actor.space === 'intranet' && actor.role === 'EMPLOYEE') return ['DM', 'GROUP', 'PROJECT'];
+      return ['DM', 'GROUP', 'CHANNEL', 'PROJECT', 'ONBOARDING', 'FORMATION'];
+    };
+    if (!allowedKindsByActor().includes(kind)) {
+      return res.status(403).json({
+        error: `Création de canal de type « ${kind} » non autorisée pour votre rôle.`,
+      });
+    }
+
+    const dir = getDirectoryParticipants(actor);
+    const allowedIds = new Set(dir.map((d) => d.userId));
+    const unauthorizedMember = uniqueMembers.find((uid) => !allowedIds.has(uid));
+    if (unauthorizedMember) {
+      return res.status(403).json({
+        error: 'Un ou plusieurs destinataires ne font pas partie de votre annuaire autorisé.',
+      });
+    }
+
     // Reuse existing 1-to-1 DM if already created
     if (kind === 'DM' && uniqueMembers.length === 2) {
       const existingDm = teamsConversations.find(
@@ -788,7 +878,6 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
       }
     }
 
-    const dir = getDirectoryParticipants();
     let resolvedName = body.name?.trim() || '';
     if (kind === 'DM' && !resolvedName) {
       const otherId = uniqueMembers.find((uid) => uid !== actor.id);
@@ -848,8 +937,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   });
 
   app.post('/api/teams/messages', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       conversationId?: string;
@@ -942,8 +1031,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   });
 
   app.post('/api/teams/messages/:id/react', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const msg = teamsMessages.find((m) => m.id === req.params.id);
     if (!msg) return res.status(404).json({ error: 'Message introuvable.' });
@@ -974,8 +1063,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   });
 
   app.post('/api/teams/meetings', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       conversationId?: string;
@@ -1057,8 +1146,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   });
 
   app.patch('/api/teams/meetings/:id/state', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const meeting = teamsMeetings.find((m) => m.id === req.params.id);
     if (!meeting) return res.status(404).json({ error: 'Réunion introuvable.' });
@@ -1167,17 +1256,31 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   });
 
   app.post('/api/teams/docs', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       conversationId?: string;
       title?: string;
       category?: TeamsDocCategory;
       content?: string;
+      sourceFileName?: string;
+      sourceMimeType?: string;
+      sourceSizeBytes?: number;
+      sourceDataUrl?: string;
     };
 
-    if (!body.conversationId || !body.title?.trim()) {
+    const rawFileName = typeof body.sourceFileName === 'string' ? body.sourceFileName.trim() : '';
+    const safeFileName = rawFileName
+      .replace(/[/\\]/g, '_')
+      .replace(/\.\.+/g, '.')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .slice(0, 180);
+
+    const resolvedTitle =
+      body.title?.trim() || (safeFileName ? safeFileName.replace(/\.[^/.]+$/, '').trim() || safeFileName : '');
+
+    if (!body.conversationId || !resolvedTitle) {
       return res.status(400).json({ error: 'Canal et titre du document requis.' });
     }
 
@@ -1186,14 +1289,63 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
       return res.status(403).json({ error: 'Accès refusé.' });
     }
 
+    const allowedCategories: TeamsDocCategory[] = [
+      'COMPTE_RENDU',
+      'PROJET',
+      'COURS_SUPPORT',
+      'DEVOIR_GROUPE',
+      'ONBOARDING',
+    ];
+    if (body.category && !allowedCategories.includes(body.category)) {
+      return res.status(400).json({ error: 'Catégorie de document invalide.' });
+    }
+
+    if (typeof body.content === 'string' && body.content.length > 500_000) {
+      return res.status(400).json({ error: 'Contenu texte trop volumineux (max 500 000 caractères).' });
+    }
+
+    let sourceDataUrl: string | undefined;
+    let sourceMimeType: string | undefined;
+    let sourceSizeBytes: number | undefined;
+    if (safeFileName || body.sourceDataUrl) {
+      if (
+        !safeFileName ||
+        typeof body.sourceDataUrl !== 'string' ||
+        !/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[^,]*)?,/i.test(body.sourceDataUrl)
+      ) {
+        return res.status(400).json({ error: 'Fichier importé invalide.' });
+      }
+      if ((body.sourceSizeBytes || 0) > 5 * 1024 * 1024 || body.sourceDataUrl.length > 7_500_000) {
+        return res.status(400).json({ error: 'Limite de fichier 5 Mo dépassée.' });
+      }
+      sourceDataUrl = body.sourceDataUrl;
+      sourceMimeType =
+        typeof body.sourceMimeType === 'string' && body.sourceMimeType.trim()
+          ? body.sourceMimeType.trim().slice(0, 120)
+          : 'application/octet-stream';
+      sourceSizeBytes = Number(body.sourceSizeBytes) || body.sourceDataUrl.length;
+    }
+
     const nowIso = new Date().toISOString();
     const category: TeamsDocCategory = body.category || (conv.kind === 'FORMATION' ? 'DEVOIR_GROUPE' : 'PROJET');
+    const sizeKb = sourceSizeBytes ? Math.max(1, Math.round(sourceSizeBytes / 1024)) : 0;
+    const resolvedContent =
+      typeof body.content === 'string' && body.content.trim().length > 0
+        ? body.content
+        : safeFileName
+          ? `# ${resolvedTitle}\n\nFichier importé : **${safeFileName}** (${sizeKb} Ko)\n\n## Notes & annotations collaboratives\n\n`
+          : `# ${resolvedTitle}\n\n`;
+
     const doc: TeamsCollabDoc = {
-      id: `tdoc-${Date.now()}`,
+      id: `tdoc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       conversationId: conv.id,
-      title: body.title.trim(),
+      title: resolvedTitle.slice(0, 180),
       category,
-      content: body.content?.trim() || `# ${body.title.trim()}\n\n`,
+      content: resolvedContent,
+      sourceFileName: safeFileName || undefined,
+      sourceMimeType,
+      sourceSizeBytes,
+      sourceDataUrl,
       createdByUserId: actor.id,
       createdByName: actor.name,
       lastEditedByUserId: actor.id,
@@ -1204,8 +1356,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
         {
           id: `ver-${Date.now()}`,
           editorName: actor.name,
-          summary: 'Création du document',
-          contentSnapshot: body.content?.trim() || `# ${body.title.trim()}`,
+          summary: safeFileName ? `Import de ${safeFileName}` : 'Création du document',
+          contentSnapshot: resolvedContent,
           savedAt: nowIso,
         },
       ],
@@ -1220,8 +1372,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   });
 
   app.patch('/api/teams/docs/:id', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const doc = teamsCollabDocs.find((d) => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
@@ -1239,10 +1391,44 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
       homeworkStatus?: TeamsHomeworkStatus;
       homeworkGrade?: string;
       homeworkFeedback?: string;
+      sourceFileName?: string;
+      sourceMimeType?: string;
+      sourceSizeBytes?: number;
+      sourceDataUrl?: string;
     };
 
+    if (typeof body.content === 'string' && body.content.length > 500_000) {
+      return res.status(400).json({ error: 'Contenu texte trop volumineux (max 500 000 caractères).' });
+    }
+
+    if (body.sourceFileName !== undefined || body.sourceDataUrl !== undefined) {
+      const safeFileName = String(body.sourceFileName || '')
+        .trim()
+        .replace(/[/\\]/g, '_')
+        .replace(/\.\.+/g, '.')
+        .replace(/[\u0000-\u001f\u007f]/g, '')
+        .slice(0, 180);
+      if (
+        !safeFileName ||
+        typeof body.sourceDataUrl !== 'string' ||
+        !/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[^,]*)?,/i.test(body.sourceDataUrl)
+      ) {
+        return res.status(400).json({ error: 'Fichier importé invalide.' });
+      }
+      if ((body.sourceSizeBytes || 0) > 5 * 1024 * 1024 || body.sourceDataUrl.length > 7_500_000) {
+        return res.status(400).json({ error: 'Limite de fichier 5 Mo dépassée.' });
+      }
+      doc.sourceFileName = safeFileName;
+      doc.sourceMimeType =
+        typeof body.sourceMimeType === 'string' && body.sourceMimeType.trim()
+          ? body.sourceMimeType.trim().slice(0, 120)
+          : 'application/octet-stream';
+      doc.sourceSizeBytes = Number(body.sourceSizeBytes) || body.sourceDataUrl.length;
+      doc.sourceDataUrl = body.sourceDataUrl;
+    }
+
     const nowIso = new Date().toISOString();
-    if (body.title !== undefined && body.title.trim()) doc.title = body.title.trim();
+    if (body.title !== undefined && body.title.trim()) doc.title = body.title.trim().slice(0, 180);
     if (body.content !== undefined) doc.content = body.content;
     if (body.homeworkStatus !== undefined) doc.homeworkStatus = body.homeworkStatus;
     if (body.homeworkGrade !== undefined) doc.homeworkGrade = body.homeworkGrade.trim() || undefined;
@@ -1267,8 +1453,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
   });
 
   app.post('/api/teams/files', (req: Request, res: Response) => {
-    const actor = getActiveActor(req);
-    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
 
     const body = req.body as {
       conversationId?: string;
@@ -1333,6 +1519,8 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): void
       replaceArr(teamsSharedFiles, data.teamsSharedFiles);
     },
   });
+
+  return { wss };
 }
 
 export function getTeamsCollections() {

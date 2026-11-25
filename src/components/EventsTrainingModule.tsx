@@ -8,14 +8,23 @@ import {
   LayoutGrid,
   List,
   MapPin,
+  MessageSquare,
   Plus,
   Send,
   UserCheck,
   Users,
 } from 'lucide-react';
-import { buildAuthHeaders } from '../lib/authHeaders';
+import { buildAuthHeaders, getSpaceToken } from '../lib/authHeaders';
 import { CalendarView, type CalendarItem } from './CalendarView';
 import { TrainingRequestsRealtimePanel } from './TrainingRequestsRealtimePanel';
+import {
+  ProviderChatPanel,
+  type ProviderChatInitialTarget,
+} from './ProviderChatPanel';
+import {
+  InstructorChatPanel,
+  type InstructorChatInitialTarget,
+} from './InstructorChatPanel';
 import { CompanyLogo, ProfileAvatar } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
@@ -86,8 +95,16 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
   const [reqNotes, setReqNotes] = useState('');
 
   // Events & Training view modes
-  const [eventsView, setEventsView] = useState<'cards' | 'calendar'>('cards');
-  const [trainingView, setTrainingView] = useState<'list' | 'cards' | 'calendar' | 'requests'>('list');
+  const [eventsView, setEventsView] = useState<'cards' | 'calendar' | 'chat'>('cards');
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const [chatTarget, setChatTarget] = useState<ProviderChatInitialTarget | null>(null);
+  const [trainingView, setTrainingView] = useState<
+    'list' | 'cards' | 'calendar' | 'requests' | 'chat'
+  >('list');
+  const [trainerChatUnreadCount, setTrainerChatUnreadCount] = useState(0);
+  const [trainerChatTarget, setTrainerChatTarget] = useState<InstructorChatInitialTarget | null>(
+    null,
+  );
   const [trTitle, setTrTitle] = useState('');
   const [trCategory, setTrCategory] = useState('Management & Leadership');
   const [trInstructor, setTrInstructor] = useState('');
@@ -100,11 +117,17 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
 
   const loadData = useCallback(async () => {
     const hdrs = buildAuthHeaders(activeSpace, false);
-    const [evRes, trRes, offRes] = await Promise.all([
+    const [evRes, trRes, offRes, chatRes, instChatRes] = await Promise.all([
       fetch('/api/platform/events', { headers: hdrs, credentials: 'include' }),
       fetch('/api/platform/trainings', { headers: hdrs, credentials: 'include' }),
       mode === 'events'
         ? fetch('/api/platform/providers/offers', { headers: hdrs, credentials: 'include' })
+        : Promise.resolve(null),
+      mode === 'events'
+        ? fetch('/api/provider-chat/overview', { headers: hdrs, credentials: 'include' })
+        : Promise.resolve(null),
+      mode === 'training'
+        ? fetch('/api/instructor-chat/overview', { headers: hdrs, credentials: 'include' })
         : Promise.resolve(null),
     ]);
     if (evRes.ok) {
@@ -118,6 +141,14 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
     if (offRes && offRes.ok) {
       const d = (await offRes.json()) as { offers: ProviderServiceOffer[] };
       setProviderOffers(d.offers || []);
+    }
+    if (chatRes && chatRes.ok) {
+      const d = (await chatRes.json()) as { unreadTotal?: number };
+      setChatUnreadCount(d.unreadTotal || 0);
+    }
+    if (instChatRes && instChatRes.ok) {
+      const d = (await instChatRes.json()) as { unreadTotal?: number };
+      setTrainerChatUnreadCount(d.unreadTotal || 0);
     }
   }, [activeSpace, mode]);
 
@@ -221,7 +252,8 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
     }
   }
 
-  const canCreateTraining = session?.role === 'OWNER' || session?.role === 'MANAGER';
+  const canCreateTraining =
+    session?.role === 'OWNER' || session?.role === 'DIRECTION' || session?.role === 'MANAGER';
 
   async function handleReschedule(
     item: CalendarItem,
@@ -311,6 +343,23 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
               <Calendar className="w-3.5 h-3.5" />
               Calendrier
             </button>
+            <button
+              type="button"
+              onClick={() => setEventsView('chat')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                eventsView === 'chat'
+                  ? 'bg-amber-50 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300'
+                  : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Messagerie prestataires
+              {chatUnreadCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500 text-gray-950 font-mono tabular-nums text-[10px] font-bold">
+                  {chatUnreadCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -321,7 +370,16 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
           </div>
         )}
 
-        {eventsView === 'calendar' ? (
+        {eventsView === 'chat' ? (
+          <ProviderChatPanel
+            wsToken={getSpaceToken(activeSpace) || ''}
+            wsSpace={activeSpace}
+            authHeaders={buildAuthHeaders(activeSpace, true)}
+            initialTarget={chatTarget}
+            onTargetConsumed={() => setChatTarget(null)}
+            onUnreadChange={setChatUnreadCount}
+          />
+        ) : eventsView === 'calendar' ? (
           <CalendarView
             events={events}
             programs={programs}
@@ -461,7 +519,7 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
                       {offer.category}
                     </span>
                     <span className="font-mono text-xs font-bold text-gray-900 dark:text-gray-100">
-                      {formatFcfa(offer.priceFcfa)}
+                      À partir de {formatFcfa(offer.priceFcfa)}
                     </span>
                   </div>
                   <h4 className="font-semibold text-sm text-gray-900 dark:text-gray-100">{offer.title}</h4>
@@ -474,17 +532,35 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRequestOffer(offer);
-                    setReqGuests(offer.capacityGuests);
-                  }}
-                  className="w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Solliciter / Demander un devis
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRequestOffer(offer);
+                      setReqGuests(offer.capacityGuests);
+                    }}
+                    className="flex-1 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Demander devis
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChatTarget({
+                        targetUserId: offer.providerId,
+                        offerId: offer.id,
+                        eventTitle: offer.title,
+                      });
+                      setEventsView('chat');
+                    }}
+                    title="Discuter en direct avec le prestataire"
+                    className="px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-amber-500" />
+                    Discuter
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -645,6 +721,23 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
             Demandes (Temps réel)
           </button>
+          <button
+            type="button"
+            onClick={() => setTrainingView('chat')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+              trainingView === 'chat'
+                ? 'bg-orange-50 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300'
+                : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-orange-500" />
+            Messagerie Formateurs
+            {trainerChatUnreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white font-mono tabular-nums text-[10px] font-bold">
+                {trainerChatUnreadCount}
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
@@ -655,13 +748,34 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
         </div>
       )}
 
-      {trainingView === 'requests' ? (
+      {trainingView === 'chat' ? (
+        <InstructorChatPanel
+          wsToken={getSpaceToken(activeSpace) || ''}
+          wsSpace={activeSpace}
+          authHeaders={buildAuthHeaders(activeSpace, true)}
+          initialTarget={trainerChatTarget}
+          onTargetConsumed={() => setTrainerChatTarget(null)}
+          contextCourses={programs.map((p) => ({
+            id: p.id,
+            title: p.title,
+            modality: p.modality || 'HYBRIDE',
+            priceFcfa: p.feeFcfa,
+            nextSessionDate: p.nextSession,
+            category: p.category,
+          }))}
+          onUnreadChange={setTrainerChatUnreadCount}
+        />
+      ) : trainingView === 'requests' ? (
         <TrainingRequestsRealtimePanel
           actorSpace={activeSpace}
           actorId={session?.userId}
           actorName={session?.name}
           actorOrgName={organization.name}
           allowCreateRequest={true}
+          onOpenDirectChat={(target) => {
+            setTrainerChatTarget(target);
+            setTrainingView('chat');
+          }}
           onNotify={notify}
         />
       ) : trainingView === 'calendar' ? (

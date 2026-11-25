@@ -18,13 +18,13 @@ import {
   RotateCcw,
   Search,
   Send,
-  Sparkles,
   Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
 import { exportWorkReportPdf } from '../lib/reportPdfExport';
+import { ProfileAvatar } from './ui/MediaAvatar';
 import type { AuthSessionSummary } from './LoginScreen';
 import type {
   OrganizationOption,
@@ -660,17 +660,17 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Total dossiers</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="mt-1 font-display text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
             {data?.stats.total ?? 0}
           </div>
-          <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+          <div className="mt-1 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
             {data?.stats.missionReportsCount ?? 0} mission · {data?.stats.workReportsCount ?? 0} travail
           </div>
         </div>
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">En attente de visa</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+          <div className="mt-1 font-display text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400">
             {data?.stats.submitted ?? 0}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Soumis hiérarchie</div>
@@ -678,7 +678,7 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Brouillons / Révisions</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+          <div className="mt-1 font-display text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400">
             {(data?.stats.drafts ?? 0) + (data?.stats.revisionRequested ?? 0)}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -688,7 +688,7 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Rapports validés</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <div className="mt-1 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {data?.stats.validated ?? 0}
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Prêts pour export PDF</div>
@@ -869,8 +869,9 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
                       </div>
 
                       <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span className="truncate">
-                          {r.authorName} · {r.department}
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <ProfileAvatar src={r.authorAvatarUrl} name={r.authorName} size="xs" />
+                          <span className="truncate">{r.authorName} · {r.department}</span>
                         </span>
                         <span className="font-mono shrink-0">{r.completenessPct}% · {r.wordCount} mots</span>
                       </div>
@@ -907,7 +908,14 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
                       {selectedReport.title}
                     </h3>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                      <span>{selectedReport.authorName} ({selectedReport.authorJobTitle})</span>
+                      <span className="inline-flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <ProfileAvatar
+                          src={selectedReport.authorAvatarUrl}
+                          name={selectedReport.authorName}
+                          size="sm"
+                        />
+                        <span>{selectedReport.authorName} ({selectedReport.authorJobTitle})</span>
+                      </span>
                       <span>{selectedReport.periodLabel}</span>
                       {selectedReport.location && (
                         <span className="inline-flex items-center gap-1">
@@ -1270,7 +1278,7 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
                   onClick={handleAssembleExecutiveSummary}
                   className="min-h-[36px] px-3 py-1.5 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Layers className="w-3.5 h-3.5" />
                   Assembler synthèse
                 </button>
               </div>

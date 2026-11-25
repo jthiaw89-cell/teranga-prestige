@@ -964,7 +964,7 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
             <span>Volume brut prestations</span>
             <TrendingUp className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-lg sm:text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-lg sm:text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {formatFcfa(kpis.grossVolumeFcfa)}
           </p>
           <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
@@ -977,7 +977,7 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
             <span>Commissions plateforme</span>
             <BadgePercent className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="mt-2 text-lg sm:text-xl font-bold font-mono tabular-nums text-blue-700 dark:text-blue-300">
+          <p className="mt-2 font-display text-lg sm:text-xl font-bold tabular-nums text-blue-700 dark:text-blue-300">
             {formatFcfa(kpis.totalCommissionFcfa)}
           </p>
           <p className="text-[11px] text-blue-700/80 dark:text-blue-300/80 mt-0.5">
@@ -990,7 +990,7 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
             <span>À valider / prélever</span>
             <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 text-lg sm:text-xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">
+          <p className="mt-2 font-display text-lg sm:text-xl font-bold tabular-nums text-amber-700 dark:text-amber-300">
             {formatFcfa(kpis.pendingValidationFcfa)}
           </p>
           <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 mt-0.5">
@@ -1003,7 +1003,7 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
             <span>Encaissées & soldées</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 text-lg sm:text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+          <p className="mt-2 font-display text-lg sm:text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
             {formatFcfa(kpis.collectedOrSettledFcfa)}
           </p>
           <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5">
@@ -1016,7 +1016,7 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
             <span>Net partenaires</span>
             <Wallet className="w-4 h-4 text-purple-600 dark:text-purple-400" />
           </div>
-          <p className="mt-2 text-lg sm:text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-2 font-display text-lg sm:text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {formatFcfa(kpis.netPartnerTotalFcfa)}
           </p>
           <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
@@ -1953,11 +1953,11 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
                   </div>
 
                   <div className="text-right shrink-0">
-                    <div className="text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                    <div className="font-display text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400">
                       {rule.ratePercent}%
                     </div>
                     {rule.fixedFeeFcfa > 0 && (
-                      <div className="text-[11px] font-mono text-gray-500 dark:text-gray-400">
+                      <div className="text-[11px] tabular-nums text-gray-500 dark:text-gray-400">
                         + {formatFcfa(rule.fixedFeeFcfa)}
                       </div>
                     )}
@@ -2064,7 +2064,7 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
 
                 <div className="text-right">
                   <div className="text-xs text-gray-400">Taux effectif</div>
-                  <div className="text-xl font-bold font-mono text-blue-600 dark:text-blue-400">
+                  <div className="font-display text-xl font-bold tabular-nums text-blue-600 dark:text-blue-400">
                     {p.effectiveRatePercent}%
                   </div>
                 </div>
@@ -2073,7 +2073,7 @@ export const SuperadminCommissionsTab: React.FC<Props> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-gray-100 dark:border-gray-800 text-xs">
                 <div>
                   <span className="text-[11px] text-gray-400 block">Opérations</span>
-                  <span className="font-mono font-bold text-gray-900 dark:text-gray-100">
+                  <span className="tabular-nums font-bold text-gray-900 dark:text-gray-100">
                     {p.transactionsCount}
                   </span>
                 </div>

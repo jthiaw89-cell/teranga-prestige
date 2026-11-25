@@ -294,11 +294,18 @@ export interface InstructorEnrollment {
   enrolledAt: string;
 }
 
-export type ProviderOfferStatus = 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
+export type ProviderOfferStatus =
+  | 'PUBLISHED'
+  | 'PENDING_VALIDATION'
+  | 'DRAFT'
+  | 'REJECTED'
+  | 'ARCHIVED';
 export type ProviderRequestStage =
+  | 'RECUE_ORGANISATEUR'
   | 'NOUVELLE_DEMANDE'
   | 'EN_ETUDE'
   | 'DEVIS_ENVOYE'
+  | 'DEVIS_FINAL_CLIENT'
   | 'COMMANDE_CONFIRMEE'
   | 'FACTURE_EMISE'
   | 'PAYEE'
@@ -327,13 +334,38 @@ export interface ProviderServiceOffer {
   includedServices: ProviderIncludedService[];
   images: string[];
   status: ProviderOfferStatus;
+  submittedAt?: string;
+  validatedAt?: string;
+  validatedByName?: string;
+  rejectionReason?: string;
   requestsCount: number;
   createdAt: string;
   updatedAt: string;
 }
 
+export interface ProviderQuoteLineItem {
+  id: string;
+  label: string;
+  details?: string;
+  quantity: number;
+  unitPriceFcfa: number;
+  totalFcfa: number;
+}
+
+export interface ProviderScheduleStep {
+  id: string;
+  timeSlot: string;
+  phaseLabel: string;
+  title: string;
+  ownerRole: string;
+  tasks: string;
+  checkpoint: string;
+}
+
 export interface ProviderServiceRequest {
   id: string;
+  requestReference?: string;
+  source?: 'VITRINE_CLIENT' | 'ORGANIZER_INTERNAL' | 'PROVIDER_MANUAL';
   providerId: string;
   requesterUserId?: string;
   requesterOrgId?: string;
@@ -343,16 +375,30 @@ export interface ProviderServiceRequest {
   clientName: string;
   clientCompany: string;
   clientEmail: string;
+  clientPhone?: string;
   eventType: string;
   eventDate: string;
   eventLocation: string;
   guestCount: number;
   notes: string;
   stage: ProviderRequestStage;
+  forwardedToProviderAt?: string;
+  forwardedByName?: string;
+  organizerInstruction?: string;
   quoteNumber?: string;
   orderNumber?: string;
   invoiceNumber?: string;
   amountFcfa: number;
+  providerTotalFcfa?: number;
+  commissionRatePercent?: number;
+  commissionAmountFcfa?: number;
+  finalClientTotalFcfa?: number;
+  finalQuoteNumber?: string;
+  finalQuoteSentAt?: string;
+  finalQuoteSentByName?: string;
+  finalQuoteNotes?: string;
+  quoteItems?: ProviderQuoteLineItem[];
+  schedulePlan?: ProviderScheduleStep[];
   createdAt: string;
   updatedAt: string;
 }
@@ -1978,7 +2024,8 @@ export const store: InMemoryStore = {
         },
       ],
       images: ['/src/assets/images/service_decor_scenographie_1794941483444.jpg'],
-      status: 'DRAFT',
+      status: 'PENDING_VALIDATION',
+      submittedAt: '2026-11-17T08:00:00Z',
       requestsCount: 1,
       createdAt: '2026-11-08T14:00:00Z',
       updatedAt: '2026-11-17T08:00:00Z',
@@ -2036,8 +2083,10 @@ export const store: InMemoryStore = {
     },
     {
       id: 'req-2',
+      requestReference: 'DEM-EVT-2026-019',
+      source: 'ORGANIZER_INTERNAL',
       providerId: 'prov-1',
-      requesterUserId: 'int-u-1',
+      requesterUserId: 'int-u-2',
       requesterOrgId: 'tpd-demo-intranet',
       offerId: 'po-1',
       offerTitle: 'Sonorisation complète, Régie & Animation DJ pour Gala / Conférence',
@@ -2045,14 +2094,36 @@ export const store: InMemoryStore = {
       clientName: 'M. Abdoulaye Ndiaye',
       clientCompany: 'Sonatel Business SA',
       clientEmail: 'a.ndiaye@sonatel.sn',
+      clientPhone: '+221 77 645 12 00',
       eventType: 'Séminaire Innovation & Soirée Collaborateurs',
       eventDate: '2026-12-05',
       eventLocation: 'Radisson Blu Sea Plaza, Dakar',
       guestCount: 180,
       notes: 'Besoin de 4 micros HF pour la table ronde le matin + DJ Set de 20h à 01h.',
       stage: 'DEVIS_ENVOYE',
+      forwardedToProviderAt: '2026-11-14T11:00:00Z',
+      forwardedByName: 'Fatou Binetou Sarr',
       quoteNumber: 'DEV-PRV-2026-019',
       amountFcfa: 295000,
+      providerTotalFcfa: 295000,
+      quoteItems: [
+        {
+          id: 'qi-seed-201',
+          label: 'Système Sonorisation Façade & 4 Micros HF Conférence',
+          details: 'Installation, balance et ingénieur son matinée',
+          quantity: 1,
+          unitPriceFcfa: 165000,
+          totalFcfa: 165000,
+        },
+        {
+          id: 'qi-seed-202',
+          label: 'Animation DJ Set & Éclairage Ambiance Soirée (20h–01h)',
+          details: 'Régie DJ complète, jeux de lumière LED',
+          quantity: 1,
+          unitPriceFcfa: 130000,
+          totalFcfa: 130000,
+        },
+      ],
       createdAt: '2026-11-14T10:15:00Z',
       updatedAt: '2026-11-15T16:40:00Z',
     },
@@ -2102,6 +2173,30 @@ export const store: InMemoryStore = {
       amountFcfa: 680000,
       createdAt: '2026-10-28T14:00:00Z',
       updatedAt: '2026-11-11T09:45:00Z',
+    },
+    {
+      id: 'req-6',
+      requestReference: 'DEM-EVT-2026-021',
+      source: 'VITRINE_CLIENT',
+      providerId: 'prov-1',
+      requesterUserId: 'int-u-2',
+      requesterOrgId: 'tpd-demo-intranet',
+      offerId: 'po-2',
+      offerTitle: 'Traiteur Prestige — Cocktail Dînatoire & Banquet Corporate',
+      category: 'Traiteur & Gastronomie',
+      clientName: 'Mme Aïssatou Mbaye',
+      clientCompany: 'Wave Digital Finance Sénégal',
+      clientEmail: 'aissatou.mbaye@wave-demo.sn',
+      clientPhone: '+221 77 812 45 90',
+      eventType: 'Soirée Annuelle Partenaires FinTech',
+      eventDate: '2026-12-28',
+      eventLocation: 'Terrou-Bi, Dakar',
+      guestCount: 180,
+      notes: 'Cocktail dînatoire 18 pièces + animation culinaire live, accueil dès 19h.',
+      stage: 'RECUE_ORGANISATEUR',
+      amountFcfa: 850000,
+      createdAt: '2026-11-18T09:15:00Z',
+      updatedAt: '2026-11-18T09:15:00Z',
     },
     {
       id: 'req-5',

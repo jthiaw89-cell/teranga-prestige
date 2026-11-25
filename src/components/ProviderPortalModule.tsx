@@ -10,18 +10,22 @@ import {
   Edit3,
   Eye,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
   Globe,
   LayoutGrid,
   List,
+  Loader2,
   Lock,
   LogOut,
   MapPin,
+  MessageSquare,
   Plus,
   Printer,
   RefreshCw,
   Search,
   Send,
+  SlidersHorizontal,
   Trash2,
   TrendingUp,
   Users,
@@ -32,9 +36,12 @@ import serviceTraiteurImg from '../assets/images/service_traiteur_gala_179494148
 import serviceDjImg from '../assets/images/service_dj_sonorisation_1794941483737.jpg';
 import serviceDecorImg from '../assets/images/service_decor_scenographie_1794941483444.jpg';
 import type {
+  ProviderIncludedService,
   ProviderOfferStatus,
   ProviderProfile,
+  ProviderQuoteLineItem,
   ProviderRequestStage,
+  ProviderScheduleStep,
   ProviderServiceOffer,
   ProviderServiceRequest,
 } from '../types';
@@ -43,6 +50,14 @@ import {
   ProviderOfferWizard,
   type ProviderOfferDraft,
 } from './ProviderOfferWizard';
+import {
+  ProviderAiCopilotPanel,
+  type ProviderAiCopilotMode,
+} from './ProviderAiCopilotPanel';
+import {
+  ProviderChatPanel,
+  type ProviderChatInitialTarget,
+} from './ProviderChatPanel';
 import { CompanyLogo, CompactImageUploader } from './ui/MediaAvatar';
 
 const BUNDLED_COVER_MAP: Record<string, string> = {
@@ -58,12 +73,20 @@ function resolveCover(url?: string): string {
 
 const OFFER_STATUS_META: Record<ProviderOfferStatus, { label: string; className: string }> = {
   PUBLISHED: {
-    label: 'Publiée',
+    label: 'Publiée sur Vitrine',
     className: 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300',
+  },
+  PENDING_VALIDATION: {
+    label: 'En attente de validation',
+    className: 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300',
   },
   DRAFT: {
     label: 'Brouillon',
     className: 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
+  },
+  REJECTED: {
+    label: 'À corriger / Refusée',
+    className: 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300',
   },
   ARCHIVED: {
     label: 'Archivée',
@@ -72,6 +95,10 @@ const OFFER_STATUS_META: Record<ProviderOfferStatus, { label: string; className:
 };
 
 const REQUEST_STAGE_META: Record<ProviderRequestStage, { label: string; className: string }> = {
+  RECUE_ORGANISATEUR: {
+    label: 'Reçue Responsable Événementiel',
+    className: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
+  },
   NOUVELLE_DEMANDE: {
     label: 'Nouvelle demande',
     className: 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300',
@@ -81,8 +108,12 @@ const REQUEST_STAGE_META: Record<ProviderRequestStage, { label: string; classNam
     className: 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300',
   },
   DEVIS_ENVOYE: {
-    label: 'Devis envoyé',
+    label: 'Devis envoyé au Resp. Événementiel',
     className: 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
+  },
+  DEVIS_FINAL_CLIENT: {
+    label: 'Devis final envoyé au client',
+    className: 'bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300',
   },
   COMMANDE_CONFIRMEE: {
     label: 'Commande confirmée',
@@ -120,9 +151,14 @@ export const ProviderPortalModule: React.FC = () => {
   const [loading, setLoading] = useState(false);
 
   // Dashboard tabs & filters
-  const [activeTab, setActiveTab] = useState<'offers' | 'requests' | 'missions' | 'wizard'>(
-    'offers',
-  );
+  const [activeTab, setActiveTab] = useState<
+    'offers' | 'requests' | 'missions' | 'wizard' | 'ai_copilot' | 'chat'
+  >('offers');
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const [chatTarget, setChatTarget] = useState<ProviderChatInitialTarget | null>(null);
+  const [aiCopilotMode, setAiCopilotMode] = useState<ProviderAiCopilotMode>('quote');
+  const [aiCopilotOfferId, setAiCopilotOfferId] = useState<string | undefined>(undefined);
+  const [aiCopilotRequestId, setAiCopilotRequestId] = useState<string | undefined>(undefined);
   const [viewLayout, setViewLayout] = useState<'table' | 'cards'>('table');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -131,6 +167,7 @@ export const ProviderPortalModule: React.FC = () => {
 
   // Action states
   const [editingOffer, setEditingOffer] = useState<ProviderServiceOffer | null>(null);
+  const [wizardAiMode, setWizardAiMode] = useState(false);
   const [savingOffer, setSavingOffer] = useState(false);
   const [previewOffer, setPreviewOffer] = useState<ProviderServiceOffer | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -140,28 +177,58 @@ export const ProviderPortalModule: React.FC = () => {
   const [quoteDraftReq, setQuoteDraftReq] = useState<ProviderServiceRequest | null>(null);
   const [quoteAmount, setQuoteAmount] = useState<number>(0);
   const [quoteNotes, setQuoteNotes] = useState<string>('');
+  const [quoteItems, setQuoteItems] = useState<ProviderQuoteLineItem[]>([]);
+  const [quoteAiInstruction, setQuoteAiInstruction] = useState<string>('');
+  const [quoteAiLoading, setQuoteAiLoading] = useState<boolean>(false);
+  const [quoteAiError, setQuoteAiError] = useState<string>('');
   const [documentPreviewReq, setDocumentPreviewReq] = useState<ProviderServiceRequest | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
 
   const authHeaders = useMemo<Record<string, string>>(() => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Active-Space': 'provider',
+    };
     if (token) headers.Authorization = `Bearer ${token}`;
     return headers;
   }, [token]);
 
   const loadDashboard = useCallback(async (activeToken?: string | null) => {
-    const hdrs: Record<string, string> = {};
+    const hdrs: Record<string, string> = { 'X-Active-Space': 'provider' };
     if (activeToken) hdrs.Authorization = `Bearer ${activeToken}`;
-    const res = await fetch('/api/provider/dashboard', { headers: hdrs, credentials: 'include' });
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      provider: ProviderProfile;
-      offers: ProviderServiceOffer[];
-      requests: ProviderServiceRequest[];
-    };
-    setProvider(data.provider);
-    setOffers(data.offers || []);
-    setRequests(data.requests || []);
+    const [res, chatRes] = await Promise.all([
+      fetch('/api/provider/dashboard', { headers: hdrs, credentials: 'include' }),
+      fetch('/api/provider-chat/overview', { headers: hdrs, credentials: 'include' }),
+    ]);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        provider: ProviderProfile;
+        offers: ProviderServiceOffer[];
+        requests: ProviderServiceRequest[];
+      };
+      setProvider(data.provider);
+      setOffers(data.offers || []);
+      setRequests(data.requests || []);
+    }
+    if (chatRes.ok) {
+      const chatData = (await chatRes.json()) as { unreadTotal?: number };
+      setChatUnreadCount(chatData.unreadTotal || 0);
+    }
+  }, []);
+
+  const openOrganizerChat = useCallback((reqItem?: ProviderServiceRequest) => {
+    if (reqItem) {
+      setChatTarget({
+        targetUserId: reqItem.requesterUserId || 'int-u-2',
+        requestId: reqItem.id,
+        offerId: reqItem.offerId,
+        eventTitle: `${reqItem.eventType} — ${reqItem.clientCompany}`,
+        eventDate: reqItem.eventDate,
+      });
+    } else {
+      setChatTarget(null);
+    }
+    setActiveTab('chat');
   }, []);
 
   useEffect(() => {
@@ -260,11 +327,19 @@ export const ProviderPortalModule: React.FC = () => {
 
   function openCreateWizard() {
     setEditingOffer(null);
+    setWizardAiMode(false);
+    setActiveTab('wizard');
+  }
+
+  function openCreateAiWizard() {
+    setEditingOffer(null);
+    setWizardAiMode(true);
     setActiveTab('wizard');
   }
 
   function openEditWizard(offer: ProviderServiceOffer) {
     setEditingOffer(offer);
+    setWizardAiMode(false);
     setActiveTab('wizard');
   }
 
@@ -273,11 +348,12 @@ export const ProviderPortalModule: React.FC = () => {
     try {
       const endpoint = draft.id ? `/api/provider/offers/${draft.id}` : '/api/provider/offers';
       const method = draft.id ? 'PUT' : 'POST';
+      const submittedStatus = targetStatus === 'DRAFT' ? 'DRAFT' : 'PENDING_VALIDATION';
       const res = await fetch(endpoint, {
         method,
         headers: authHeaders,
         credentials: 'include',
-        body: JSON.stringify({ ...draft, status: targetStatus }),
+        body: JSON.stringify({ ...draft, status: submittedStatus }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -288,8 +364,8 @@ export const ProviderPortalModule: React.FC = () => {
       setEditingOffer(null);
       setActiveTab('offers');
       setFeedbackBanner(
-        targetStatus === 'PUBLISHED'
-          ? `Votre prestation « ${data.offer.title} » est publiée sur la plateforme.`
+        submittedStatus === 'PENDING_VALIDATION'
+          ? `Votre prestation « ${data.offer.title} » a été soumise au Responsable Événementiel pour validation et publication sur le site vitrine.`
           : `Votre prestation « ${data.offer.title} » a été enregistrée en brouillon.`,
       );
     } finally {
@@ -304,12 +380,16 @@ export const ProviderPortalModule: React.FC = () => {
       credentials: 'include',
       body: JSON.stringify({ status }),
     });
-    if (!res.ok) return;
-    const data = (await res.json()) as { offer: ProviderServiceOffer };
-    setOffers((prev) => prev.map((o) => (o.id === data.offer.id ? data.offer : o)));
+    const data = (await res.json()) as { offer?: ProviderServiceOffer; error?: string };
+    if (!res.ok || !data.offer) {
+      setFeedbackBanner(data.error || 'Mise à jour du statut impossible.');
+      return;
+    }
+    const updatedOffer = data.offer;
+    setOffers((prev) => prev.map((o) => (o.id === updatedOffer.id ? updatedOffer : o)));
     setFeedbackBanner(
-      status === 'PUBLISHED'
-        ? `« ${offer.title} » publiée dans le catalogue.`
+      status === 'PENDING_VALIDATION'
+        ? `« ${offer.title} » soumise au Responsable Événementiel pour validation Vitrine.`
         : status === 'DRAFT'
         ? `« ${offer.title} » repassée en brouillon.`
         : `« ${offer.title} » archivée.`,
@@ -345,6 +425,8 @@ export const ProviderPortalModule: React.FC = () => {
     stage: ProviderRequestStage,
     customAmount?: number,
     customNotes?: string,
+    customQuoteItems?: ProviderQuoteLineItem[],
+    customSchedulePlan?: ProviderScheduleStep[],
   ) {
     const res = await fetch(`/api/provider/requests/${requestId}/stage`, {
       method: 'PATCH',
@@ -354,15 +436,215 @@ export const ProviderPortalModule: React.FC = () => {
         stage,
         ...(typeof customAmount === 'number' ? { amountFcfa: customAmount } : {}),
         ...(customNotes !== undefined ? { notes: customNotes } : {}),
+        ...(Array.isArray(customQuoteItems) ? { quoteItems: customQuoteItems } : {}),
+        ...(Array.isArray(customSchedulePlan) ? { schedulePlan: customSchedulePlan } : {}),
       }),
     });
-    if (!res.ok) return;
-    const data = (await res.json()) as { request: ProviderServiceRequest };
-    setRequests((prev) => prev.map((r) => (r.id === data.request.id ? data.request : r)));
+    const data = (await res.json()) as { request?: ProviderServiceRequest; error?: string };
+    if (!res.ok || !data.request) {
+      setFeedbackBanner(data.error || 'Impossible de mettre à jour le dossier.');
+      return;
+    }
+    const updatedReq = data.request;
+    setRequests((prev) => prev.map((r) => (r.id === updatedReq.id ? updatedReq : r)));
     setQuoteDraftReq(null);
     setFeedbackBanner(
-      `Demande de ${data.request.clientCompany} mise à jour : ${REQUEST_STAGE_META[stage].label}.`,
+      stage === 'DEVIS_ENVOYE'
+        ? `Devis détaillé (${formatFcfa(updatedReq.providerTotalFcfa || updatedReq.amountFcfa)}) transmis au Responsable Événementiel.`
+        : `Dossier ${updatedReq.clientCompany} mis à jour : ${REQUEST_STAGE_META[stage].label}.`,
     );
+  }
+
+  function openAiCopilot(
+    mode: ProviderAiCopilotMode,
+    opts?: { offerId?: string; requestId?: string },
+  ) {
+    setAiCopilotMode(mode);
+    setAiCopilotOfferId(opts?.offerId);
+    setAiCopilotRequestId(opts?.requestId);
+    setActiveTab('ai_copilot');
+  }
+
+  function openQuoteModal(reqItem: ProviderServiceRequest) {
+    setQuoteDraftReq(reqItem);
+    setQuoteNotes(reqItem.notes);
+    setQuoteAiInstruction('');
+    setQuoteAiError('');
+
+    if (reqItem.quoteItems && reqItem.quoteItems.length > 0) {
+      const copied = reqItem.quoteItems.map((i) => ({ ...i }));
+      setQuoteItems(copied);
+      setQuoteAmount(copied.reduce((s, i) => s + i.totalFcfa, 0));
+      return;
+    }
+
+    const matchedOffer = offers.find((o) => o.id === reqItem.offerId);
+    const baseTotal = Math.max(0, Math.round(reqItem.providerTotalFcfa || reqItem.amountFcfa || matchedOffer?.priceFcfa || 0));
+    if (matchedOffer && matchedOffer.includedServices.length > 0 && baseTotal > 0) {
+      const count = matchedOffer.includedServices.length;
+      const each = Math.round(baseTotal / count);
+      const initialLines: ProviderQuoteLineItem[] = matchedOffer.includedServices.map((svc, idx) => {
+        const isLast = idx === count - 1;
+        const linePrice = isLast ? Math.max(0, baseTotal - each * (count - 1)) : each;
+        return {
+          id: `qi-${Date.now()}-${idx + 1}`,
+          label: svc.name,
+          details: svc.details,
+          quantity: 1,
+          unitPriceFcfa: linePrice,
+          totalFcfa: linePrice,
+        };
+      });
+      setQuoteItems(initialLines);
+      setQuoteAmount(initialLines.reduce((s, i) => s + i.totalFcfa, 0));
+      return;
+    }
+
+    const fallbackLine: ProviderQuoteLineItem = {
+      id: `qi-${Date.now()}-1`,
+      label: reqItem.offerTitle,
+      details: `${reqItem.eventType} — ${reqItem.guestCount} invités`,
+      quantity: 1,
+      unitPriceFcfa: baseTotal,
+      totalFcfa: baseTotal,
+    };
+    setQuoteItems([fallbackLine]);
+    setQuoteAmount(baseTotal);
+  }
+
+  async function handleGenerateModalQuoteWithAi() {
+    if (!quoteDraftReq) return;
+    setQuoteAiError('');
+    setQuoteAiLoading(true);
+    try {
+      const matchedOffer = offers.find((o) => o.id === quoteDraftReq.offerId);
+      const res = await fetch('/api/ai/provider-quote', {
+        method: 'POST',
+        headers: authHeaders,
+        credentials: 'include',
+        body: JSON.stringify({
+          offerTitle: quoteDraftReq.offerTitle,
+          offerCategory: quoteDraftReq.category,
+          basePriceFcfa: matchedOffer?.priceFcfa || quoteDraftReq.amountFcfa,
+          includedServices: matchedOffer?.includedServices || [],
+          clientCompany: quoteDraftReq.clientCompany,
+          clientName: quoteDraftReq.clientName,
+          eventType: quoteDraftReq.eventType,
+          eventDate: quoteDraftReq.eventDate,
+          eventLocation: quoteDraftReq.eventLocation,
+          guestCount: quoteDraftReq.guestCount,
+          notes: quoteDraftReq.notes,
+          extraInstructions: quoteAiInstruction,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQuoteAiError(data.error || 'Impossible de formuler le devis avec l’IA.');
+        return;
+      }
+      const q = data.quote as {
+        lineItems: ProviderQuoteLineItem[];
+        recommendedTotalFcfa: number;
+        paymentTerms: string;
+        logisticsConditions: string;
+        quoteNotes: string;
+      };
+      setQuoteItems(q.lineItems);
+      setQuoteAmount(q.recommendedTotalFcfa);
+      setQuoteNotes(
+        [
+          q.quoteNotes,
+          `Règlement : ${q.paymentTerms}`,
+          q.logisticsConditions ? `Logistique : ${q.logisticsConditions}` : '',
+        ]
+          .filter(Boolean)
+          .join(' | '),
+      );
+    } catch {
+      setQuoteAiError('Erreur réseau lors du chiffrage IA.');
+    } finally {
+      setQuoteAiLoading(false);
+    }
+  }
+
+  async function handleApplyOfferDescription(
+    offerId: string,
+    patch: { description: string; includedServices: ProviderIncludedService[] },
+  ) {
+    const existing = offers.find((o) => o.id === offerId);
+    if (!existing) throw new Error('Prestation introuvable.');
+    const res = await fetch(`/api/provider/offers/${offerId}`, {
+      method: 'PUT',
+      headers: authHeaders,
+      credentials: 'include',
+      body: JSON.stringify({
+        title: existing.title,
+        category: existing.category,
+        priceFcfa: existing.priceFcfa,
+        referencePriceFcfa: existing.referencePriceFcfa,
+        locationZone: existing.locationZone,
+        capacityGuests: existing.capacityGuests,
+        images: existing.images,
+        status: existing.status,
+        description: patch.description,
+        includedServices: patch.includedServices,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Mise à jour impossible.');
+    setOffers((prev) => prev.map((o) => (o.id === offerId ? data.offer : o)));
+    setFeedbackBanner(`Description & services de « ${existing.title} » mis à jour par l’IA.`);
+  }
+
+  async function handleSavePlanningEntry(payload: {
+    title: string;
+    description: string;
+    date: string;
+    startHour: number;
+    durationHours: number;
+    location: string;
+    requestId?: string;
+    schedulePlan: ProviderScheduleStep[];
+  }) {
+    const res = await fetch('/api/planning', {
+      method: 'POST',
+      headers: authHeaders,
+      credentials: 'include',
+      body: JSON.stringify({
+        title: payload.title,
+        description: payload.description,
+        type: 'PRESTATION',
+        status: 'PLANIFIE',
+        date: payload.date,
+        startHour: payload.startHour,
+        durationHours: payload.durationHours,
+        location: payload.location,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Impossible d’enregistrer le planning.');
+
+    if (payload.requestId) {
+      const targetReq = requests.find((r) => r.id === payload.requestId);
+      if (targetReq) {
+        const reqRes = await fetch(`/api/provider/requests/${payload.requestId}/stage`, {
+          method: 'PATCH',
+          headers: authHeaders,
+          credentials: 'include',
+          body: JSON.stringify({
+            stage: targetReq.stage,
+            schedulePlan: payload.schedulePlan,
+          }),
+        });
+        if (reqRes.ok) {
+          const reqData = (await reqRes.json()) as { request: ProviderServiceRequest };
+          setRequests((prev) =>
+            prev.map((r) => (r.id === reqData.request.id ? reqData.request : r)),
+          );
+        }
+      }
+    }
+    setFeedbackBanner(`Planning optimisé ajouté à votre agenda (${payload.date}).`);
   }
 
   async function handleSimulateIncomingRequest() {
@@ -454,14 +736,17 @@ export const ProviderPortalModule: React.FC = () => {
     (r) => r.stage === 'NOUVELLE_DEMANDE' || r.stage === 'EN_ETUDE',
   ).length;
   const quotesAndOrdersCount = requests.filter(
-    (r) => r.stage === 'DEVIS_ENVOYE' || r.stage === 'COMMANDE_CONFIRMEE',
+    (r) =>
+      r.stage === 'DEVIS_ENVOYE' ||
+      r.stage === 'DEVIS_FINAL_CLIENT' ||
+      r.stage === 'COMMANDE_CONFIRMEE',
   ).length;
   const invoicedAndPaidTotal = requests
     .filter((r) => r.stage === 'FACTURE_EMISE' || r.stage === 'PAYEE')
-    .reduce((sum, r) => sum + r.amountFcfa, 0);
+    .reduce((sum, r) => sum + (r.providerTotalFcfa || r.amountFcfa), 0);
   const pipelineTotal = requests
     .filter((r) => r.stage !== 'REFUSEE')
-    .reduce((sum, r) => sum + r.amountFcfa, 0);
+    .reduce((sum, r) => sum + (r.providerTotalFcfa || r.amountFcfa), 0);
 
   const filteredOffers = offers.filter((o) => {
     const matchQ =
@@ -479,7 +764,8 @@ export const ProviderPortalModule: React.FC = () => {
       !searchQuery.trim() ||
       r.clientCompany.toLowerCase().includes(searchQuery.toLowerCase()) ||
       r.eventType.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      r.offerTitle.toLowerCase().includes(searchQuery.toLowerCase());
+      r.offerTitle.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (r.requestReference || '').toLowerCase().includes(searchQuery.toLowerCase());
     return matchStage && matchQ;
   });
 
@@ -487,7 +773,8 @@ export const ProviderPortalModule: React.FC = () => {
     (r) =>
       r.stage === 'COMMANDE_CONFIRMEE' ||
       r.stage === 'FACTURE_EMISE' ||
-      r.stage === 'DEVIS_ENVOYE',
+      r.stage === 'DEVIS_ENVOYE' ||
+      r.stage === 'DEVIS_FINAL_CLIENT',
   );
 
   return (
@@ -520,6 +807,14 @@ export const ProviderPortalModule: React.FC = () => {
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Temps réel
+            </button>
+            <button
+              type="button"
+              onClick={openCreateAiWizard}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-xs font-bold shadow-sm transition whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              Créer avec l’IA
             </button>
             <button
               type="button"
@@ -590,7 +885,7 @@ export const ProviderPortalModule: React.FC = () => {
             <TrendingUp className="h-4 w-4 text-green-500" />
           </div>
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Mes prestations</h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {offers.length}
           </p>
           <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1">
@@ -603,12 +898,12 @@ export const ProviderPortalModule: React.FC = () => {
             <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
               <ClipboardList className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             </div>
-            <span className="text-xs font-mono font-semibold text-blue-600">
+            <span className="text-xs tabular-nums font-semibold text-blue-600">
               {requests.length} total
             </span>
           </div>
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Demandes à traiter</h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {activeRequestsCount}
           </p>
         </div>
@@ -623,7 +918,7 @@ export const ProviderPortalModule: React.FC = () => {
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">
             Devis & Commandes
           </h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {quotesAndOrdersCount}
           </p>
           <p className="text-xs text-purple-600 dark:text-purple-400 mt-1">
@@ -636,10 +931,10 @@ export const ProviderPortalModule: React.FC = () => {
             <div className="p-2 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg">
               <CreditCard className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <span className="text-xs font-mono font-semibold text-emerald-600">FCFA</span>
+            <span className="text-xs font-semibold text-emerald-600">FCFA</span>
           </div>
           <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Factures & Revenus</h3>
-          <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {new Intl.NumberFormat('fr-FR').format(invoicedAndPaidTotal)}
           </p>
         </div>
@@ -691,6 +986,35 @@ export const ProviderPortalModule: React.FC = () => {
             }`}
           >
             {editingOffer ? `Éditer : ${editingOffer.title}` : '+ Créer une offre (4 étapes)'}
+          </button>
+          <button
+            type="button"
+            onClick={() => openAiCopilot('quote')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition ${
+              activeTab === 'ai_copilot'
+                ? 'bg-amber-400 text-gray-950 font-bold border border-amber-500 shadow-sm'
+                : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+            }`}
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            Assistant IA Devis & Planning
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('chat')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition ${
+              activeTab === 'chat'
+                ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 font-bold border border-gray-900 dark:border-amber-400 shadow-sm'
+                : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            Messagerie organisateurs
+            {chatUnreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-gray-950 font-mono tabular-nums text-[10px] font-bold">
+                {chatUnreadCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -761,8 +1085,10 @@ export const ProviderPortalModule: React.FC = () => {
                 className="px-3 py-1.5 text-xs font-semibold border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 rounded-lg"
               >
                 <option value="ALL">Tous statuts</option>
-                <option value="PUBLISHED">Publiées</option>
+                <option value="PUBLISHED">Publiées sur Vitrine</option>
+                <option value="PENDING_VALIDATION">En attente validation</option>
                 <option value="DRAFT">Brouillons</option>
+                <option value="REJECTED">À corriger</option>
                 <option value="ARCHIVED">Archivées</option>
               </select>
             </div>
@@ -791,7 +1117,7 @@ export const ProviderPortalModule: React.FC = () => {
                     <tr>
                       <th className="py-3 px-4">Prestation & Catégorie</th>
                       <th className="py-3 px-4">Zone & Capacité</th>
-                      <th className="py-3 px-4">Tarif</th>
+                      <th className="py-3 px-4">Tarif de départ</th>
                       <th className="py-3 px-4">Demandes</th>
                       <th className="py-3 px-4">Statut</th>
                       <th className="py-3 px-4 text-right">Actions</th>
@@ -835,7 +1161,7 @@ export const ProviderPortalModule: React.FC = () => {
                           </td>
 
                           <td className="py-3.5 px-4 font-mono text-xs font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                            {formatFcfa(offer.priceFcfa)}
+                            À partir de {formatFcfa(offer.priceFcfa)}
                             {offer.referencePriceFcfa && offer.referencePriceFcfa > offer.priceFcfa && (
                               <div className="text-[10px] font-normal line-through text-gray-400">
                                 {formatFcfa(offer.referencePriceFcfa)}
@@ -851,6 +1177,11 @@ export const ProviderPortalModule: React.FC = () => {
                             <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${st.className}`}>
                               {st.label}
                             </span>
+                            {offer.status === 'REJECTED' && offer.rejectionReason && (
+                              <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 max-w-[180px]">
+                                {offer.rejectionReason}
+                              </div>
+                            )}
                           </td>
 
                           <td className="py-3.5 px-4">
@@ -876,6 +1207,15 @@ export const ProviderPortalModule: React.FC = () => {
                               <div className="flex flex-wrap items-center justify-end gap-1.5">
                                 <button
                                   type="button"
+                                  onClick={() => openAiCopilot('describe', { offerId: offer.id })}
+                                  title="Améliorer la description avec l’IA"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 text-xs font-semibold text-amber-800 dark:text-amber-300"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  Description IA
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => openEditWizard(offer)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200"
                                 >
@@ -890,23 +1230,31 @@ export const ProviderPortalModule: React.FC = () => {
                                   <Eye className="w-3.5 h-3.5" />
                                   Aperçu
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleChangeOfferStatus(
-                                      offer,
-                                      offer.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED',
-                                    )
-                                  }
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
-                                    offer.status === 'PUBLISHED'
-                                      ? 'border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-900/20'
-                                      : 'border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-900/20'
-                                  }`}
-                                >
-                                  <Globe className="w-3.5 h-3.5" />
-                                  {offer.status === 'PUBLISHED' ? 'Dépublier' : 'Publier'}
-                                </button>
+                                {offer.status === 'PUBLISHED' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleChangeOfferStatus(offer, 'DRAFT')}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-900/20 text-xs font-semibold"
+                                  >
+                                    <Globe className="w-3.5 h-3.5" />
+                                    Retirer (brouillon)
+                                  </button>
+                                ) : offer.status === 'PENDING_VALIDATION' ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 bg-blue-50/50 dark:bg-blue-900/20 text-xs font-semibold">
+                                    Validation organisateur…
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleChangeOfferStatus(offer, 'PENDING_VALIDATION')
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-900/20 text-xs font-semibold"
+                                  >
+                                    <Globe className="w-3.5 h-3.5" />
+                                    Soumettre pour validation
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => void handleDuplicateOffer(offer)}
@@ -972,7 +1320,7 @@ export const ProviderPortalModule: React.FC = () => {
                             {offer.category}
                           </span>
                           <span className="font-mono text-xs font-bold text-orange-600 dark:text-orange-400">
-                            {formatFcfa(offer.priceFcfa)}
+                            À partir de {formatFcfa(offer.priceFcfa)}
                           </span>
                         </div>
                         <h4 className="font-bold text-gray-900 dark:text-gray-100">{offer.title}</h4>
@@ -981,6 +1329,14 @@ export const ProviderPortalModule: React.FC = () => {
                         </div>
                       </div>
                       <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openAiCopilot('describe', { offerId: offer.id })}
+                          className="py-1.5 px-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-xs font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1"
+                        >
+                          <FileText className="w-3 h-3" />
+                          IA
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditWizard(offer)}
@@ -995,18 +1351,27 @@ export const ProviderPortalModule: React.FC = () => {
                         >
                           Aperçu
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleChangeOfferStatus(
-                              offer,
-                              offer.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED',
-                            )
-                          }
-                          className="py-1.5 px-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                        >
-                          {offer.status === 'PUBLISHED' ? 'Dépublier' : 'Publier'}
-                        </button>
+                        {offer.status === 'PUBLISHED' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeOfferStatus(offer, 'DRAFT')}
+                            className="py-1.5 px-2.5 rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-xs font-semibold"
+                          >
+                            Retirer
+                          </button>
+                        ) : offer.status === 'PENDING_VALIDATION' ? (
+                          <span className="py-1.5 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold">
+                            En validation
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeOfferStatus(offer, 'PENDING_VALIDATION')}
+                            className="py-1.5 px-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
+                          >
+                            Soumettre
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1027,7 +1392,8 @@ export const ProviderPortalModule: React.FC = () => {
                   { id: 'ALL', label: 'Toutes' },
                   { id: 'NOUVELLE_DEMANDE', label: 'Nouvelles' },
                   { id: 'EN_ETUDE', label: 'En traitement' },
-                  { id: 'DEVIS_ENVOYE', label: 'Devis' },
+                  { id: 'DEVIS_ENVOYE', label: 'Devis transmis' },
+                  { id: 'DEVIS_FINAL_CLIENT', label: 'Devis finals clients' },
                   { id: 'COMMANDE_CONFIRMEE', label: 'Commandes' },
                   { id: 'FACTURE_EMISE', label: 'Factures' },
                   { id: 'PAYEE', label: 'Payées' },
@@ -1119,10 +1485,19 @@ export const ProviderPortalModule: React.FC = () => {
                     </div>
 
                     <div className="text-right shrink-0">
-                      <div className="text-xs text-gray-400">Montant estimé / facturé</div>
-                      <div className="text-lg font-bold font-mono text-gray-900 dark:text-gray-100">
-                        {formatFcfa(reqItem.amountFcfa)}
+                      <div className="text-xs text-gray-400">
+                        {reqItem.providerTotalFcfa
+                          ? 'Votre devis prestataire'
+                          : 'Montant estimé / facturé'}
                       </div>
+                      <div className="font-display text-lg font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                        {formatFcfa(reqItem.providerTotalFcfa || reqItem.amountFcfa)}
+                      </div>
+                      {reqItem.finalQuoteNumber && (
+                        <div className="text-[11px] font-mono text-teal-600 dark:text-teal-400">
+                          Devis final : {reqItem.finalQuoteNumber}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1144,15 +1519,11 @@ export const ProviderPortalModule: React.FC = () => {
                         <>
                           <button
                             type="button"
-                            onClick={() => {
-                              setQuoteDraftReq(reqItem);
-                              setQuoteAmount(reqItem.amountFcfa);
-                              setQuoteNotes(reqItem.notes);
-                            }}
+                            onClick={() => openQuoteModal(reqItem)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold"
                           >
                             <Send className="w-3.5 h-3.5" />
-                            Générer & Envoyer Devis
+                            Créer devis détaillé (vers Resp. Événementiel)
                           </button>
                           <button
                             type="button"
@@ -1165,7 +1536,7 @@ export const ProviderPortalModule: React.FC = () => {
                         </>
                       )}
 
-                      {reqItem.stage === 'DEVIS_ENVOYE' && (
+                      {(reqItem.stage === 'DEVIS_ENVOYE' || reqItem.stage === 'DEVIS_FINAL_CLIENT') && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1199,6 +1570,25 @@ export const ProviderPortalModule: React.FC = () => {
                           Marquer Facture Payée
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => openAiCopilot('schedule', { requestId: reqItem.id })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 text-amber-800 dark:text-amber-300 text-xs font-semibold"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                        {reqItem.schedulePlan?.length
+                          ? `Planning IA (${reqItem.schedulePlan.length})`
+                          : 'Planning IA'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openOrganizerChat(reqItem)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200 text-xs font-semibold"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 text-amber-500" />
+                        Discuter avec l’organisateur
+                      </button>
                     </div>
 
                     {(reqItem.quoteNumber || reqItem.orderNumber || reqItem.invoiceNumber) && (
@@ -1248,16 +1638,34 @@ export const ProviderPortalModule: React.FC = () => {
                         {m.eventDate} · {m.eventLocation} · {m.guestCount} invités
                       </div>
                     </div>
-                    <div className="text-right">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                          REQUEST_STAGE_META[m.stage].className
-                        }`}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openAiCopilot('schedule', { requestId: m.id })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-xs font-semibold"
                       >
-                        {REQUEST_STAGE_META[m.stage].label}
-                      </span>
-                      <div className="font-mono text-xs font-bold text-gray-900 dark:text-gray-100 mt-1">
-                        {formatFcfa(m.amountFcfa)}
+                        <Calendar className="w-3.5 h-3.5" />
+                        {m.schedulePlan?.length ? `${m.schedulePlan.length} phases` : 'Planning IA'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openOrganizerChat(m)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200 text-xs font-semibold"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 text-amber-500" />
+                        Discuter
+                      </button>
+                      <div className="text-right">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                            REQUEST_STAGE_META[m.stage].className
+                          }`}
+                        >
+                          {REQUEST_STAGE_META[m.stage].label}
+                        </span>
+                        <div className="font-mono text-xs font-bold text-gray-900 dark:text-gray-100 mt-1">
+                          {formatFcfa(m.amountFcfa)}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1308,13 +1716,65 @@ export const ProviderPortalModule: React.FC = () => {
       {activeTab === 'wizard' && (
         <div className="no-print">
           <ProviderOfferWizard
+            key={`${editingOffer?.id || 'new'}-${wizardAiMode ? 'ai' : 'std'}`}
             initialOffer={editingOffer}
             saving={savingOffer}
+            openAiAssistant={wizardAiMode}
+            authHeaders={authHeaders}
             onCancel={() => {
               setEditingOffer(null);
+              setWizardAiMode(false);
               setActiveTab('offers');
             }}
             onSave={handleSaveOffer}
+          />
+        </div>
+      )}
+
+      {/* TAB 5: ASSISTANT IA PRESTATAIRE (DEVIS, DESCRIPTIONS & PLANNINGS) */}
+      {activeTab === 'ai_copilot' && (
+        <div className="no-print">
+          <ProviderAiCopilotPanel
+            authHeaders={authHeaders}
+            offers={offers}
+            requests={requests}
+            initialMode={aiCopilotMode}
+            initialOfferId={aiCopilotOfferId}
+            initialRequestId={aiCopilotRequestId}
+            onApplyQuoteToRequest={({ requestId, quoteItems: generatedItems, totalFcfa, notes }) => {
+              const target =
+                (requestId ? requests.find((r) => r.id === requestId) : null) || requests[0];
+              if (target) {
+                setQuoteDraftReq(target);
+                setQuoteItems(generatedItems);
+                setQuoteAmount(totalFcfa);
+                setQuoteNotes(notes);
+                setQuoteAiInstruction('');
+                setQuoteAiError('');
+                setActiveTab('requests');
+              } else {
+                setFeedbackBanner(
+                  `Devis détaillé chiffré (${formatFcfa(totalFcfa)}). Créez ou recevez une demande client pour l’envoyer.`,
+                );
+              }
+            }}
+            onApplyOfferDescription={handleApplyOfferDescription}
+            onSavePlanningEntry={handleSavePlanningEntry}
+          />
+        </div>
+      )}
+
+      {/* TAB 6: MESSAGERIE TEMPS RÉEL ORGANISATEURS */}
+      {activeTab === 'chat' && (
+        <div className="no-print">
+          <ProviderChatPanel
+            wsToken={token || ''}
+            wsSpace="provider"
+            authHeaders={authHeaders}
+            initialTarget={chatTarget}
+            onTargetConsumed={() => setChatTarget(null)}
+            contextRequests={requests}
+            onUnreadChange={setChatUnreadCount}
           />
         </div>
       )}
@@ -1344,7 +1804,7 @@ export const ProviderPortalModule: React.FC = () => {
                   {previewOffer.category}
                 </span>
                 <span className="font-mono text-base font-bold text-orange-600 dark:text-orange-400">
-                  {formatFcfa(previewOffer.priceFcfa)}
+                  À partir de {formatFcfa(previewOffer.priceFcfa)}
                 </span>
               </div>
               <h3 className="text-xl font-bold text-gray-900 dark:text-gray-100">
@@ -1379,14 +1839,19 @@ export const ProviderPortalModule: React.FC = () => {
         </div>
       )}
 
-      {/* Modal Génération & Envoi de Devis */}
+      {/* Modal Génération & Envoi de Devis Détaillé vers Responsable Événementiel */}
       {quoteDraftReq && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
-          <div className="max-w-md w-full bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 shadow-2xl space-y-4">
+          <div className="max-w-2xl w-full max-h-[90vh] overflow-y-auto bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
-                Préparer & Envoyer un Devis
-              </h3>
+              <div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  Créer un devis détaillé (avec tous les prix)
+                </h3>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Ce devis sera envoyé au Responsable Événementiel pour application de la commission et transmission finale au client.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setQuoteDraftReq(null)}
@@ -1396,25 +1861,200 @@ export const ProviderPortalModule: React.FC = () => {
               </button>
             </div>
 
-            <div className="text-xs text-gray-600 dark:text-gray-300 space-y-1">
+            <div className="text-xs text-gray-600 dark:text-gray-300 space-y-1 p-3 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800">
               <div>
                 Client : <span className="font-semibold">{quoteDraftReq.clientCompany}</span> ({quoteDraftReq.clientName})
               </div>
-              <div>Événement : {quoteDraftReq.eventType} ({quoteDraftReq.eventDate})</div>
+              <div>
+                Événement : {quoteDraftReq.eventType} ({quoteDraftReq.eventDate} · {quoteDraftReq.guestCount} invités)
+              </div>
+              {quoteDraftReq.organizerInstruction && (
+                <div className="text-amber-700 dark:text-amber-300 font-medium pt-1">
+                  Note du Responsable Événementiel : {quoteDraftReq.organizerInstruction}
+                </div>
+              )}
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Montant total du devis (FCFA)
-              </label>
+            {/* Barre Assistant IA Devis */}
+            <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900 dark:text-amber-200">
+                  <FileSpreadsheet className="w-4 h-4 text-amber-600" />
+                  Assistance IA Devis Détaillé
+                </div>
+                <button
+                  type="button"
+                  disabled={quoteAiLoading}
+                  onClick={() => void handleGenerateModalQuoteWithAi()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 disabled:opacity-60 text-gray-950 text-xs font-bold"
+                >
+                  {quoteAiLoading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Chiffrage IA...
+                    </>
+                  ) : (
+                    <>
+                      <FileText className="w-3.5 h-3.5" />
+                      Pré-remplir avec l’IA
+                    </>
+                  )}
+                </button>
+              </div>
               <input
-                type="number"
-                min={0}
-                step={5000}
-                value={quoteAmount}
-                onChange={(e) => setQuoteAmount(Number(e.target.value))}
-                className="w-full px-3.5 py-2 text-sm font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-xl"
+                type="text"
+                value={quoteAiInstruction}
+                onChange={(e) => setQuoteAiInstruction(e.target.value)}
+                placeholder="Optionnel : directives (ex. ajouter régie son VIP, transport Saly, remise 5%)"
+                className="w-full px-3 py-1.5 text-xs border border-amber-200 dark:border-amber-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
               />
+              {quoteAiError && (
+                <div className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                  {quoteAiError}
+                </div>
+              )}
+            </div>
+
+            {/* Lignes détaillées du devis (toujours visible) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                  Détail des postes & prix ({quoteItems.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: ProviderQuoteLineItem[] = [
+                      ...quoteItems,
+                      {
+                        id: `qi-${Date.now()}`,
+                        label: 'Prestation / Poste complémentaire',
+                        details: '',
+                        quantity: 1,
+                        unitPriceFcfa: 50000,
+                        totalFcfa: 50000,
+                      },
+                    ];
+                    setQuoteItems(next);
+                    setQuoteAmount(next.reduce((s, i) => s + i.totalFcfa, 0));
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/30 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Ajouter un poste chiffré
+                </button>
+              </div>
+              <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-gray-50 dark:bg-gray-800/60 text-left text-gray-500">
+                    <tr>
+                      <th className="py-2 px-3">Désignation du poste</th>
+                      <th className="py-2 px-2 w-16 text-center">Qté</th>
+                      <th className="py-2 px-2 w-28 text-right">Prix unitaire</th>
+                      <th className="py-2 px-3 w-28 text-right">Total ligne</th>
+                      <th className="py-2 px-1.5 w-8" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                    {quoteItems.map((item) => (
+                      <tr key={item.id}>
+                        <td className="py-1.5 px-3 space-y-1">
+                          <input
+                            type="text"
+                            value={item.label}
+                            onChange={(e) => {
+                              const next = quoteItems.map((x) =>
+                                x.id === item.id ? { ...x, label: e.target.value } : x,
+                              );
+                              setQuoteItems(next);
+                            }}
+                            placeholder="Intitulé du poste..."
+                            className="w-full font-semibold bg-transparent outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={item.details || ''}
+                            onChange={(e) => {
+                              const next = quoteItems.map((x) =>
+                                x.id === item.id ? { ...x, details: e.target.value } : x,
+                              );
+                              setQuoteItems(next);
+                            }}
+                            placeholder="Détails techniques (optionnel)"
+                            className="w-full text-[11px] text-gray-500 bg-transparent outline-none"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="number"
+                            min={1}
+                            value={item.quantity}
+                            onChange={(e) => {
+                              const qty = Math.max(1, Number(e.target.value) || 1);
+                              const next = quoteItems.map((x) =>
+                                x.id === item.id
+                                  ? { ...x, quantity: qty, totalFcfa: qty * x.unitPriceFcfa }
+                                  : x,
+                              );
+                              setQuoteItems(next);
+                              setQuoteAmount(next.reduce((s, i) => s + i.totalFcfa, 0));
+                            }}
+                            className="w-full text-center font-mono px-1 py-1 rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={item.unitPriceFcfa}
+                            onChange={(e) => {
+                              const pu = Math.max(0, Number(e.target.value) || 0);
+                              const next = quoteItems.map((x) =>
+                                x.id === item.id
+                                  ? { ...x, unitPriceFcfa: pu, totalFcfa: x.quantity * pu }
+                                  : x,
+                              );
+                              setQuoteItems(next);
+                              setQuoteAmount(next.reduce((s, i) => s + i.totalFcfa, 0));
+                            }}
+                            className="w-full text-right font-mono px-1.5 py-1 rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950"
+                          />
+                        </td>
+                        <td className="py-1.5 px-3 text-right font-mono font-semibold whitespace-nowrap">
+                          {formatFcfa(item.totalFcfa)}
+                        </td>
+                        <td className="py-1.5 px-1.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = quoteItems.filter((x) => x.id !== item.id);
+                              setQuoteItems(next);
+                              setQuoteAmount(next.reduce((s, i) => s + i.totalFcfa, 0));
+                            }}
+                            className="text-gray-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 flex items-center justify-between">
+              <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                Prix total devis prestataire (FCFA)
+              </span>
+              <span className="font-display text-lg font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                {formatFcfa(
+                  quoteItems.length > 0
+                    ? quoteItems.reduce((s, i) => s + i.totalFcfa, 0)
+                    : quoteAmount,
+                )}
+              </span>
             </div>
 
             <div>
@@ -1439,17 +2079,23 @@ export const ProviderPortalModule: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const computedTotal =
+                    quoteItems.length > 0
+                      ? quoteItems.reduce((s, i) => s + i.totalFcfa, 0)
+                      : quoteAmount;
                   void handleAdvanceRequestStage(
                     quoteDraftReq.id,
                     'DEVIS_ENVOYE',
-                    quoteAmount,
+                    computedTotal,
                     quoteNotes,
-                  )
-                }
-                className="px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold"
+                    quoteItems.length > 0 ? quoteItems : undefined,
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold"
               >
-                Envoyer le devis au client
+                <Send className="w-3.5 h-3.5" />
+                Envoyer le devis au Responsable Événementiel
               </button>
             </div>
           </div>
@@ -1459,7 +2105,7 @@ export const ProviderPortalModule: React.FC = () => {
       {/* Printable Document Modal (Devis / Commande / Facture) */}
       {documentPreviewReq && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="max-w-2xl w-full bg-white text-gray-900 rounded-2xl border border-gray-200 p-8 shadow-2xl space-y-6">
+          <div className="max-w-2xl w-full max-h-[90vh] overflow-y-auto bg-white text-gray-900 rounded-2xl border border-gray-200 p-8 shadow-2xl space-y-6">
             <div className="flex items-center justify-between no-print">
               <span className="text-xs font-mono font-semibold text-gray-500">
                 Pièce Commerciale Prestataire
@@ -1532,29 +2178,60 @@ export const ProviderPortalModule: React.FC = () => {
                 <thead className="bg-gray-50 border-b border-gray-200 text-left">
                   <tr>
                     <th className="py-2.5 px-4">Désignation de la prestation</th>
+                    {documentPreviewReq.quoteItems?.length ? (
+                      <>
+                        <th className="py-2.5 px-2 text-center">Qté</th>
+                        <th className="py-2.5 px-3 text-right">PU</th>
+                      </>
+                    ) : null}
                     <th className="py-2.5 px-4 text-right">Montant HT / Net</th>
                   </tr>
                 </thead>
-                <tbody>
-                  <tr>
-                    <td className="py-3 px-4">
-                      <div className="font-bold">{documentPreviewReq.offerTitle}</div>
-                      <div className="text-gray-500 mt-0.5">
-                        {documentPreviewReq.eventType} — {documentPreviewReq.notes}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono font-bold">
-                      {formatFcfa(documentPreviewReq.amountFcfa)}
-                    </td>
-                  </tr>
+                <tbody className="divide-y divide-gray-100">
+                  {documentPreviewReq.quoteItems && documentPreviewReq.quoteItems.length > 0 ? (
+                    documentPreviewReq.quoteItems.map((line) => (
+                      <tr key={line.id}>
+                        <td className="py-2.5 px-4">
+                          <div className="font-bold">{line.label}</div>
+                          {line.details && <div className="text-gray-500 mt-0.5">{line.details}</div>}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono">{line.quantity}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          {formatFcfa(line.unitPriceFcfa)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold">
+                          {formatFcfa(line.totalFcfa)}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td className="py-3 px-4">
+                        <div className="font-bold">{documentPreviewReq.offerTitle}</div>
+                        <div className="text-gray-500 mt-0.5">
+                          {documentPreviewReq.eventType} — {documentPreviewReq.notes}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-bold">
+                        {formatFcfa(documentPreviewReq.amountFcfa)}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
 
+            {documentPreviewReq.notes && (
+              <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 text-xs text-gray-600">
+                <span className="font-semibold text-gray-800">Conditions & précisions : </span>
+                {documentPreviewReq.notes}
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-2 border-t border-gray-200 text-sm font-bold">
-              <span>Net à payer (FCFA)</span>
-              <span className="font-mono text-lg text-orange-600">
-                {formatFcfa(documentPreviewReq.amountFcfa)}
+              <span>Net Prestataire (FCFA)</span>
+              <span className="font-display font-bold tabular-nums text-lg text-orange-600">
+                {formatFcfa(documentPreviewReq.providerTotalFcfa || documentPreviewReq.amountFcfa)}
               </span>
             </div>
           </div>

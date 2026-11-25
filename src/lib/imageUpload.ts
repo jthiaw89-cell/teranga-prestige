@@ -3,14 +3,14 @@ export interface ImageUploadOptions {
   preserveTransparency?: boolean;
   quality?: number;
   maxFileSizeMb?: number;
+  allowSvg?: boolean;
 }
 
-const ACCEPTED_MIME_TYPES = new Set([
+const RASTER_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
   'image/jpg',
   'image/webp',
-  'image/svg+xml',
 ]);
 
 export function readFileAsDataUrl(file: File): Promise<string> {
@@ -37,10 +37,16 @@ export async function processUploadedImage(
     preserveTransparency = false,
     quality = 0.86,
     maxFileSizeMb = 5,
+    allowSvg = true,
   } = options;
 
-  if (!ACCEPTED_MIME_TYPES.has(file.type)) {
-    throw new Error('Format non supporté (PNG, JPG, WebP ou SVG requis).');
+  const isSvg = file.type === 'image/svg+xml';
+  if (!RASTER_MIME_TYPES.has(file.type) && !(allowSvg && isSvg)) {
+    throw new Error(
+      allowSvg
+        ? 'Format non supporté (PNG, JPG, WebP ou SVG requis).'
+        : 'Format photo non supporté (PNG, JPG ou WebP requis).',
+    );
   }
 
   if (file.size > maxFileSizeMb * 1024 * 1024) {
@@ -48,7 +54,7 @@ export async function processUploadedImage(
   }
 
   const rawDataUrl = await readFileAsDataUrl(file);
-  if (file.type === 'image/svg+xml') {
+  if (isSvg) {
     return rawDataUrl;
   }
 

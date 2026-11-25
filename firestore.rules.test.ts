@@ -71,7 +71,11 @@ test('Dirty Dozen adversarial payloads are rejected by validation & rules', () =
     'teams_channels',
     'teams_messages',
     'leave_requests',
+    'courses',
+    'service_offers',
   ]) {
     assert.ok(rulesSource.includes(`match /${col}/`), `Missing rules match block for ${col}`);
   }
+  assert.ok(rulesSource.includes('isValidInstructorCourse('));
+  assert.ok(rulesSource.includes('isValidProviderOffer('));
 });

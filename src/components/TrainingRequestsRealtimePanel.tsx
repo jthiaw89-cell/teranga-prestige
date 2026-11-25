@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  GripVertical,
   Kanban,
   List,
   MapPin,
@@ -38,6 +39,13 @@ interface Props {
   allowCreateRequest?: boolean;
   initialRequestsPayload?: TrainingRequestsOverviewPayload | null;
   onSessionLinked?: (session: CourseOrganizationSession) => void;
+  onOpenDirectChat?: (target: {
+    targetUserId?: string;
+    trainingRequestId?: string;
+    courseId?: string;
+    trainingTitle?: string;
+    desiredStartDate?: string;
+  }) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -138,6 +146,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   allowCreateRequest = true,
   initialRequestsPayload,
   onSessionLinked,
+  onOpenDirectChat,
   onNotify,
 }) => {
   const [requests, setRequests] = useState<TrainingRequestRecord[]>(
@@ -165,6 +174,10 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   const [sessionLocationDraft, setSessionLocationDraft] = useState<string>('');
   const [messageDraft, setMessageDraft] = useState<string>('');
   const [submittingAction, setSubmittingAction] = useState<boolean>(false);
+  const [draggedRequestId, setDraggedRequestId] = useState<string | null>(null);
+  const [dropTargetStage, setDropTargetStage] = useState<TrainingRequestStage | null>(null);
+  const [movingRequestId, setMovingRequestId] = useState<string | null>(null);
+  const [dragError, setDragError] = useState<string | null>(null);
 
   // Create request modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -361,6 +374,64 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
     }
   }
 
+  async function handleDropOnStage(reqId: string, targetStage: TrainingRequestStage) {
+    const reqItem = requests.find((r) => r.id === reqId);
+    if (!reqItem || reqItem.stage === targetStage) return;
+    if (reqItem.canManage === false) {
+      setDragError('Vous n’avez pas les droits nécessaires pour déplacer cette demande.');
+      return;
+    }
+
+    const previousStage = reqItem.stage;
+    setDragError(null);
+    setMovingRequestId(reqItem.id);
+
+    // Optimistic transition for instant drag-and-drop feedback
+    setRequests((prev) =>
+      prev.map((r) => (r.id === reqItem.id ? { ...r, stage: targetStage } : r)),
+    );
+
+    try {
+      const res = await fetch(`/api/training-requests/${reqItem.id}/stage`, {
+        method: 'PATCH',
+        headers: buildAuthHeaders(actorSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({
+          stage: targetStage,
+          note: `Déplacement Kanban vers « ${STAGE_META[targetStage].label} »`,
+        }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        setRequests((prev) =>
+          prev.map((r) => (r.id === reqItem.id ? { ...r, stage: previousStage } : r)),
+        );
+        setDragError(errData.error || 'Impossible de déplacer cette demande.');
+        return;
+      }
+
+      const data = (await res.json()) as {
+        request: TrainingRequestRecord;
+        session?: CourseOrganizationSession;
+      };
+      setRequests((prev) =>
+        prev.map((r) =>
+          r.id === data.request.id ? { ...data.request, canManage: reqItem.canManage } : r,
+        ),
+      );
+      onNotify?.(
+        `Demande ${data.request.reference} déplacée vers « ${STAGE_META[targetStage].label} ».`,
+      );
+    } catch {
+      setRequests((prev) =>
+        prev.map((r) => (r.id === reqItem.id ? { ...r, stage: previousStage } : r)),
+      );
+      setDragError('Erreur réseau lors du déplacement de la demande.');
+    } finally {
+      setMovingRequestId(null);
+    }
+  }
+
   async function handleTransitionStage(
     reqItem: TrainingRequestRecord,
     nextStage: TrainingRequestStage,
@@ -368,18 +439,20 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   ) {
     setSubmittingAction(true);
     try {
+      const isSelected = reqItem.id === selectedRequest?.id;
       const res = await fetch(`/api/training-requests/${reqItem.id}/stage`, {
         method: 'PATCH',
         headers: buildAuthHeaders(actorSpace, true),
         credentials: 'include',
         body: JSON.stringify({
           stage: nextStage,
-          quotedAmountFcfa: quoteDraft > 0 ? quoteDraft : undefined,
-          instructorId: assignInstructorId || undefined,
+          quotedAmountFcfa: isSelected && quoteDraft > 0 ? quoteDraft : undefined,
+          instructorId: isSelected && assignInstructorId ? assignInstructorId : undefined,
           note: options?.customNote,
           createSession: Boolean(options?.createSession),
-          sessionDate: sessionDateDraft || reqItem.desiredStartDate,
-          locationOrLink: sessionLocationDraft || reqItem.locationOrCity,
+          sessionDate: isSelected && sessionDateDraft ? sessionDateDraft : reqItem.desiredStartDate,
+          locationOrLink:
+            isSelected && sessionLocationDraft ? sessionLocationDraft : reqItem.locationOrCity,
         }),
       });
       if (res.ok) {
@@ -541,7 +614,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
           <div className="text-xs text-gray-500 dark:text-gray-400 font-medium">
             Portefeuille global
           </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-gray-900 dark:text-gray-100">
+          <div className="mt-1.5 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.total}
           </div>
         </div>
@@ -550,7 +623,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
           <div className="text-xs text-gray-500 dark:text-gray-400 font-medium">
             À qualifier / en analyse
           </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+          <div className="mt-1.5 font-display text-2xl font-bold tabular-nums text-blue-600 dark:text-blue-400">
             {kpis.newAndAnalysis}
           </div>
           <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -562,7 +635,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
           <div className="text-xs text-gray-500 dark:text-gray-400 font-medium">
             Devis & sessions engagées
           </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+          <div className="mt-1.5 font-display text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400">
             {kpis.quotedAndActive}
           </div>
           <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -574,7 +647,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
           <div className="text-xs text-gray-500 dark:text-gray-400 font-medium">
             Volume global estimé
           </div>
-          <div className="mt-1.5 text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+          <div className="mt-1.5 font-display text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {formatFcfa(kpis.totalVolumeFcfa)}
           </div>
         </div>
@@ -652,100 +725,176 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div className={selectedRequest ? 'xl:col-span-7' : 'xl:col-span-12'}>
           {viewMode === 'kanban' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {PIPELINE_COLUMNS.map((colStage) => {
-                const colMeta = STAGE_META[colStage];
-                const colItems = filteredRequests.filter((r) => r.stage === colStage);
-                return (
-                  <div
-                    key={colStage}
-                    className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/70 p-3 space-y-3 min-h-[220px]"
-                  >
-                    <div className="flex items-center justify-between px-1">
-                      <span className={`text-xs font-bold ${colMeta.columnAccent}`}>
-                        {colMeta.label}
-                      </span>
-                      <span className="font-mono text-xs font-semibold text-gray-500 dark:text-gray-400">
-                        {colItems.length}
-                      </span>
-                    </div>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400 px-1">
+                <span className="inline-flex items-center gap-1.5">
+                  <GripVertical className="w-3.5 h-3.5 text-orange-500" />
+                  Glissez-déposez une carte d’une colonne à une autre pour faire évoluer son statut en temps réel.
+                </span>
+                {dragError && (
+                  <span className="text-rose-600 dark:text-rose-400 font-medium">{dragError}</span>
+                )}
+              </div>
 
-                    <div className="space-y-2.5">
-                      {colItems.length === 0 ? (
-                        <div className="p-4 text-center text-[11px] text-gray-400 border border-dashed border-gray-200 dark:border-gray-800 rounded-lg">
-                          Aucune demande.
-                        </div>
-                      ) : (
-                        colItems.map((reqItem) => {
-                          const isSelected = reqItem.id === selectedId;
-                          const prio = PRIORITY_META[reqItem.priority];
-                          return (
-                            <div
-                              key={reqItem.id}
-                              onClick={() => setSelectedId(reqItem.id)}
-                              className={`p-3.5 rounded-xl border bg-white dark:bg-gray-900 cursor-pointer transition space-y-2 ${
-                                isSelected
-                                  ? 'border-orange-500 ring-1 ring-orange-500/40 shadow-sm'
-                                  : 'border-gray-200 dark:border-gray-800 hover:border-orange-300 dark:hover:border-orange-700'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="font-mono font-semibold text-gray-500 dark:text-gray-400">
-                                  {reqItem.reference}
-                                </span>
-                                <span className={prio.className}>{prio.label}</span>
-                              </div>
-                              <div className="text-sm font-bold text-gray-900 dark:text-gray-100 line-clamp-2">
-                                {reqItem.title}
-                              </div>
-                              <div className="text-xs text-gray-600 dark:text-gray-400 flex items-center gap-1.5">
-                                <Building2 className="w-3.5 h-3.5 shrink-0 text-gray-400" />
-                                <span className="truncate">{reqItem.organizationName}</span>
-                              </div>
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-[11px]">
-                                <span className="font-mono tabular-nums font-semibold text-gray-900 dark:text-gray-100">
-                                  {formatFcfa(reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa)}
-                                </span>
-                                <span className="text-gray-500 dark:text-gray-400 inline-flex items-center gap-1">
-                                  <Users className="w-3 h-3" />
-                                  {reqItem.participantsCount}
-                                  {reqItem.messages.length > 0 && (
-                                    <>
-                                      <span>·</span>
-                                      <MessageSquare className="w-3 h-3 text-blue-500" />
-                                      <span>{reqItem.messages.length}</span>
-                                    </>
-                                  )}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
-                                <span className="min-w-0 truncate">
-                                  {reqItem.instructorName ? (
-                                    <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
-                                      <ProfileAvatar
-                                        src={reqItem.instructorAvatarUrl}
-                                        name={reqItem.instructorName}
-                                        size="xs"
-                                        tone="amber"
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {PIPELINE_COLUMNS.map((colStage) => {
+                  const colMeta = STAGE_META[colStage];
+                  const colItems = filteredRequests.filter((r) => r.stage === colStage);
+                  const isDropActive =
+                    dropTargetStage === colStage &&
+                    draggedRequestId !== null &&
+                    requests.find((r) => r.id === draggedRequestId)?.stage !== colStage;
+
+                  return (
+                    <div
+                      key={colStage}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dropTargetStage !== colStage) {
+                          setDropTargetStage(colStage);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          if (dropTargetStage === colStage) setDropTargetStage(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDropTargetStage(null);
+                        const droppedId = e.dataTransfer.getData('text/plain') || draggedRequestId;
+                        setDraggedRequestId(null);
+                        if (droppedId) {
+                          void handleDropOnStage(droppedId, colStage);
+                        }
+                      }}
+                      className={`rounded-xl border p-3 space-y-3 min-h-[220px] transition-colors ${
+                        isDropActive
+                          ? 'border-orange-500 bg-orange-50/60 dark:bg-orange-950/25 ring-2 ring-orange-500/20'
+                          : 'border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between px-1">
+                        <span className={`text-xs font-bold ${colMeta.columnAccent}`}>
+                          {colMeta.label}
+                        </span>
+                        <span className="font-mono text-xs font-semibold text-gray-500 dark:text-gray-400 tabular-nums">
+                          {colItems.length}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {colItems.length === 0 ? (
+                          <div
+                            className={`p-4 text-center text-[11px] border border-dashed rounded-lg transition-colors ${
+                              isDropActive
+                                ? 'border-orange-400 text-orange-700 dark:text-orange-300 bg-white/70 dark:bg-gray-900/60 font-medium'
+                                : 'text-gray-400 border-gray-200 dark:border-gray-800'
+                            }`}
+                          >
+                            {isDropActive ? `Déposer dans « ${colMeta.label} »` : 'Aucune demande.'}
+                          </div>
+                        ) : (
+                          colItems.map((reqItem) => {
+                            const isSelected = reqItem.id === selectedId;
+                            const isDragging = reqItem.id === draggedRequestId;
+                            const isMoving = reqItem.id === movingRequestId;
+                            const canDrag = reqItem.canManage !== false;
+                            const prio = PRIORITY_META[reqItem.priority];
+                            return (
+                              <div
+                                key={reqItem.id}
+                                draggable={canDrag}
+                                onDragStart={(e) => {
+                                  if (!canDrag) {
+                                    e.preventDefault();
+                                    return;
+                                  }
+                                  e.dataTransfer.effectAllowed = 'move';
+                                  e.dataTransfer.setData('text/plain', reqItem.id);
+                                  setDraggedRequestId(reqItem.id);
+                                  setDragError(null);
+                                }}
+                                onDragEnd={() => {
+                                  setDraggedRequestId(null);
+                                  setDropTargetStage(null);
+                                }}
+                                onClick={() => setSelectedId(reqItem.id)}
+                                className={`p-3.5 rounded-xl border bg-white dark:bg-gray-900 transition space-y-2 ${
+                                  canDrag ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                                } ${isDragging ? 'opacity-45 scale-[0.98]' : ''} ${
+                                  isMoving ? 'opacity-70' : ''
+                                } ${
+                                  isSelected
+                                    ? 'border-orange-500 ring-1 ring-orange-500/40 shadow-sm'
+                                    : 'border-gray-200 dark:border-gray-800 hover:border-orange-300 dark:hover:border-orange-700'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-gray-500 dark:text-gray-400">
+                                    {canDrag && (
+                                      <GripVertical
+                                        className="w-3.5 h-3.5 text-gray-300 dark:text-gray-600 shrink-0"
+                                        aria-hidden="true"
                                       />
-                                      <span className="truncate">{reqItem.instructorName}</span>
-                                    </span>
-                                  ) : (
-                                    <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                                      Ouverte · Sans formateur
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="font-mono shrink-0">{reqItem.desiredStartDate}</span>
+                                    )}
+                                    {reqItem.reference}
+                                  </span>
+                                  <span className={prio.className}>{prio.label}</span>
+                                </div>
+                                <div className="text-sm font-bold text-gray-900 dark:text-gray-100 line-clamp-2">
+                                  {reqItem.title}
+                                </div>
+                                <div className="text-xs text-gray-600 dark:text-gray-400 flex items-center gap-1.5">
+                                  <Building2 className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                                  <span className="truncate">{reqItem.organizationName}</span>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-[11px]">
+                                  <span className="font-mono tabular-nums font-semibold text-gray-900 dark:text-gray-100">
+                                    {formatFcfa(reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa)}
+                                  </span>
+                                  <span className="text-gray-500 dark:text-gray-400 inline-flex items-center gap-1">
+                                    <Users className="w-3 h-3" />
+                                    {reqItem.participantsCount}
+                                    {reqItem.messages.length > 0 && (
+                                      <>
+                                        <span>·</span>
+                                        <MessageSquare className="w-3 h-3 text-blue-500" />
+                                        <span>{reqItem.messages.length}</span>
+                                      </>
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+                                  <span className="min-w-0 truncate">
+                                    {reqItem.instructorName ? (
+                                      <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
+                                        <ProfileAvatar
+                                          src={reqItem.instructorAvatarUrl}
+                                          name={reqItem.instructorName}
+                                          size="xs"
+                                          tone="amber"
+                                        />
+                                        <span className="truncate">{reqItem.instructorName}</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                                        Ouverte · Sans formateur
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="font-mono shrink-0">{reqItem.desiredStartDate}</span>
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })
-                      )}
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           ) : (
             <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl overflow-hidden shadow-sm">
@@ -907,9 +1056,35 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
 
             {/* Workflow Actions */}
             <div className="p-3.5 rounded-xl border border-gray-200 dark:border-gray-800 space-y-3">
-              <div className="text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-orange-500" />
-                Actions sur la demande
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-orange-500" />
+                  Actions sur la demande
+                </div>
+                {onOpenDirectChat &&
+                  (actorSpace === 'instructor'
+                    ? Boolean(selectedRequest.requesterUserId)
+                    : Boolean(selectedRequest.instructorId)) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenDirectChat({
+                          targetUserId:
+                            actorSpace === 'instructor'
+                              ? selectedRequest.requesterUserId
+                              : selectedRequest.instructorId,
+                          trainingRequestId: selectedRequest.id,
+                          courseId: selectedRequest.courseId,
+                          trainingTitle: selectedRequest.title,
+                          desiredStartDate: selectedRequest.desiredStartDate,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-orange-200 dark:border-orange-800 bg-orange-50/70 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300 text-[11px] font-semibold hover:bg-orange-100 dark:hover:bg-orange-900/40 transition whitespace-nowrap"
+                    >
+                      <MessageSquare className="w-3 h-3" />
+                      Discuter en direct
+                    </button>
+                  )}
               </div>
 
               {/* Claim open request */}
