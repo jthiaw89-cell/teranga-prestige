@@ -17,6 +17,7 @@ import type {
   DocumentClassification,
   InstitutionalMailDirection,
   InstitutionalMailRecord,
+  NgoOverviewPayload,
   OperationsOverviewPayload,
 } from '../types';
 
@@ -54,6 +55,63 @@ export const OperationsModule: React.FC<Props> = ({ session }) => {
   const [resStart, setResStart] = useState('10');
   const [resEnd, setResEnd] = useState('12');
   const [resPurpose, setResPurpose] = useState('');
+
+  // NGO Vehicle & Fuel Log state
+  const isNgo = Boolean(session.ngoRole || session.organizationType === 'ONG_ASSOCIATION');
+  const [ngoOverview, setNgoOverview] = useState<NgoOverviewPayload | null>(null);
+  const [vProjectId, setVProjectId] = useState('');
+  const [vName, setVName] = useState('Toyota Hilux 4x4');
+  const [vPlate, setVPlate] = useState('DK-ONG-01');
+  const [vOdoStart, setVOdoStart] = useState('41200');
+  const [vOdoEnd, setVOdoEnd] = useState('41420');
+  const [vFuelLiters, setVFuelLiters] = useState('35');
+  const [vFuelCost, setVFuelCost] = useState('26500');
+  const [vPurpose, setVPurpose] = useState('Mission terrain');
+
+  const loadNgoVehicles = useCallback(async () => {
+    if (!isNgo) return;
+    try {
+      const res = await fetch('/v1/ngo/overview', {
+        headers: buildAuthHeaders(session.space, false),
+        credentials: 'include',
+      });
+      if (res.ok) {
+        const d = (await res.json()) as NgoOverviewPayload;
+        setNgoOverview(d);
+        if (!vProjectId && d.projects[0]) setVProjectId(d.projects[0].id);
+      }
+    } catch {
+      // ignore
+    }
+  }, [isNgo, session.space, vProjectId]);
+
+  useEffect(() => {
+    void loadNgoVehicles();
+  }, [loadNgoVehicles]);
+
+  async function saveVehicleLog(e: React.FormEvent) {
+    e.preventDefault();
+    if (!vProjectId) return;
+    const res = await fetch('/v1/ngo/vehicle-logs', {
+      method: 'POST',
+      headers: buildAuthHeaders(session.space, true),
+      credentials: 'include',
+      body: JSON.stringify({
+        projectId: vProjectId,
+        vehicleName: vName,
+        plateNumber: vPlate,
+        odometerStartKm: Number(vOdoStart || 0),
+        odometerEndKm: Number(vOdoEnd || 0),
+        fuelLiters: Number(vFuelLiters || 0),
+        fuelCostFcfa: Number(vFuelCost || 0),
+        purpose: vPurpose,
+      }),
+    });
+    if (res.ok) {
+      setNgoOverview((await res.json()) as NgoOverviewPayload);
+      setNotice('Plein & kilométrage enregistrés.');
+    }
+  }
 
   const loadOps = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -531,6 +589,110 @@ export const OperationsModule: React.FC<Props> = ({ session }) => {
               </div>
             ))}
           </div>
+
+          {isNgo && ngoOverview && (
+            <div className="lg:col-span-3 grid grid-cols-1 lg:grid-cols-3 gap-6 pt-2">
+              <form
+                onSubmit={(e) => void saveVehicleLog(e)}
+                className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-3 text-xs"
+              >
+                <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100 inline-flex items-center gap-1.5">
+                  <Car className="w-4 h-4 text-blue-600" />
+                  <span>Suivi véhicules &amp; carburant</span>
+                </h3>
+                <select
+                  value={vProjectId}
+                  onChange={(e) => setVProjectId(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950"
+                >
+                  {ngoOverview.projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.title}
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={vName}
+                    onChange={(e) => setVName(e.target.value)}
+                    placeholder="Véhicule"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950"
+                  />
+                  <input
+                    type="text"
+                    value={vPlate}
+                    onChange={(e) => setVPlate(e.target.value)}
+                    placeholder="Immatriculation"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 font-mono"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    value={vOdoStart}
+                    onChange={(e) => setVOdoStart(e.target.value)}
+                    placeholder="Km départ"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 font-mono tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    value={vOdoEnd}
+                    onChange={(e) => setVOdoEnd(e.target.value)}
+                    placeholder="Km arrivée"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 font-mono tabular-nums"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    value={vFuelLiters}
+                    onChange={(e) => setVFuelLiters(e.target.value)}
+                    placeholder="Litres"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 font-mono tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    value={vFuelCost}
+                    onChange={(e) => setVFuelCost(e.target.value)}
+                    placeholder="Coût FCFA"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 font-mono tabular-nums"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={vPurpose}
+                  onChange={(e) => setVPurpose(e.target.value)}
+                  placeholder="Objet déplacement"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950"
+                />
+                <button type="submit" className="w-full min-h-[40px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold">
+                  Enregistrer relevé carburant
+                </button>
+              </form>
+              <div className="lg:col-span-2 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 divide-y divide-gray-100 dark:divide-gray-800">
+                {ngoOverview.vehicleLogs.map((v) => (
+                  <div key={v.id} className="p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-mono tabular-nums text-gray-500 dark:text-gray-400">
+                        {v.plateNumber} · {v.date} · {v.odometerStartKm}→{v.odometerEndKm} km
+                      </div>
+                      <div className="text-sm font-semibold text-gray-900 dark:text-gray-100">{v.vehicleName}</div>
+                      <div className="text-xs text-gray-600 dark:text-gray-400">
+                        {v.driverName} — {v.purpose}
+                      </div>
+                    </div>
+                    <div className="text-right font-mono tabular-nums">
+                      <div className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                        {v.fuelCostFcfa.toLocaleString('fr-FR')} FCFA
+                      </div>
+                      <div className="text-xs text-gray-500">{v.fuelLiters} L</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

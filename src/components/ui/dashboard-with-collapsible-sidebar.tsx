@@ -17,12 +17,14 @@ import {
 import type { NotificationItem } from "../../types";
 import { resolveMediaUrl } from "../../lib/mediaAssets";
 import { CompanyLogo, CompactImageUploader, ProfileAvatar } from "./MediaAvatar";
+import { OfflineIndicator, PWAInstallButton } from "./PwaControls";
 
 export interface SidebarNavItem {
   id: string;
   title: string;
   icon: React.ComponentType<{ className?: string }>;
   notifs?: number;
+  group?: string;
 }
 
 export interface OrganizationBrandOption {
@@ -94,6 +96,9 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [mobileOrgMenuOpen, setMobileOrgMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    "Projets & Bailleurs": true,
+  });
   const [avatarModalOpen, setAvatarModalOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState("");
@@ -267,32 +272,58 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
 
           {/* Drawer Navigation Items */}
           <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-1.5">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isSelected = activeId === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectNavAndClose(item.id)}
-                  className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all active:scale-[0.98] touch-manipulation ${
-                    isSelected
-                      ? "bg-blue-50 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 font-semibold"
-                      : "text-gray-700 dark:text-gray-300 hover:bg-gray-100/80 dark:hover:bg-gray-800/80"
-                  }`}
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <Icon className="h-5 w-5 shrink-0" />
-                    <span className="truncate">{item.title}</span>
-                  </span>
-                  {item.notifs ? (
-                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs tabular-nums shrink-0">
-                      {item.notifs}
+            {(() => {
+              const ungrouped = navItems.filter((i) => !i.group);
+              const groupNames = Array.from(new Set(navItems.map((i) => i.group).filter(Boolean))) as string[];
+              const renderMobileBtn = (item: SidebarNavItem) => {
+                const Icon = item.icon;
+                const isSelected = activeId === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectNavAndClose(item.id)}
+                    className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all active:scale-[0.98] touch-manipulation ${
+                      isSelected
+                        ? "bg-blue-50 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 font-semibold"
+                        : "text-gray-700 dark:text-gray-300 hover:bg-gray-100/80 dark:hover:bg-gray-800/80"
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon className="h-5 w-5 shrink-0" />
+                      <span className="truncate">{item.title}</span>
                     </span>
-                  ) : null}
-                </button>
+                    {item.notifs ? (
+                      <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs tabular-nums shrink-0">
+                        {item.notifs}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              };
+              return (
+                <>
+                  {ungrouped.map(renderMobileBtn)}
+                  {groupNames.map((gName) => {
+                    const gOpen = openGroups[gName] ?? true;
+                    const gItems = navItems.filter((i) => i.group === gName);
+                    return (
+                      <div key={gName} className="pt-2 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => setOpenGroups((p) => ({ ...p, [gName]: !gOpen }))}
+                          className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+                        >
+                          <span>{gName}</span>
+                          <ChevronDown className={`h-3.5 w-3.5 transition-transform ${gOpen ? "rotate-180" : ""}`} />
+                        </button>
+                        {gOpen && gItems.map(renderMobileBtn)}
+                      </div>
+                    );
+                  })}
+                </>
               );
-            })}
+            })()}
 
             <div className="border-t border-gray-200 dark:border-gray-800 pt-3 mt-3 space-y-1.5">
               <div className="px-3 py-1 text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -389,17 +420,55 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
 
           <div className="flex-1 overflow-y-auto min-h-0 pr-0.5">
             <div className="space-y-1 mb-4">
-              {navItems.map((item) => (
-                <Option
-                  key={item.id}
-                  Icon={item.icon}
-                  title={item.title}
-                  isSelected={activeId === item.id}
-                  onClick={() => onSelectNav(item.id)}
-                  open={open}
-                  notifs={item.notifs}
-                />
-              ))}
+              {(() => {
+                const ungrouped = navItems.filter((i) => !i.group);
+                const groupNames = Array.from(new Set(navItems.map((i) => i.group).filter(Boolean))) as string[];
+                return (
+                  <>
+                    {ungrouped.map((item) => (
+                      <Option
+                        key={item.id}
+                        Icon={item.icon}
+                        title={item.title}
+                        isSelected={activeId === item.id}
+                        onClick={() => onSelectNav(item.id)}
+                        open={open}
+                        notifs={item.notifs}
+                      />
+                    ))}
+                    {groupNames.map((gName) => {
+                      const gOpen = openGroups[gName] ?? true;
+                      const gItems = navItems.filter((i) => i.group === gName);
+                      return (
+                        <div key={gName} className="pt-2 space-y-1">
+                          {open && (
+                            <button
+                              type="button"
+                              onClick={() => setOpenGroups((p) => ({ ...p, [gName]: !gOpen }))}
+                              className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+                            >
+                              <span className="truncate">{gName}</span>
+                              <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${gOpen ? "rotate-180" : ""}`} />
+                            </button>
+                          )}
+                          {(gOpen || !open) &&
+                            gItems.map((item) => (
+                              <Option
+                                key={item.id}
+                                Icon={item.icon}
+                                title={item.title}
+                                isSelected={activeId === item.id}
+                                onClick={() => onSelectNav(item.id)}
+                                open={open}
+                                notifs={item.notifs}
+                              />
+                            ))}
+                        </div>
+                      );
+                    })}
+                  </>
+                );
+              })()}
             </div>
 
             {open && (
@@ -591,6 +660,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0 ml-auto pt-0.5 relative whitespace-nowrap">
+              <PWAInstallButton />
               {onOpenVitrine && (
                 <button
                   type="button"
@@ -755,6 +825,10 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
               )}
             </div>
           )}
+
+          <div className="mb-4 no-print">
+            <OfflineIndicator />
+          </div>
 
           {children}
 

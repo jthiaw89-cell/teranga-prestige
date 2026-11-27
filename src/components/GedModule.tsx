@@ -107,6 +107,10 @@ export const GedModule: React.FC<Props> = ({ session }) => {
   const [upClassif, setUpClassif] = useState<DocumentClassification>('INTERNE');
   const [upTags, setUpTags] = useState('Officiel, 2026');
   const [upRequireAck, setUpRequireAck] = useState(false);
+  const [upProjectId, setUpProjectId] = useState('');
+  const [upExpenseId, setUpExpenseId] = useState('');
+  const [upDonorShared, setUpDonorShared] = useState(false);
+  const [ngoProjects, setNgoProjects] = useState<Array<{ id: string; code: string; title: string }>>([]);
   const [pendingFiles, setPendingFiles] = useState<PendingGedFile[]>([]);
   const [dragActive, setDragActive] = useState(false);
 
@@ -144,7 +148,18 @@ export const GedModule: React.FC<Props> = ({ session }) => {
 
   useEffect(() => {
     void loadGed(false);
-  }, [loadGed]);
+    if (session.ngoRole || session.organizationType === 'ONG_ASSOCIATION') {
+      fetch('/v1/ngo/overview', {
+        headers: buildAuthHeaders(session.space, false),
+        credentials: 'include',
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { projects?: Array<{ id: string; code: string; title: string }> } | null) => {
+          if (d?.projects) setNgoProjects(d.projects);
+        })
+        .catch(() => {});
+    }
+  }, [loadGed, session.ngoRole, session.organizationType, session.space]);
 
   useEffect(() => {
     return () => {
@@ -211,6 +226,10 @@ export const GedModule: React.FC<Props> = ({ session }) => {
             classification: upClassif,
             tags: parsedTags,
             requiresAcknowledgement: upRequireAck,
+            projectId: upProjectId || undefined,
+            expenseId: upExpenseId || undefined,
+            donorShared: upDonorShared,
+            isSupportingDoc: Boolean(upExpenseId || upProjectId),
           }),
         });
         const payload = await res.json();
@@ -232,6 +251,10 @@ export const GedModule: React.FC<Props> = ({ session }) => {
               classification: upClassif,
               tags: parsedTags.length > 0 ? parsedTags : [file.ext, 'GED'],
               requiresAcknowledgement: upRequireAck,
+              projectId: upProjectId || undefined,
+              expenseId: upExpenseId || undefined,
+              donorShared: upDonorShared,
+              isSupportingDoc: Boolean(upExpenseId || upProjectId),
               fileName: file.fileName,
               mimeType: file.mimeType,
               sizeKb: file.sizeKb,
@@ -247,6 +270,9 @@ export const GedModule: React.FC<Props> = ({ session }) => {
       if (latestPayload) setData(latestPayload);
       setUploadOpen(false);
       setUpTitle('');
+      setUpProjectId('');
+      setUpExpenseId('');
+      setUpDonorShared(false);
       setPendingFiles([]);
       setNotice(
         pendingFiles.length > 1
@@ -874,6 +900,37 @@ export const GedModule: React.FC<Props> = ({ session }) => {
                 />
                 <span>Exiger un accusé de lecture nominatif</span>
               </label>
+              {ngoProjects.length > 0 && (
+                <div className="p-2.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 space-y-2">
+                  <select
+                    value={upProjectId}
+                    onChange={(e) => setUpProjectId(e.target.value)}
+                    className="w-full min-h-[36px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                  >
+                    <option value="">Rattacher à un projet ONG (optionnel)</option>
+                    {ngoProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} — {p.title}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={upExpenseId}
+                    onChange={(e) => setUpExpenseId(e.target.value)}
+                    placeholder="Réf. dépense / pièce justificative (optionnel)"
+                    className="w-full min-h-[36px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                  />
+                  <label className="flex items-center gap-2 text-gray-700 dark:text-gray-300">
+                    <input
+                      type="checkbox"
+                      checked={upDonorShared}
+                      onChange={(e) => setUpDonorShared(e.target.checked)}
+                    />
+                    <span>Partager sur le portail bailleur</span>
+                  </label>
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <button

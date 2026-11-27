@@ -14,10 +14,12 @@ import {
   Plus,
   Search,
   Send,
+  Trash2,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
+import { resolveApiUrl } from '../lib/apiBase';
 import { buildAuthHeaders, getSpaceToken } from '../lib/authHeaders';
 import { ProfileAvatar } from './ui/MediaAvatar';
 import type {
@@ -25,6 +27,7 @@ import type {
   CourseOrganizationSession,
   InstructorCourse,
   TrainingModality,
+  TrainingQuoteLineItem,
   TrainingRequestRecord,
   TrainingRequestStage,
   TrainingRequestsOverviewPayload,
@@ -39,6 +42,7 @@ interface Props {
   allowCreateRequest?: boolean;
   initialRequestsPayload?: TrainingRequestsOverviewPayload | null;
   onSessionLinked?: (session: CourseOrganizationSession) => void;
+  onRequestsUpdated?: () => void;
   onOpenDirectChat?: (target: {
     targetUserId?: string;
     trainingRequestId?: string;
@@ -53,51 +57,71 @@ const STAGE_META: Record<
   TrainingRequestStage,
   { label: string; badgeClass: string; columnAccent: string }
 > = {
+  RECUE_RESPONSABLE_FORMATION: {
+    label: 'Reçue · Resp. Formation',
+    badgeClass: 'text-indigo-700 dark:text-indigo-300',
+    columnAccent: 'text-indigo-600 dark:text-indigo-400',
+  },
   NOUVELLE_DEMANDE: {
-    label: 'Nouvelle demande',
-    badgeClass: 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300',
+    label: 'Transmise au formateur',
+    badgeClass: 'text-blue-700 dark:text-blue-300',
     columnAccent: 'text-blue-600 dark:text-blue-400',
   },
   ANALYSE_BESOIN: {
     label: 'Analyse besoin',
-    badgeClass: 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300',
-    columnAccent: 'text-indigo-600 dark:text-indigo-400',
+    badgeClass: 'text-cyan-700 dark:text-cyan-300',
+    columnAccent: 'text-cyan-600 dark:text-cyan-400',
   },
   DEVIS_ENVOYE: {
-    label: 'Devis envoyé',
-    badgeClass: 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
+    label: 'Devis formateur reçu',
+    badgeClass: 'text-amber-700 dark:text-amber-300',
     columnAccent: 'text-amber-600 dark:text-amber-400',
+  },
+  DEVIS_FINAL_CLIENT: {
+    label: 'Devis final client',
+    badgeClass: 'text-purple-700 dark:text-purple-300',
+    columnAccent: 'text-purple-600 dark:text-purple-400',
   },
   VALIDEE_PLANIFIEE: {
     label: 'Validée & Planifiée',
-    badgeClass: 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300',
+    badgeClass: 'text-emerald-700 dark:text-emerald-300',
     columnAccent: 'text-emerald-600 dark:text-emerald-400',
   },
   EN_COURS: {
     label: 'En cours',
-    badgeClass: 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300',
+    badgeClass: 'text-orange-700 dark:text-orange-300',
     columnAccent: 'text-orange-600 dark:text-orange-400',
   },
   TERMINEE: {
     label: 'Terminée',
-    badgeClass: 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300',
+    badgeClass: 'text-gray-600 dark:text-gray-400',
     columnAccent: 'text-gray-600 dark:text-gray-400',
   },
   REFUSEE: {
     label: 'Refusée / Annulée',
-    badgeClass: 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300',
+    badgeClass: 'text-rose-700 dark:text-rose-300',
     columnAccent: 'text-rose-600 dark:text-rose-400',
   },
 };
 
-const PIPELINE_COLUMNS: TrainingRequestStage[] = [
+const BASE_PIPELINE_COLUMNS: TrainingRequestStage[] = [
+  'RECUE_RESPONSABLE_FORMATION',
   'NOUVELLE_DEMANDE',
   'ANALYSE_BESOIN',
   'DEVIS_ENVOYE',
+  'DEVIS_FINAL_CLIENT',
   'VALIDEE_PLANIFIEE',
   'EN_COURS',
   'TERMINEE',
 ];
+
+function sortRequestsByArrivalDesc(list: TrainingRequestRecord[]): TrainingRequestRecord[] {
+  return [...list].sort((a, b) => {
+    const tA = new Date(a.updatedAt || a.createdAt).getTime() || 0;
+    const tB = new Date(b.updatedAt || b.createdAt).getTime() || 0;
+    return tB - tA;
+  });
+}
 
 const PRIORITY_META: Record<'NORMALE' | 'HAUTE' | 'URGENTE', { label: string; className: string }> = {
   NORMALE: {
@@ -146,11 +170,12 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   allowCreateRequest = true,
   initialRequestsPayload,
   onSessionLinked,
+  onRequestsUpdated,
   onOpenDirectChat,
   onNotify,
 }) => {
-  const [requests, setRequests] = useState<TrainingRequestRecord[]>(
-    () => initialRequestsPayload?.requests || [],
+  const [requests, setRequests] = useState<TrainingRequestRecord[]>(() =>
+    sortRequestsByArrivalDesc(initialRequestsPayload?.requests || []),
   );
   const [instructorsCatalog, setInstructorsCatalog] = useState<
     TrainingRequestsOverviewPayload['instructorsCatalog']
@@ -168,6 +193,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   // Selected request detail panel
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [quoteDraft, setQuoteDraft] = useState<number>(0);
+  const [quoteItemsDraft, setQuoteItemsDraft] = useState<TrainingQuoteLineItem[]>([]);
   const [assignInstructorId, setAssignInstructorId] = useState<string>('');
   const [createLinkedSession, setCreateLinkedSession] = useState<boolean>(true);
   const [sessionDateDraft, setSessionDateDraft] = useState<string>('');
@@ -210,7 +236,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
     });
     if (!res.ok) return;
     const data = (await res.json()) as TrainingRequestsOverviewPayload;
-    setRequests(data.requests || []);
+    setRequests(sortRequestsByArrivalDesc(data.requests || []));
     setInstructorsCatalog(data.instructorsCatalog || []);
   }, [actorSpace]);
 
@@ -225,23 +251,27 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
     params.set('space', actorSpace);
     if (token) params.set('token', token);
 
-    const url = `/api/training-requests/stream?${params.toString()}`;
+    const url = resolveApiUrl(`/api/training-requests/stream?${params.toString()}`);
     setSseStatus('connecting');
     const es = new EventSource(url, { withCredentials: true });
 
     const mergeIncomingRequest = (incoming?: TrainingRequestRecord) => {
       if (!incoming) return;
+      if (actorSpace === 'instructor' && incoming.stage === 'RECUE_RESPONSABLE_FORMATION') {
+        return;
+      }
       setRequests((prev) => {
         const idx = prev.findIndex((r) => r.id === incoming.id);
-        if (idx === -1) return [incoming, ...prev];
+        if (idx === -1) return sortRequestsByArrivalDesc([incoming, ...prev]);
         const copy = [...prev];
         copy[idx] = {
           ...incoming,
           canManage: prev[idx].canManage ?? incoming.canManage,
         };
-        return copy;
+        return sortRequestsByArrivalDesc(copy);
       });
       setLastLiveEventAt(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      onRequestsUpdated?.();
     };
 
     es.addEventListener('connected', () => {
@@ -298,11 +328,56 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   // Synchronize drawer draft inputs when selecting a request
   useEffect(() => {
     if (!selectedRequest) return;
-    setQuoteDraft(selectedRequest.quotedAmountFcfa ?? selectedRequest.budgetEstimatedFcfa);
+    const starterUnitPrice =
+      selectedRequest.trainerTotalFcfa ??
+      selectedRequest.quotedAmountFcfa ??
+      selectedRequest.budgetEstimatedFcfa;
+    const existingItems: TrainingQuoteLineItem[] =
+      selectedRequest.quoteItems && selectedRequest.quoteItems.length > 0
+        ? selectedRequest.quoteItems.map((item) => ({ ...item }))
+        : [
+            {
+              id: `qi-${Date.now()}`,
+              label: 'Ingénierie & Animation pédagogique',
+              details: `${selectedRequest.durationHours}h · ${MODALITY_LABELS[selectedRequest.modality]}`,
+              quantity: 1,
+              unitPriceFcfa: starterUnitPrice,
+              totalFcfa: starterUnitPrice,
+            },
+          ];
+    setQuoteItemsDraft(existingItems);
+    const itemsSum = existingItems.reduce(
+      (s, it) => s + Math.max(0, Number(it.quantity) || 0) * Math.max(0, Number(it.unitPriceFcfa) || 0),
+      0,
+    );
+    setQuoteDraft(
+      selectedRequest.trainerTotalFcfa ??
+        selectedRequest.quotedAmountFcfa ??
+        itemsSum ??
+        selectedRequest.budgetEstimatedFcfa,
+    );
     setAssignInstructorId(selectedRequest.instructorId || '');
     setSessionDateDraft(selectedRequest.desiredStartDate);
     setSessionLocationDraft(selectedRequest.locationOrCity);
   }, [selectedRequest?.id]);
+
+  const quoteItemsTotal = useMemo(
+    () =>
+      quoteItemsDraft.reduce(
+        (sum, item) =>
+          sum + Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.unitPriceFcfa) || 0),
+        0,
+      ),
+    [quoteItemsDraft],
+  );
+
+  const visibleColumns = useMemo(
+    () =>
+      actorSpace === 'instructor'
+        ? BASE_PIPELINE_COLUMNS.filter((c) => c !== 'RECUE_RESPONSABLE_FORMATION')
+        : BASE_PIPELINE_COLUMNS,
+    [actorSpace],
+  );
 
   const kpis = useMemo(() => {
     const active = requests.filter((r) => r.stage !== 'REFUSEE');
@@ -314,12 +389,17 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
     return {
       total: requests.length,
       newAndAnalysis: requests.filter(
-        (r) => r.stage === 'NOUVELLE_DEMANDE' || r.stage === 'ANALYSE_BESOIN',
+        (r) =>
+          r.stage === 'RECUE_RESPONSABLE_FORMATION' ||
+          r.stage === 'NOUVELLE_DEMANDE' ||
+          r.stage === 'ANALYSE_BESOIN',
       ).length,
       quotedAndActive:
-        requests.filter((r) => r.stage === 'DEVIS_ENVOYE').length + validatedOrRunning,
+        requests.filter((r) => r.stage === 'DEVIS_ENVOYE' || r.stage === 'DEVIS_FINAL_CLIENT')
+          .length + validatedOrRunning,
       totalVolumeFcfa: active.reduce(
-        (sum, r) => sum + (r.quotedAmountFcfa ?? r.budgetEstimatedFcfa),
+        (sum, r) =>
+          sum + (r.finalClientTotalFcfa ?? r.quotedAmountFcfa ?? r.budgetEstimatedFcfa),
         0,
       ),
       conversionRatePct: active.length > 0 ? Math.round((converted / active.length) * 100) : 0,
@@ -327,28 +407,30 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   }, [requests]);
 
   const filteredRequests = useMemo(() => {
-    return requests.filter((r) => {
-      if (scopeFilter === 'MINE') {
-        const isMine =
-          actorSpace === 'instructor'
-            ? r.instructorId === actorId
-            : r.requesterUserId === actorId;
-        if (!isMine) return false;
-      }
-      if (scopeFilter === 'UNASSIGNED' && r.instructorId) return false;
-      if (stageFilter !== 'ALL' && r.stage !== stageFilter) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const hit =
-          r.reference.toLowerCase().includes(q) ||
-          r.title.toLowerCase().includes(q) ||
-          r.organizationName.toLowerCase().includes(q) ||
-          (r.instructorName || '').toLowerCase().includes(q) ||
-          r.requesterName.toLowerCase().includes(q);
-        if (!hit) return false;
-      }
-      return true;
-    });
+    return sortRequestsByArrivalDesc(
+      requests.filter((r) => {
+        if (scopeFilter === 'MINE') {
+          const isMine =
+            actorSpace === 'instructor'
+              ? r.instructorId === actorId
+              : r.requesterUserId === actorId;
+          if (!isMine) return false;
+        }
+        if (scopeFilter === 'UNASSIGNED' && r.instructorId) return false;
+        if (stageFilter !== 'ALL' && r.stage !== stageFilter) return false;
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          const hit =
+            r.reference.toLowerCase().includes(q) ||
+            r.title.toLowerCase().includes(q) ||
+            r.organizationName.toLowerCase().includes(q) ||
+            (r.instructorName || '').toLowerCase().includes(q) ||
+            r.requesterName.toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        return true;
+      }),
+    );
   }, [requests, scopeFilter, stageFilter, searchQuery, actorSpace, actorId]);
 
   async function handleClaimRequest(reqId: string) {
@@ -365,9 +447,12 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
       if (res.ok) {
         const data = (await res.json()) as { request: TrainingRequestRecord };
         setRequests((prev) =>
-          prev.map((r) => (r.id === data.request.id ? { ...data.request, canManage: true } : r)),
+          sortRequestsByArrivalDesc(
+            prev.map((r) => (r.id === data.request.id ? { ...data.request, canManage: true } : r)),
+          ),
         );
         onNotify?.(`Demande ${data.request.reference} prise en charge en temps réel.`);
+        onRequestsUpdated?.();
       }
     } finally {
       setSubmittingAction(false);
@@ -381,12 +466,20 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
       setDragError('Vous n’avez pas les droits nécessaires pour déplacer cette demande.');
       return;
     }
+    if (
+      actorSpace === 'instructor' &&
+      (targetStage === 'RECUE_RESPONSABLE_FORMATION' || targetStage === 'DEVIS_FINAL_CLIENT')
+    ) {
+      setDragError(
+        'Le devis final client est émis exclusivement par le Responsable de Formation après réception de votre devis.',
+      );
+      return;
+    }
 
     const previousStage = reqItem.stage;
     setDragError(null);
     setMovingRequestId(reqItem.id);
 
-    // Optimistic transition for instant drag-and-drop feedback
     setRequests((prev) =>
       prev.map((r) => (r.id === reqItem.id ? { ...r, stage: targetStage } : r)),
     );
@@ -415,13 +508,16 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
         session?: CourseOrganizationSession;
       };
       setRequests((prev) =>
-        prev.map((r) =>
-          r.id === data.request.id ? { ...data.request, canManage: reqItem.canManage } : r,
+        sortRequestsByArrivalDesc(
+          prev.map((r) =>
+            r.id === data.request.id ? { ...data.request, canManage: reqItem.canManage } : r,
+          ),
         ),
       );
       onNotify?.(
         `Demande ${data.request.reference} déplacée vers « ${STAGE_META[targetStage].label} ».`,
       );
+      onRequestsUpdated?.();
     } catch {
       setRequests((prev) =>
         prev.map((r) => (r.id === reqItem.id ? { ...r, stage: previousStage } : r)),
@@ -435,18 +531,36 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   async function handleTransitionStage(
     reqItem: TrainingRequestRecord,
     nextStage: TrainingRequestStage,
-    options?: { createSession?: boolean; customNote?: string },
+    options?: {
+      createSession?: boolean;
+      customNote?: string;
+      quoteItems?: TrainingQuoteLineItem[];
+      quotedAmountFcfa?: number;
+    },
   ) {
     setSubmittingAction(true);
+    setDragError(null);
     try {
       const isSelected = reqItem.id === selectedRequest?.id;
+      const computedAmount =
+        options?.quotedAmountFcfa ??
+        (isSelected && nextStage === 'DEVIS_ENVOYE'
+          ? quoteItemsTotal > 0
+            ? quoteItemsTotal
+            : quoteDraft
+          : isSelected && quoteDraft > 0
+          ? quoteDraft
+          : undefined);
       const res = await fetch(`/api/training-requests/${reqItem.id}/stage`, {
         method: 'PATCH',
         headers: buildAuthHeaders(actorSpace, true),
         credentials: 'include',
         body: JSON.stringify({
           stage: nextStage,
-          quotedAmountFcfa: isSelected && quoteDraft > 0 ? quoteDraft : undefined,
+          quotedAmountFcfa: computedAmount,
+          quoteItems:
+            options?.quoteItems ??
+            (isSelected && nextStage === 'DEVIS_ENVOYE' ? quoteItemsDraft : undefined),
           instructorId: isSelected && assignInstructorId ? assignInstructorId : undefined,
           note: options?.customNote,
           createSession: Boolean(options?.createSession),
@@ -455,25 +569,33 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
             isSelected && sessionLocationDraft ? sessionLocationDraft : reqItem.locationOrCity,
         }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          request: TrainingRequestRecord;
-          session?: CourseOrganizationSession;
-        };
-        setRequests((prev) =>
-          prev.map((r) =>
-            r.id === data.request.id ? { ...data.request, canManage: reqItem.canManage } : r,
-          ),
-        );
-        if (data.session && onSessionLinked) {
-          onSessionLinked(data.session);
-        }
-        onNotify?.(
-          data.session
-            ? `Demande ${data.request.reference} validée et séance ajoutée dans Organisation des cours.`
-            : `Demande ${data.request.reference} passée au stade : ${STAGE_META[nextStage].label}.`,
-        );
+      const data = (await res.json().catch(() => ({}))) as {
+        request?: TrainingRequestRecord;
+        session?: CourseOrganizationSession;
+        error?: string;
+      };
+      if (!res.ok || !data.request) {
+        setDragError(data.error || 'Transition refusée.');
+        onNotify?.(data.error || 'Transition refusée.');
+        return;
       }
+      const updatedReq = data.request;
+      setRequests((prev) =>
+        sortRequestsByArrivalDesc(
+          prev.map((r) =>
+            r.id === updatedReq.id ? { ...updatedReq, canManage: reqItem.canManage } : r,
+          ),
+        ),
+      );
+      if (data.session && onSessionLinked) {
+        onSessionLinked(data.session);
+      }
+      onRequestsUpdated?.();
+      onNotify?.(
+        data.session
+          ? `Demande ${updatedReq.reference} validée et séance ajoutée dans Organisation des cours.`
+          : `Demande ${updatedReq.reference} passée au stade : ${STAGE_META[nextStage].label}.`,
+      );
     } finally {
       setSubmittingAction(false);
     }
@@ -712,11 +834,16 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
             className="px-3 py-1.5 text-xs border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
           >
             <option value="ALL">Toutes les étapes</option>
-            {(Object.keys(STAGE_META) as TrainingRequestStage[]).map((st) => (
-              <option key={st} value={st}>
-                {STAGE_META[st].label}
-              </option>
-            ))}
+            {(Object.keys(STAGE_META) as TrainingRequestStage[])
+              .filter(
+                (st) =>
+                  !(actorSpace === 'instructor' && st === 'RECUE_RESPONSABLE_FORMATION'),
+              )
+              .map((st) => (
+                <option key={st} value={st}>
+                  {STAGE_META[st].label}
+                </option>
+              ))}
           </select>
         </div>
       </div>
@@ -737,7 +864,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {PIPELINE_COLUMNS.map((colStage) => {
+                {visibleColumns.map((colStage) => {
                   const colMeta = STAGE_META[colStage];
                   const colItems = filteredRequests.filter((r) => r.stage === colStage);
                   const isDropActive =
@@ -852,7 +979,11 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                                 </div>
                                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-[11px]">
                                   <span className="font-mono tabular-nums font-semibold text-gray-900 dark:text-gray-100">
-                                    {formatFcfa(reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa)}
+                                    {formatFcfa(
+                                      reqItem.finalClientTotalFcfa ??
+                                        reqItem.quotedAmountFcfa ??
+                                        reqItem.budgetEstimatedFcfa,
+                                    )}
                                   </span>
                                   <span className="text-gray-500 dark:text-gray-400 inline-flex items-center gap-1">
                                     <Users className="w-3 h-3" />
@@ -957,11 +1088,15 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                             )}
                           </td>
                           <td className="py-3 px-4 font-mono tabular-nums text-xs font-semibold text-gray-900 dark:text-gray-100">
-                            {formatFcfa(reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa)}
+                            {formatFcfa(
+                              reqItem.finalClientTotalFcfa ??
+                                reqItem.quotedAmountFcfa ??
+                                reqItem.budgetEstimatedFcfa,
+                            )}
                           </td>
                           <td className="py-3 px-4">
                             <span
-                              className={`px-2 py-0.5 rounded text-[11px] font-semibold ${stageMeta.badgeClass}`}
+                              className={`text-xs font-semibold whitespace-nowrap ${stageMeta.badgeClass}`}
                             >
                               {stageMeta.label}
                             </span>
@@ -1127,21 +1262,233 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                   </div>
                 )}
 
+              {/* Manager instruction banner if forwarded from Responsable Formation */}
+              {selectedRequest.managerInstruction && (
+                <div className="p-3 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-900 dark:text-indigo-200 space-y-1">
+                  <div className="font-bold">Instruction du Responsable de Formation</div>
+                  <div>{selectedRequest.managerInstruction}</div>
+                </div>
+              )}
+
+              {/* Final Client Quote & Commission Summary (when issued by Responsable Formation) */}
+              {selectedRequest.finalClientTotalFcfa !== undefined && (
+                <div className="p-3 rounded-lg bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-purple-900 dark:text-purple-200">
+                      Devis final envoyé au client
+                      {selectedRequest.finalQuoteNumber ? ` · ${selectedRequest.finalQuoteNumber}` : ''}
+                    </span>
+                    <span className="font-mono tabular-nums font-bold text-purple-700 dark:text-purple-300">
+                      {formatFcfa(selectedRequest.finalClientTotalFcfa)}
+                    </span>
+                  </div>
+                  {selectedRequest.trainerTotalFcfa !== undefined && (
+                    <div className="text-[11px] font-mono tabular-nums text-purple-800/80 dark:text-purple-300/80">
+                      Base formateur : {formatFcfa(selectedRequest.trainerTotalFcfa)}
+                      {actorSpace !== 'instructor' && selectedRequest.commissionRatePercent !== undefined
+                        ? ` · Commission ${selectedRequest.commissionRatePercent}% (+${formatFcfa(
+                            selectedRequest.commissionAmountFcfa || 0,
+                          )})`
+                        : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Quote & Session scheduling inputs for authorized managers/trainers */}
               {selectedRequest.canManage && (
-                <div className="space-y-2.5">
+                <div className="space-y-3">
+                  {/* Itemized Trainer Detailed Quote Builder */}
+                  {(selectedRequest.stage === 'NOUVELLE_DEMANDE' ||
+                    selectedRequest.stage === 'ANALYSE_BESOIN' ||
+                    selectedRequest.stage === 'DEVIS_ENVOYE') &&
+                  isTrainerOrAdmin ? (
+                    <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                          Devis détaillé formateur (postes & tarifs FCFA)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuoteItemsDraft((prev) => [
+                              ...prev,
+                              {
+                                id: `qi-${Date.now()}-${prev.length + 1}`,
+                                label: '',
+                                details: '',
+                                quantity: 1,
+                                unitPriceFcfa: 0,
+                                totalFcfa: 0,
+                              },
+                            ])
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-gray-900 text-[11px] font-semibold text-amber-800 dark:text-amber-200 whitespace-nowrap"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Ajouter un poste
+                        </button>
+                      </div>
+
+                      <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                        {quoteItemsDraft.map((item, idx) => {
+                          const lineSub =
+                            Math.max(0, Number(item.quantity) || 0) *
+                            Math.max(0, Number(item.unitPriceFcfa) || 0);
+                          return (
+                            <div
+                              key={item.id}
+                              className="p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-amber-200/80 dark:border-amber-900/60 space-y-2"
+                            >
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={item.label}
+                                  onChange={(e) =>
+                                    setQuoteItemsDraft((prev) =>
+                                      prev.map((row, i) =>
+                                        i === idx ? { ...row, label: e.target.value } : row,
+                                      ),
+                                    )
+                                  }
+                                  placeholder="Désignation (ex. Animation 14h, Supports, Évaluation)"
+                                  className="flex-1 px-2 py-1 text-xs border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded"
+                                />
+                                {quoteItemsDraft.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setQuoteItemsDraft((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                    title="Supprimer ce poste"
+                                    className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                              <input
+                                type="text"
+                                value={item.details || ''}
+                                onChange={(e) =>
+                                  setQuoteItemsDraft((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, details: e.target.value } : row,
+                                    ),
+                                  )
+                                }
+                                placeholder="Détails / livrable (optionnel)"
+                                className="w-full px-2 py-1 text-[11px] border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded"
+                              />
+                              <div className="grid grid-cols-3 gap-2 items-center">
+                                <div>
+                                  <label className="block text-[10px] text-gray-500">Qté</label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    value={item.quantity}
+                                    onChange={(e) =>
+                                      setQuoteItemsDraft((prev) =>
+                                        prev.map((row, i) => {
+                                          if (i !== idx) return row;
+                                          const quantity = Math.max(1, Number(e.target.value) || 1);
+                                          return {
+                                            ...row,
+                                            quantity,
+                                            totalFcfa: quantity * row.unitPriceFcfa,
+                                          };
+                                        }),
+                                      )
+                                    }
+                                    className="w-full px-2 py-1 text-xs font-mono tabular-nums border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-gray-500">P.U. (FCFA)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={5000}
+                                    value={item.unitPriceFcfa}
+                                    onChange={(e) =>
+                                      setQuoteItemsDraft((prev) =>
+                                        prev.map((row, i) => {
+                                          if (i !== idx) return row;
+                                          const unitPriceFcfa = Math.max(0, Number(e.target.value) || 0);
+                                          return {
+                                            ...row,
+                                            unitPriceFcfa,
+                                            totalFcfa: row.quantity * unitPriceFcfa,
+                                          };
+                                        }),
+                                      )
+                                    }
+                                    className="w-full px-2 py-1 text-xs font-mono tabular-nums border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded"
+                                  />
+                                </div>
+                                <div className="text-right">
+                                  <div className="text-[10px] text-gray-500">Sous-total</div>
+                                  <div className="text-xs font-mono tabular-nums font-bold text-gray-900 dark:text-gray-100">
+                                    {formatFcfa(lineSub)}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-amber-200 dark:border-amber-800 text-xs">
+                        <span className="font-semibold text-amber-900 dark:text-amber-200">
+                          Total devis formateur
+                        </span>
+                        <span className="font-mono tabular-nums font-bold text-amber-900 dark:text-amber-100">
+                          {formatFcfa(quoteItemsTotal)}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    selectedRequest.quoteItems &&
+                    selectedRequest.quoteItems.length > 0 && (
+                      <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 space-y-1.5">
+                        <div className="text-[11px] font-bold text-gray-700 dark:text-gray-300">
+                          Détail des postes chiffrés ({selectedRequest.quoteItems.length})
+                        </div>
+                        {selectedRequest.quoteItems.map((it) => (
+                          <div
+                            key={it.id}
+                            className="flex items-center justify-between gap-2 text-[11px] text-gray-600 dark:text-gray-400"
+                          >
+                            <span className="truncate">
+                              {it.label} × {it.quantity}
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-gray-900 dark:text-gray-200 shrink-0">
+                              {formatFcfa(it.quantity * it.unitPriceFcfa)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  )}
+
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[11px] font-medium text-gray-500 mb-1">
-                        Montant Devis (FCFA)
+                        Montant global (FCFA)
                       </label>
                       <input
                         type="number"
                         min={0}
                         step={50000}
-                        value={quoteDraft}
+                        value={quoteItemsTotal > 0 ? quoteItemsTotal : quoteDraft}
                         onChange={(e) => setQuoteDraft(Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 rounded-lg"
+                        readOnly={
+                          (selectedRequest.stage === 'NOUVELLE_DEMANDE' ||
+                            selectedRequest.stage === 'ANALYSE_BESOIN' ||
+                            selectedRequest.stage === 'DEVIS_ENVOYE') &&
+                          isTrainerOrAdmin
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 rounded-lg"
                       />
                     </div>
                     <div>
@@ -1152,14 +1499,15 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                         type="date"
                         value={sessionDateDraft}
                         onChange={(e) => setSessionDateDraft(e.target.value)}
-                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 rounded-lg"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 rounded-lg"
                       />
                     </div>
                   </div>
 
                   {selectedRequest.stage !== 'VALIDEE_PLANIFIEE' &&
                     selectedRequest.stage !== 'EN_COURS' &&
-                    selectedRequest.stage !== 'TERMINEE' && (
+                    selectedRequest.stage !== 'TERMINEE' &&
+                    actorSpace !== 'instructor' && (
                       <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
                         <input
                           type="checkbox"
@@ -1171,60 +1519,79 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                       </label>
                     )}
 
+                  {dragError && (
+                    <div className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                      {dragError}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap gap-2 pt-1">
                     {selectedRequest.stage === 'NOUVELLE_DEMANDE' && (
                       <button
                         type="button"
                         disabled={submittingAction}
                         onClick={() => void handleTransitionStage(selectedRequest, 'ANALYSE_BESOIN')}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                       >
                         Passer en analyse
                       </button>
                     )}
 
                     {(selectedRequest.stage === 'NOUVELLE_DEMANDE' ||
-                      selectedRequest.stage === 'ANALYSE_BESOIN') &&
+                      selectedRequest.stage === 'ANALYSE_BESOIN' ||
+                      selectedRequest.stage === 'DEVIS_ENVOYE') &&
                       isTrainerOrAdmin && (
+                        <button
+                          type="button"
+                          disabled={
+                            submittingAction ||
+                            (quoteItemsTotal <= 0 && quoteDraft <= 0) ||
+                            quoteItemsDraft.some((it) => !it.label.trim())
+                          }
+                          onClick={() =>
+                            void handleTransitionStage(selectedRequest, 'DEVIS_ENVOYE', {
+                              quoteItems: quoteItemsDraft,
+                              quotedAmountFcfa: quoteItemsTotal > 0 ? quoteItemsTotal : quoteDraft,
+                              customNote: `Devis détaillé formateur envoyé au Responsable Formation (${formatFcfa(
+                                quoteItemsTotal > 0 ? quoteItemsTotal : quoteDraft,
+                              )})`,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {selectedRequest.stage === 'DEVIS_ENVOYE'
+                            ? 'Mettre à jour mon devis détaillé'
+                            : 'Envoyer mon devis au Responsable Formation'}
+                        </button>
+                      )}
+
+                    {actorSpace !== 'instructor' &&
+                      (selectedRequest.stage === 'DEVIS_FINAL_CLIENT' ||
+                        selectedRequest.stage === 'DEVIS_ENVOYE' ||
+                        selectedRequest.stage === 'ANALYSE_BESOIN') && (
                         <button
                           type="button"
                           disabled={submittingAction}
                           onClick={() =>
-                            void handleTransitionStage(selectedRequest, 'DEVIS_ENVOYE', {
-                              customNote: `Devis émis pour ${formatFcfa(quoteDraft)}`,
+                            void handleTransitionStage(selectedRequest, 'VALIDEE_PLANIFIEE', {
+                              createSession: createLinkedSession,
+                              customNote: 'Devis approuvé & session planifiée',
                             })
                           }
-                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
-                          <FileText className="w-3.5 h-3.5" />
-                          Envoyer le devis
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Valider & Planifier
                         </button>
                       )}
-
-                    {(selectedRequest.stage === 'DEVIS_ENVOYE' ||
-                      selectedRequest.stage === 'ANALYSE_BESOIN') && (
-                      <button
-                        type="button"
-                        disabled={submittingAction}
-                        onClick={() =>
-                          void handleTransitionStage(selectedRequest, 'VALIDEE_PLANIFIEE', {
-                            createSession: createLinkedSession,
-                            customNote: 'Devis approuvé & session planifiée',
-                          })
-                        }
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Valider & Planifier
-                      </button>
-                    )}
 
                     {selectedRequest.stage === 'VALIDEE_PLANIFIEE' && isTrainerOrAdmin && (
                       <button
                         type="button"
                         disabled={submittingAction}
                         onClick={() => void handleTransitionStage(selectedRequest, 'EN_COURS')}
-                        className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold"
+                        className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                       >
                         Démarrer la formation
                       </button>
@@ -1235,7 +1602,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                         type="button"
                         disabled={submittingAction}
                         onClick={() => void handleTransitionStage(selectedRequest, 'TERMINEE')}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                       >
                         Clôturer la formation
                       </button>
@@ -1247,7 +1614,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                           type="button"
                           disabled={submittingAction}
                           onClick={() => void handleTransitionStage(selectedRequest, 'REFUSEE')}
-                          className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-900/20"
+                          className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-900/20 whitespace-nowrap shrink-0"
                         >
                           Refuser / Annuler
                         </button>

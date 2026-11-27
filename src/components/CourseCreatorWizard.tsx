@@ -325,8 +325,11 @@ export const CourseCreatorWizard: React.FC<Props> = ({
       setStep(1);
       return;
     }
-    if (targetStatus === 'PUBLISHED' && totalLessons === 0) {
-      setFormError('Ajoutez au moins une leçon dans un chapitre avant de publier.');
+    if (
+      (targetStatus === 'PUBLISHED' || targetStatus === 'PENDING_VALIDATION') &&
+      totalLessons === 0
+    ) {
+      setFormError('Ajoutez au moins une leçon dans un chapitre avant de soumettre pour validation.');
       setStep(2);
       return;
     }
@@ -1345,15 +1348,15 @@ export const CourseCreatorWizard: React.FC<Props> = ({
             <button
               type="button"
               disabled={saving}
-              onClick={() => void handleSubmitCourse('PUBLISHED')}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm disabled:opacity-50"
+              onClick={() => void handleSubmitCourse('PENDING_VALIDATION')}
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Check className="w-4 h-4" />
               {saving
                 ? 'Enregistrement...'
                 : initialCourse
-                ? 'Mettre à jour et publier'
-                : 'Publier le cours'}
+                ? 'Mettre à jour & soumettre'
+                : 'Soumettre pour validation'}
             </button>
           )}
         </div>

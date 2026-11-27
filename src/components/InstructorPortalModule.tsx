@@ -86,16 +86,24 @@ const MODALITY_META: Record<
 
 const STATUS_META: Record<CourseStatus, { label: string; className: string }> = {
   PUBLISHED: {
-    label: 'Publié',
-    className: 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300',
+    label: 'Publié sur la vitrine',
+    className: 'text-emerald-700 dark:text-emerald-300',
+  },
+  PENDING_VALIDATION: {
+    label: 'En validation Responsable Formation',
+    className: 'text-indigo-700 dark:text-indigo-300',
+  },
+  REJECTED: {
+    label: 'Refusé — à corriger',
+    className: 'text-rose-700 dark:text-rose-300',
   },
   DRAFT: {
     label: 'Brouillon',
-    className: 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
+    className: 'text-amber-700 dark:text-amber-300',
   },
   ARCHIVED: {
     label: 'Archivé',
-    className: 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400',
+    className: 'text-gray-600 dark:text-gray-400',
   },
 };
 
@@ -306,8 +314,8 @@ export const InstructorPortalModule: React.FC = () => {
       setEditingCourse(null);
       setActiveTab('courses');
       setFeedbackBanner(
-        publishStatus === 'PUBLISHED'
-          ? `Le cours « ${data.course.title} » est désormais publié dans le catalogue.`
+        publishStatus === 'PENDING_VALIDATION' || publishStatus === 'PUBLISHED'
+          ? `Le cours « ${data.course.title} » a été transmis au Responsable de Formation pour validation avant publication sur la vitrine.`
           : `Le cours « ${data.course.title} » a été enregistré en brouillon.`,
       );
     } finally {
@@ -322,13 +330,17 @@ export const InstructorPortalModule: React.FC = () => {
       credentials: 'include',
       body: JSON.stringify({ status }),
     });
-    if (!res.ok) return;
-    const data = (await res.json()) as { course: InstructorCourse };
-    setCourses((prev) => prev.map((c) => (c.id === data.course.id ? data.course : c)));
+    const data = (await res.json()) as { course?: InstructorCourse; error?: string };
+    if (!res.ok || !data.course) {
+      setFeedbackBanner(data.error || 'Modification du statut impossible.');
+      return;
+    }
+    const updatedCourse = data.course;
+    setCourses((prev) => prev.map((c) => (c.id === updatedCourse.id ? updatedCourse : c)));
     setFeedbackBanner(
-      status === 'PUBLISHED'
-        ? `« ${course.title} » publié en ligne.`
-        : status === 'DRAFT'
+      updatedCourse.status === 'PENDING_VALIDATION'
+        ? `« ${course.title} » envoyé au Responsable de Formation pour validation.`
+        : updatedCourse.status === 'DRAFT'
         ? `« ${course.title} » repassé en brouillon.`
         : `« ${course.title} » archivé.`,
     );
@@ -739,7 +751,9 @@ export const InstructorPortalModule: React.FC = () => {
                 className="px-3 py-1.5 text-xs font-semibold border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 rounded-lg"
               >
                 <option value="ALL">Tous les statuts</option>
-                <option value="PUBLISHED">Publiés</option>
+                <option value="PUBLISHED">Publiés sur la vitrine</option>
+                <option value="PENDING_VALIDATION">En validation</option>
+                <option value="REJECTED">Refusés — à corriger</option>
                 <option value="DRAFT">Brouillons</option>
                 <option value="ARCHIVED">Archivés</option>
               </select>
@@ -805,7 +819,7 @@ export const InstructorPortalModule: React.FC = () => {
                                 <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-gray-500 dark:text-gray-400">
                                   <span>{course.category}</span>
                                   <span>·</span>
-                                  <span className="font-mono">
+                                  <span className="font-mono tabular-nums">
                                     {course.chapters.length} ch. / {totalLessons} leçons
                                   </span>
                                   {lessonTypes.map((t) => {
@@ -813,14 +827,20 @@ export const InstructorPortalModule: React.FC = () => {
                                     return (
                                       <span
                                         key={t}
-                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300"
+                                        className="inline-flex items-center gap-0.5 text-gray-600 dark:text-gray-300"
                                       >
+                                        <span>·</span>
                                         <Icon className="w-2.5 h-2.5" />
                                         {LESSON_LABEL[t]}
                                       </span>
                                     );
                                   })}
                                 </div>
+                                {course.status === 'REJECTED' && course.rejectionReason && (
+                                  <div className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+                                    Motif du refus : {course.rejectionReason}
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -833,22 +853,22 @@ export const InstructorPortalModule: React.FC = () => {
                               {mod.label}
                             </span>
                             {course.nextSessionDate && (
-                              <div className="text-[11px] font-mono text-gray-400 mt-1">
+                              <div className="text-[11px] font-mono tabular-nums text-gray-400 mt-1">
                                 {course.nextSessionDate}
                               </div>
                             )}
                           </td>
 
-                          <td className="py-3.5 px-4 font-mono text-xs font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                          <td className="py-3.5 px-4 font-mono tabular-nums text-xs font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
                             {course.pricingModel === 'FREE' ? 'Gratuit' : formatFcfa(course.priceFcfa)}
                           </td>
 
-                          <td className="py-3.5 px-4 font-mono text-xs text-gray-700 dark:text-gray-300">
+                          <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-gray-700 dark:text-gray-300">
                             {course.enrolledCount}
                           </td>
 
                           <td className="py-3.5 px-4">
-                            <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${st.className}`}>
+                            <span className={`text-xs font-semibold whitespace-nowrap ${st.className}`}>
                               {st.label}
                             </span>
                           </td>
@@ -878,7 +898,7 @@ export const InstructorPortalModule: React.FC = () => {
                                   type="button"
                                   onClick={() => openEditWizard(course)}
                                   title="Modifier le cours"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200 whitespace-nowrap shrink-0"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                   Modifier
@@ -888,34 +908,47 @@ export const InstructorPortalModule: React.FC = () => {
                                   type="button"
                                   onClick={() => setPreviewCourse(course)}
                                   title="Aperçu apprenant"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-blue-700 dark:text-blue-300"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap shrink-0"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
                                   Aperçu
                                 </button>
 
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleChangeStatus(
-                                      course,
-                                      course.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED',
-                                    )
-                                  }
-                                  title={
-                                    course.status === 'PUBLISHED'
-                                      ? 'Repasser en brouillon'
-                                      : 'Publier le cours'
-                                  }
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
-                                    course.status === 'PUBLISHED'
-                                      ? 'border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-900/20'
-                                      : 'border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-900/20'
-                                  }`}
-                                >
-                                  <Globe className="w-3.5 h-3.5" />
-                                  {course.status === 'PUBLISHED' ? 'Dépublier' : 'Publier'}
-                                </button>
+                                {course.status === 'PUBLISHED' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleChangeStatus(course, 'DRAFT')}
+                                    title="Retirer de la vitrine et repasser en brouillon"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-900/20 text-xs font-semibold whitespace-nowrap shrink-0"
+                                  >
+                                    <Globe className="w-3.5 h-3.5" />
+                                    Dépublier
+                                  </button>
+                                ) : course.status === 'PENDING_VALIDATION' ? (
+                                  <>
+                                    <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 px-1.5 whitespace-nowrap">
+                                      Validation Responsable Formation…
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleChangeStatus(course, 'DRAFT')}
+                                      title="Retirer la soumission et repasser en brouillon"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-xs font-semibold whitespace-nowrap shrink-0"
+                                    >
+                                      Retirer
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleChangeStatus(course, 'PENDING_VALIDATION')}
+                                    title="Soumettre au Responsable de Formation pour publication"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-900/20 text-xs font-semibold whitespace-nowrap shrink-0"
+                                  >
+                                    <Globe className="w-3.5 h-3.5" />
+                                    Soumettre pour validation
+                                  </button>
+                                )}
 
                                 <button
                                   type="button"
@@ -975,60 +1008,76 @@ export const InstructorPortalModule: React.FC = () => {
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
-                      <span
-                        className={`absolute top-3 right-3 px-2.5 py-0.5 rounded-full text-[11px] font-bold shadow ${st.className}`}
-                      >
-                        {st.label}
-                      </span>
                     </div>
 
                     <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold ${mod.className}`}
-                          >
-                            <ModIcon className="w-3 h-3" />
-                            {mod.label}
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className={`font-semibold ${st.className}`}>
+                            {st.label}
                           </span>
-                          <span className="font-mono text-xs font-bold text-orange-600 dark:text-orange-400">
+                          <span className="font-mono tabular-nums text-xs font-bold text-orange-600 dark:text-orange-400">
                             {course.pricingModel === 'FREE' ? 'Gratuit' : formatFcfa(course.priceFcfa)}
                           </span>
                         </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                          <ModIcon className="w-3 h-3" />
+                          <span>{mod.label}</span>
+                          <span>·</span>
+                          <span>{course.category}</span>
+                        </div>
                         <h4 className="font-bold text-gray-900 dark:text-gray-100">{course.title}</h4>
-                        <div className="text-[11px] font-mono text-gray-500 dark:text-gray-400">
+                        <div className="text-[11px] font-mono tabular-nums text-gray-500 dark:text-gray-400">
                           {course.estimatedDuration} · {course.chapters.length} chapitres · {totalLessons} leçons ·{' '}
                           {course.enrolledCount} inscrits
                         </div>
+                        {course.status === 'REJECTED' && course.rejectionReason && (
+                          <div className="text-[11px] text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/20 p-2 rounded-lg border border-rose-200 dark:border-rose-800">
+                            Motif du refus : {course.rejectionReason}
+                          </div>
+                        )}
                       </div>
 
                       <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex flex-wrap gap-1.5">
                         <button
                           type="button"
                           onClick={() => openEditWizard(course)}
-                          className="flex-1 py-1.5 px-2.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800"
+                          className="flex-1 py-1.5 px-2.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-800 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 whitespace-nowrap"
                         >
                           Modifier
                         </button>
                         <button
                           type="button"
                           onClick={() => setPreviewCourse(course)}
-                          className="flex-1 py-1.5 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-50"
+                          className="flex-1 py-1.5 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-50 whitespace-nowrap"
                         >
                           Aperçu
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleChangeStatus(
-                              course,
-                              course.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED',
-                            )
-                          }
-                          className="py-1.5 px-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                        >
-                          {course.status === 'PUBLISHED' ? 'Dépublier' : 'Publier'}
-                        </button>
+                        {course.status === 'PUBLISHED' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeStatus(course, 'DRAFT')}
+                            className="py-1.5 px-2.5 rounded-lg bg-amber-600 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                          >
+                            Dépublier
+                          </button>
+                        ) : course.status === 'PENDING_VALIDATION' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeStatus(course, 'DRAFT')}
+                            className="py-1.5 px-2.5 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-xs font-semibold whitespace-nowrap shrink-0"
+                          >
+                            Retirer soumission
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeStatus(course, 'PENDING_VALIDATION')}
+                            className="py-1.5 px-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                          >
+                            Soumettre
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleDuplicateCourse(course)}

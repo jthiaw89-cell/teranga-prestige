@@ -6,7 +6,6 @@ import {
   ArrowUp,
   Award,
   BookOpen,
-  Building2,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -322,6 +321,33 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
     instructorName: string;
   } | null>(null);
 
+  const [trackModalOpen, setTrackModalOpen] = useState(false);
+  const [trackRef, setTrackRef] = useState('');
+  const [trackEmail, setTrackEmail] = useState('');
+  const [trackLoading, setTrackLoading] = useState(false);
+  const [trackError, setTrackError] = useState<string | null>(null);
+  const [trackResult, setTrackResult] = useState<{
+    reference: string;
+    title: string;
+    organizationName: string;
+    desiredStartDate: string;
+    locationOrCity: string;
+    participantsCount: number;
+    stageLabel: string;
+    finalQuoteNumber?: string;
+    finalClientTotalFcfa?: number;
+    finalQuoteNotes?: string;
+    clientQuoteItems?: Array<{
+      id: string;
+      label: string;
+      details?: string;
+      quantity: number;
+      unitPriceFcfa: number;
+      totalFcfa: number;
+    }>;
+    isFinalQuoteReady: boolean;
+  } | null>(null);
+
   // Reset per-course UI when route courseId changes
   useEffect(() => {
     setHeroImageFailed(false);
@@ -543,17 +569,46 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
         setSubmitError(data.error || 'Impossible de transmettre la demande.');
         return;
       }
+      const refCode = data.request?.reference || 'DEM-FRM-2026';
       setSubmitSuccess({
-        reference: data.request?.reference || 'FRM-VIT-2026',
-        message: data.message || `Votre demande a été transmise à ${activeCourse.instructorName}.`,
+        reference: refCode,
+        message:
+          data.message ||
+          `Votre demande a bien été reçue par le Responsable de Formation, qui la transmet à ${activeCourse.instructorName} pour établissement du devis détaillé.`,
         instructorName: data.instructorName || activeCourse.instructorName,
       });
+      setTrackRef(refCode);
+      setTrackEmail(requesterEmail.trim());
       setObjectives('');
       onRefreshLiveData?.();
     } catch {
       setSubmitError('Erreur réseau lors de l’envoi de votre inscription.');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleTrackTrainingQuote(e?: React.FormEvent, overrideRef?: string, overrideEmail?: string) {
+    e?.preventDefault();
+    const refVal = (overrideRef ?? trackRef).trim();
+    const emailVal = (overrideEmail ?? trackEmail).trim();
+    if (!refVal || !emailVal) return;
+    setTrackLoading(true);
+    setTrackError(null);
+    try {
+      const qs = new URLSearchParams({ ref: refVal, email: emailVal });
+      const res = await fetch(`/api/public/training-requests/track?${qs.toString()}`);
+      const data = await res.json();
+      if (!res.ok) {
+        setTrackError(data.error || 'Dossier de formation introuvable.');
+        setTrackResult(null);
+        return;
+      }
+      setTrackResult(data.tracking);
+    } catch {
+      setTrackError('Impossible de vérifier votre devis pour le moment.');
+    } finally {
+      setTrackLoading(false);
     }
   }
 
@@ -1359,10 +1414,9 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                 <button
                   type="button"
                   onClick={() => openEnrollModal('ENTREPRISE')}
-                  className="w-full py-3 px-4 rounded-xl border border-[#0B1F3A] text-[#0B1F3A] hover:bg-[#0B1F3A] hover:text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition"
+                  className="w-full py-3 px-4 rounded-xl border border-[#0B1F3A] text-[#0B1F3A] hover:bg-[#0B1F3A] hover:text-white text-xs font-bold inline-flex items-center justify-center transition"
                 >
                   Demander un devis entreprise
-                  <Building2 className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -1552,27 +1606,31 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                       Référence : {submitSuccess.reference}
                     </div>
                     <h3 className="text-xl font-bold text-[#0B1F3A]">
-                      Demande transmise à {submitSuccess.instructorName}
+                      Demande reçue par le Responsable de Formation
                     </h3>
                     <p className="text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-                      {submitSuccess.message} Votre dossier apparaît immédiatement dans l’Espace Formateur et le Portail Responsable Formation.
+                      {submitSuccess.message} Le dossier sera transmis au formateur {submitSuccess.instructorName} pour établissement du devis détaillé, puis finalisé par le Responsable de Formation.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                     <button
                       type="button"
+                      onClick={() => {
+                        setModalOpen(false);
+                        setTrackModalOpen(true);
+                        void handleTrackTrainingQuote(undefined, submitSuccess.reference, requesterEmail);
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-[#0F9D73] text-white text-xs font-bold hover:bg-[#0c825f] transition whitespace-nowrap"
+                    >
+                      Suivre mon devis
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setModalOpen(false)}
-                      className="px-5 py-2.5 rounded-xl bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#13325c] transition"
+                      className="px-5 py-2.5 rounded-xl bg-[#0B1F3A] text-white text-xs font-bold hover:bg-[#13325c] transition whitespace-nowrap"
                     >
                       Revenir au programme
                     </button>
-                    <Link
-                      to="/connexion?space=instructor&target=instructor"
-                      onClick={() => setModalOpen(false)}
-                      className="px-5 py-2.5 rounded-xl border border-slate-300 text-[#0B1F3A] text-xs font-semibold hover:bg-slate-50 transition"
-                    >
-                      Ouvrir l’Espace Formateur →
-                    </Link>
                   </div>
                 </div>
               ) : (
@@ -1761,6 +1819,166 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                     </button>
                   </div>
                 </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE SUIVI & CONSULTATION DEVIS FINAL FORMATION */}
+      {trackModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="course-track-quote-modal-title"
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTrackModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-2xl max-h-[calc(100vh-1.5rem)] sm:max-h-[90vh] rounded-2xl sm:rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+            <div className="shrink-0 bg-[#0B1F3A] text-white px-5 sm:px-6 py-4 flex items-start justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs font-semibold text-[#6ee7b7]">
+                  Espace Client · Suivi de demande de formation &amp; Devis final
+                </div>
+                <h2 id="course-track-quote-modal-title" className="text-base sm:text-lg font-bold">
+                  Suivre ma demande et consulter mon devis final
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrackModalOpen(false)}
+                aria-label="Fermer"
+                className="shrink-0 p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-5 flex-1 overflow-y-auto">
+              <form
+                onSubmit={(e) => void handleTrackTrainingQuote(e)}
+                className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-4 rounded-2xl bg-[#FAF7F2] border border-slate-200"
+              >
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Référence dossier *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={trackRef}
+                    onChange={(e) => setTrackRef(e.target.value)}
+                    placeholder="Ex. DEM-FRM-2026-042"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono text-[#0B1F3A]"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    E-mail utilisé lors de la demande *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={trackEmail}
+                    onChange={(e) => setTrackEmail(e.target.value)}
+                    placeholder="nom@entreprise.sn"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-[#0B1F3A]"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex items-end">
+                  <button
+                    type="submit"
+                    disabled={trackLoading}
+                    className="w-full py-2 px-3 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-xs font-bold transition"
+                  >
+                    {trackLoading ? '…' : 'Vérifier'}
+                  </button>
+                </div>
+              </form>
+
+              {trackError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">
+                  {trackError}
+                </div>
+              )}
+
+              {trackResult && (
+                <div className="space-y-4 rounded-2xl border border-slate-200 p-5 bg-white">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div>
+                      <div className="text-xs font-mono font-bold text-[#0F9D73]">
+                        {trackResult.reference}
+                        {trackResult.finalQuoteNumber ? ` · Devis ${trackResult.finalQuoteNumber}` : ''}
+                      </div>
+                      <h3 className="text-base font-bold text-[#0B1F3A] mt-0.5">
+                        {trackResult.title}
+                      </h3>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {trackResult.organizationName} · {trackResult.desiredStartDate} ·{' '}
+                        {trackResult.locationOrCity} · {trackResult.participantsCount} participant(s)
+                      </div>
+                    </div>
+                    <span className="text-xs font-bold text-[#0B1F3A]">
+                      {trackResult.stageLabel}
+                    </span>
+                  </div>
+
+                  {trackResult.isFinalQuoteReady && trackResult.finalClientTotalFcfa ? (
+                    <div className="space-y-3">
+                      <div className="text-xs font-bold text-[#0F9D73]">
+                        Votre devis final officiel établi par le Responsable de Formation Teranex :
+                      </div>
+                      {trackResult.clientQuoteItems && trackResult.clientQuoteItems.length > 0 && (
+                        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="py-2 px-3">Prestation pédagogique</th>
+                                <th className="py-2 px-3 text-right">Qté</th>
+                                <th className="py-2 px-3 text-right">P.U.</th>
+                                <th className="py-2 px-3 text-right">Total</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {trackResult.clientQuoteItems.map((it) => (
+                                <tr key={it.id}>
+                                  <td className="py-2 px-3">
+                                    <div className="font-semibold text-[#0B1F3A]">{it.label}</div>
+                                    {it.details && <div className="text-[11px] text-slate-500">{it.details}</div>}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums">{it.quantity}</td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                    {formatFcfa(it.unitPriceFcfa)}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums font-bold">
+                                    {formatFcfa(it.totalFcfa)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#FAF7F2] border border-slate-200">
+                        <div className="text-xs text-slate-600">
+                          {trackResult.finalQuoteNotes || 'Validité 30 jours · Coordination & attestations QR Teranex incluses.'}
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[11px] text-slate-500">Montant Total Net</div>
+                          <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B1F3A]">
+                            {formatFcfa(trackResult.finalClientTotalFcfa)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-[#FAF7F2] border border-slate-200 p-4 text-xs text-slate-600 leading-relaxed">
+                      Votre demande est en cours de traitement. Le Responsable de Formation coordonne le chiffrage détaillé avec le formateur et vous mettra à disposition votre devis final ici dès validation.
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>

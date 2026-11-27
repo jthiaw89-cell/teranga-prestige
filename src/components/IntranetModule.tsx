@@ -35,6 +35,7 @@ import {
   VideoOff,
   X,
 } from 'lucide-react';
+import { resolveWsUrl } from '../lib/apiBase';
 import { buildAuthHeaders, getSpaceToken } from '../lib/authHeaders';
 import { ProfileAvatar } from './ui/MediaAvatar';
 import type { AuthSessionSummary } from './LoginScreen';
@@ -352,8 +353,9 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
 
     const connectWs = () => {
       const token = getSpaceToken(activeSpace) || '';
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws/teams?token=${encodeURIComponent(token)}&space=${encodeURIComponent(activeSpace)}`;
+      const url = resolveWsUrl(
+        `/ws/teams?token=${encodeURIComponent(token)}&space=${encodeURIComponent(activeSpace)}`,
+      );
       const ws = new WebSocket(url);
       wsRef.current = ws;
 

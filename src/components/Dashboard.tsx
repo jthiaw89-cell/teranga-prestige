@@ -51,6 +51,7 @@ import {
   DashboardActivityD3,
   type ActivityD3Metrics,
 } from './DashboardActivityD3';
+import { NgoDashboardWidgets } from './ngo/NgoDashboardWidgets';
 import type {
   AuthSessionSummary,
   CrmPipelineStage,
@@ -81,7 +82,15 @@ export type DashboardTargetSection =
   | 'reports'
   | 'org_admin'
   | 'notifications'
-  | 'learning';
+  | 'learning'
+  | 'ngo_projects'
+  | 'ngo_finance'
+  | 'ngo_reports'
+  | 'ngo_field'
+  | 'ngo_partners'
+  | 'ngo_fundraising'
+  | 'ngo_governance'
+  | 'ngo_portal';
 
 interface Props {
   session: AuthSessionSummary;
@@ -758,6 +767,15 @@ export const Dashboard: React.FC<Props> = ({
       <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 sm:p-8 text-center text-sm text-gray-500 dark:text-gray-400">
         Chargement de votre tableau de bord personnel ({session.name})...
       </div>
+    );
+  }
+
+  if (session.ngoRole || session.organizationType === 'ONG_ASSOCIATION') {
+    return (
+      <NgoDashboardWidgets
+        session={session}
+        onNavigate={(sec) => onNavigate(sec as DashboardTargetSection)}
+      />
     );
   }
 

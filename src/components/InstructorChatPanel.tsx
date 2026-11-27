@@ -17,6 +17,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { resolveWsUrl } from '../lib/apiBase';
 import type {
   AuthSpace,
   InstructorChatContact,
@@ -231,11 +232,10 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
 
     const connect = () => {
       if (disposed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const params = new URLSearchParams();
       if (wsToken) params.set('token', wsToken);
       if (wsSpace) params.set('space', wsSpace);
-      const url = `${proto}//${window.location.host}/ws/instructor-chat?${params.toString()}`;
+      const url = resolveWsUrl(`/ws/instructor-chat?${params.toString()}`);
 
       const ws = new WebSocket(url);
       wsRef.current = ws;

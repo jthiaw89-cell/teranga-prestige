@@ -12,8 +12,10 @@ import type {
   TrainingModality,
   TrainingPlanItemStatus,
   TrainingRegistrationStatus,
+  TrainingRequestRecord,
   TrainingSessionAttendee,
 } from '../src/types.js';
+import type { pushPlatformNotification } from './cahierModules.js';
 import { store } from './db.js';
 import { registerModulePersistence } from './persistence.js';
 import { getCahierCollections } from './cahierModules.js';
@@ -39,6 +41,12 @@ export interface RegisterTrainingManagerPortalDeps {
     details: string;
     severity: 'INFO' | 'WARNING' | 'CRITICAL';
   }) => void;
+  pushNotification?: typeof pushPlatformNotification;
+  broadcastTrainingEvent?: (event: {
+    eventType: 'training_request:created' | 'training_request:updated' | 'training_request:message';
+    request: TrainingRequestRecord;
+  }) => void;
+  syncTrainingCommission?: (reqItem: TrainingRequestRecord) => void;
 }
 
 interface SessionDetailsRecord {
@@ -233,7 +241,7 @@ export function registerTrainingManagerPortalModule(
   app: Express,
   deps: RegisterTrainingManagerPortalDeps,
 ) {
-  const { getActiveActor, addAuditLog } = deps;
+  const { getActiveActor, addAuditLog, pushNotification, broadcastTrainingEvent, syncTrainingCommission } = deps;
 
   function canManageTraining(actor: TrainingManagerActor | null): actor is TrainingManagerActor {
     if (!actor) return false;
@@ -403,13 +411,49 @@ export function registerTrainingManagerPortalModule(
       };
     });
 
-    const visibleRequests = store.trainingRequests.filter((r) => {
-      return (
-        r.requesterUserId === actor.id ||
-        r.requesterSpace === 'intranet' ||
-        r.requesterUserId === 'vitrine-training-client'
-      );
-    });
+    const visibleRequests = store.trainingRequests
+      .filter((r) => {
+        return (
+          r.requesterUserId === actor.id ||
+          r.requesterSpace === 'intranet' ||
+          r.requesterUserId === 'vitrine-training-client' ||
+          r.source === 'VITRINE_CLIENT'
+        );
+      })
+      .map((r) => {
+        const inst = r.instructorId
+          ? store.instructorUsers.find((u) => u.id === r.instructorId)
+          : undefined;
+        return {
+          ...r,
+          instructorAvatarUrl: inst?.avatarUrl || r.instructorAvatarUrl,
+        };
+      })
+      .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+
+    const courseStatusPriority: Record<string, number> = {
+      PENDING_VALIDATION: 0,
+      REJECTED: 1,
+      DRAFT: 2,
+      PUBLISHED: 3,
+      ARCHIVED: 4,
+    };
+
+    const coursesForValidation = store.instructorCourses
+      .map((c) => {
+        const inst = store.instructorUsers.find((u) => u.id === c.instructorId);
+        return {
+          ...c,
+          instructorName: inst?.name || c.instructorName,
+          instructorAvatarUrl: inst?.avatarUrl || c.instructorAvatarUrl,
+        };
+      })
+      .sort((a, b) => {
+        const pa = courseStatusPriority[a.status] ?? 9;
+        const pb = courseStatusPriority[b.status] ?? 9;
+        if (pa !== pb) return pa - pb;
+        return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
+      });
 
     const instructorsCatalog = store.instructorUsers.map((u) => ({
       id: u.id,
@@ -441,10 +485,22 @@ export function registerTrainingManagerPortalModule(
     const budgetCommittedFcfa = trainingBudgetLines.reduce((s, b) => s + b.committedFcfa, 0);
     const budgetPaidFcfa = trainingBudgetLines.reduce((s, b) => s + b.paidFcfa, 0);
     const pendingRequestsCount = visibleRequests.filter((r) =>
-      ['NOUVELLE_DEMANDE', 'ANALYSE_BESOIN', 'DEVIS_ENVOYE'].includes(r.stage),
+      [
+        'RECUE_RESPONSABLE_FORMATION',
+        'NOUVELLE_DEMANDE',
+        'ANALYSE_BESOIN',
+        'DEVIS_ENVOYE',
+        'DEVIS_FINAL_CLIENT',
+      ].includes(r.stage),
     ).length;
     const expiringHabilitationsCount = habilitationsList.filter(
       (h) => h.status === 'A_RENOUVELER' || h.status === 'EXPIRE',
+    ).length;
+    const pendingValidationCoursesCount = coursesForValidation.filter(
+      (c) => c.status === 'PENDING_VALIDATION',
+    ).length;
+    const vitrineRequestsToDispatchCount = visibleRequests.filter(
+      (r) => r.stage === 'RECUE_RESPONSABLE_FORMATION',
     ).length;
 
     return {
@@ -454,7 +510,8 @@ export function registerTrainingManagerPortalModule(
       budgetLines: trainingBudgetLines,
       trainingRequests: visibleRequests,
       instructorsCatalog,
-      coursesCatalog: store.instructorCourses.filter((c) => c.status === 'PUBLISHED'),
+      coursesCatalog: coursesForValidation.filter((c) => c.status === 'PUBLISHED'),
+      coursesForValidation,
       kpis: {
         totalSessions,
         openSessionsCount,
@@ -468,6 +525,8 @@ export function registerTrainingManagerPortalModule(
         budgetPaidFcfa,
         pendingRequestsCount,
         expiringHabilitationsCount,
+        pendingValidationCoursesCount,
+        vitrineRequestsToDispatchCount,
       },
     };
   }
@@ -955,6 +1014,290 @@ export function registerTrainingManagerPortalModule(
     return res.json(buildOverview(actor));
   });
 
+  // --- Training Course Validation & Vitrine Publication ---
+  app.patch('/api/training-manager/courses/:courseId/review', (req: Request, res: Response) => {
+    const actor = requireTrainingManager(req, res);
+    if (!actor) return;
+
+    const course = store.instructorCourses.find((c) => c.id === req.params.courseId);
+    if (!course) return res.status(404).json({ error: 'Offre de formation introuvable.' });
+
+    const { decision, rejectionReason } = req.body as {
+      decision?: 'APPROVE_PUBLISH' | 'REJECT' | 'UNPUBLISH';
+      rejectionReason?: string;
+    };
+
+    if (!decision || !['APPROVE_PUBLISH', 'REJECT', 'UNPUBLISH'].includes(decision)) {
+      return res.status(400).json({ error: 'Décision de validation invalide.' });
+    }
+
+    const now = new Date().toISOString();
+    if (decision === 'APPROVE_PUBLISH') {
+      course.status = 'PUBLISHED';
+      course.validatedAt = now;
+      course.validatedByName = actor.name;
+      course.rejectionReason = undefined;
+    } else if (decision === 'REJECT') {
+      if (!rejectionReason?.trim() || rejectionReason.trim().length < 3) {
+        return res.status(400).json({
+          error: 'Veuillez indiquer un motif de refus ou de correction pour le formateur.',
+        });
+      }
+      course.status = 'REJECTED';
+      course.validatedAt = now;
+      course.validatedByName = actor.name;
+      course.rejectionReason = rejectionReason.trim().slice(0, 500);
+    } else {
+      course.status = 'DRAFT';
+    }
+    course.updatedAt = now;
+
+    pushNotification?.({
+      userId: course.instructorId,
+      organizationId: 'teranga-academy',
+      title:
+        decision === 'APPROVE_PUBLISH'
+          ? `Formation publiée sur le site vitrine : ${course.title}`
+          : decision === 'REJECT'
+            ? `Formation à ajuster : ${course.title}`
+            : `Formation retirée du site vitrine : ${course.title}`,
+      message:
+        decision === 'APPROVE_PUBLISH'
+          ? `Le Responsable de Formation (${actor.name}) a validé et publié votre programme sur le site vitrine Teranex.`
+          : decision === 'REJECT'
+            ? `Motif du Responsable de Formation (${actor.name}) : ${course.rejectionReason}`
+            : `Le programme « ${course.title} » a été repassé en brouillon par ${actor.name}.`,
+      category: 'WORKFLOW',
+      priority: decision === 'REJECT' ? 'HAUTE' : 'NORMALE',
+      channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
+      targetSection: 'instructor',
+    });
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action:
+        decision === 'APPROVE_PUBLISH'
+          ? 'TRAINING_COURSE_PUBLISHED'
+          : decision === 'REJECT'
+            ? 'TRAINING_COURSE_REJECTED'
+            : 'TRAINING_COURSE_UNPUBLISHED',
+      target: course.id,
+      details: `${course.title} (${course.instructorName})${course.rejectionReason ? ` · Motif : ${course.rejectionReason}` : ''}`,
+      severity: decision === 'REJECT' ? 'WARNING' : 'INFO',
+    });
+
+    return res.json(buildOverview(actor));
+  });
+
+  // --- Forward Client Training Quote Request to Concerned Trainer ---
+  app.post(
+    '/api/training-manager/training-requests/:reqId/forward',
+    (req: Request, res: Response) => {
+      const actor = requireTrainingManager(req, res);
+      if (!actor) return;
+
+      const reqItem = store.trainingRequests.find((r) => r.id === req.params.reqId);
+      if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
+
+      if (reqItem.stage !== 'RECUE_RESPONSABLE_FORMATION') {
+        return res.status(400).json({ error: 'Cette demande a déjà été transmise au formateur.' });
+      }
+
+      const body = req.body as {
+        instructorId?: string;
+        managerInstruction?: string;
+      };
+      const targetInstId = body.instructorId?.trim() || reqItem.instructorId;
+      const targetInst =
+        store.instructorUsers.find((u) => u.id === targetInstId) || store.instructorUsers[0];
+      if (!targetInst) {
+        return res.status(404).json({ error: 'Aucun formateur disponible pour l’affectation.' });
+      }
+
+      const now = new Date().toISOString();
+      const instruction = body.managerInstruction?.trim().slice(0, 600);
+
+      reqItem.instructorId = targetInst.id;
+      reqItem.instructorName = targetInst.name;
+      reqItem.instructorAvatarUrl = targetInst.avatarUrl;
+      reqItem.stage = 'NOUVELLE_DEMANDE';
+      reqItem.forwardedToInstructorAt = now;
+      reqItem.forwardedByName = actor.name;
+      reqItem.managerInstruction = instruction || undefined;
+      reqItem.updatedAt = now;
+
+      reqItem.messages.push({
+        id: `trm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        senderId: actor.id,
+        senderName: actor.name,
+        senderRole: 'Responsable de Formation',
+        content: instruction
+          ? `Demande transmise pour chiffrage détaillé. Consigne : ${instruction}`
+          : 'Demande client vérifiée et transmise au formateur pour établissement du devis détaillé.',
+        createdAt: now,
+      });
+
+      reqItem.history.unshift({
+        id: `trh-${Date.now()}`,
+        actorName: actor.name,
+        action: `Demande transmise au formateur ${targetInst.name} pour devis détaillé`,
+        stage: 'NOUVELLE_DEMANDE',
+        timestamp: now,
+      });
+
+      pushNotification?.({
+        userId: targetInst.id,
+        organizationId: 'teranga-academy',
+        title: `Demande de devis transmise (${reqItem.reference})`,
+        message: `${actor.name} vous transmet le besoin de ${reqItem.requesterName} (${reqItem.organizationName}) pour « ${reqItem.title} ». Établissez votre devis détaillé depuis votre Espace Formateur.`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
+        targetSection: 'instructor',
+      });
+
+      broadcastTrainingEvent?.({
+        eventType: 'training_request:updated',
+        request: reqItem,
+      });
+
+      addAuditLog({
+        actorId: actor.id,
+        actorName: actor.name,
+        actorSpace: actor.space,
+        action: 'TRAINING_REQUEST_FORWARDED_TO_INSTRUCTOR',
+        target: reqItem.reference,
+        details: `Demande ${reqItem.reference} transmise à ${targetInst.name}${instruction ? ` · ${instruction}` : ''}`,
+        severity: 'INFO',
+      });
+
+      return res.json(buildOverview(actor));
+    },
+  );
+
+  // --- Apply Commission (%) & Send Final Client Training Quote ---
+  app.post(
+    '/api/training-manager/training-requests/:reqId/finalize-quote',
+    (req: Request, res: Response) => {
+      const actor = requireTrainingManager(req, res);
+      if (!actor) return;
+
+      const reqItem = store.trainingRequests.find((r) => r.id === req.params.reqId);
+      if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
+
+      if (reqItem.stage !== 'DEVIS_ENVOYE' && reqItem.stage !== 'DEVIS_FINAL_CLIENT') {
+        return res.status(400).json({
+          error:
+            'Le devis détaillé du formateur doit d’abord être reçu avant d’appliquer la commission et d’émettre le devis final.',
+        });
+      }
+
+      const body = req.body as {
+        commissionRatePercent?: number;
+        finalQuoteNotes?: string;
+      };
+
+      const itemsSum = Array.isArray(reqItem.quoteItems)
+        ? reqItem.quoteItems.reduce((sum, item) => sum + Number(item.totalFcfa || 0), 0)
+        : 0;
+      const trainerTotal =
+        reqItem.trainerTotalFcfa && reqItem.trainerTotalFcfa > 0
+          ? reqItem.trainerTotalFcfa
+          : itemsSum > 0
+            ? itemsSum
+            : reqItem.quotedAmountFcfa || reqItem.budgetEstimatedFcfa || 0;
+
+      if (trainerTotal <= 0) {
+        return res.status(400).json({
+          error: 'Le montant total du devis formateur doit être supérieur à 0 FCFA.',
+        });
+      }
+
+      const rawRate = Number(
+        body.commissionRatePercent !== undefined
+          ? body.commissionRatePercent
+          : reqItem.commissionRatePercent ?? 10,
+      );
+      if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100) {
+        return res.status(400).json({
+          error: 'Le pourcentage de commission doit être compris entre 0% et 100%.',
+        });
+      }
+
+      const ratePercent = Math.round(rawRate * 100) / 100;
+      const commissionAmountFcfa = Math.round((trainerTotal * ratePercent) / 100);
+      const finalClientTotalFcfa = trainerTotal + commissionAmountFcfa;
+      const now = new Date().toISOString();
+
+      reqItem.trainerTotalFcfa = trainerTotal;
+      reqItem.commissionRatePercent = ratePercent;
+      reqItem.commissionAmountFcfa = commissionAmountFcfa;
+      reqItem.finalClientTotalFcfa = finalClientTotalFcfa;
+      reqItem.quotedAmountFcfa = finalClientTotalFcfa;
+      reqItem.finalQuoteNumber =
+        reqItem.finalQuoteNumber ||
+        `DEV-FRM-CLI-2026-${String(Math.floor(100 + Math.random() * 899))}`;
+      reqItem.finalQuoteSentAt = now;
+      reqItem.finalQuoteSentByName = actor.name;
+      if (body.finalQuoteNotes?.trim()) {
+        reqItem.finalQuoteNotes = body.finalQuoteNotes.trim().slice(0, 800);
+      }
+      reqItem.stage = 'DEVIS_FINAL_CLIENT';
+      reqItem.updatedAt = now;
+
+      reqItem.history.unshift({
+        id: `trh-${Date.now()}`,
+        actorName: actor.name,
+        action: `Devis final client ${reqItem.finalQuoteNumber} envoyé (${finalClientTotalFcfa.toLocaleString('fr-FR')} FCFA · commission ${ratePercent}% incluse)`,
+        stage: 'DEVIS_FINAL_CLIENT',
+        timestamp: now,
+      });
+
+      reqItem.messages.push({
+        id: `trm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        senderId: actor.id,
+        senderName: actor.name,
+        senderRole: 'Responsable de Formation',
+        content: `Devis final client ${reqItem.finalQuoteNumber} émis (${finalClientTotalFcfa.toLocaleString('fr-FR')} FCFA) et mis à disposition du client ${reqItem.requesterName}.`,
+        createdAt: now,
+      });
+
+      syncTrainingCommission?.(reqItem);
+
+      if (reqItem.instructorId) {
+        pushNotification?.({
+          userId: reqItem.instructorId,
+          organizationId: 'teranga-academy',
+          title: `Devis final client envoyé (${reqItem.finalQuoteNumber})`,
+          message: `${actor.name} a validé votre chiffrage (${trainerTotal.toLocaleString('fr-FR')} FCFA), appliqué la commission (${ratePercent}%) et transmis le devis final (${finalClientTotalFcfa.toLocaleString('fr-FR')} FCFA) à ${reqItem.requesterName}.`,
+          category: 'WORKFLOW',
+          priority: 'NORMALE',
+          channelsSent: ['IN_APP', 'EMAIL'],
+          targetSection: 'instructor',
+        });
+      }
+
+      broadcastTrainingEvent?.({
+        eventType: 'training_request:updated',
+        request: reqItem,
+      });
+
+      addAuditLog({
+        actorId: actor.id,
+        actorName: actor.name,
+        actorSpace: actor.space,
+        action: 'TRAINING_FINAL_QUOTE_SENT_TO_CLIENT',
+        target: reqItem.reference,
+        details: `${reqItem.finalQuoteNumber} · Formateur: ${trainerTotal} FCFA + Commission ${ratePercent}% (${commissionAmountFcfa} FCFA) = Client: ${finalClientTotalFcfa} FCFA`,
+        severity: 'INFO',
+      });
+
+      return res.json(buildOverview(actor));
+    },
+  );
+
   // --- Decisions on Training Requests (Sync with Instructor Portal & Budget) ---
   app.patch('/api/training-manager/requests/:reqId/decision', (req: Request, res: Response) => {
     const actor = requireTrainingManager(req, res);
@@ -975,8 +1318,16 @@ export function registerTrainingManagerPortalModule(
       reqItem.instructorId = inst.id;
       reqItem.instructorName = inst.name;
       reqItem.instructorAvatarUrl = inst.avatarUrl;
-      if (reqItem.stage === 'NOUVELLE_DEMANDE') {
-        reqItem.stage = 'ANALYSE_BESOIN';
+      if (
+        reqItem.stage === 'RECUE_RESPONSABLE_FORMATION' ||
+        reqItem.stage === 'NOUVELLE_DEMANDE'
+      ) {
+        reqItem.stage =
+          reqItem.stage === 'RECUE_RESPONSABLE_FORMATION' ? 'NOUVELLE_DEMANDE' : 'ANALYSE_BESOIN';
+        if (!reqItem.forwardedToInstructorAt) {
+          reqItem.forwardedToInstructorAt = now;
+          reqItem.forwardedByName = actor.name;
+        }
       }
       reqItem.history.unshift({
         id: `trh-${Date.now()}`,
@@ -989,7 +1340,8 @@ export function registerTrainingManagerPortalModule(
       reqItem.stage = 'VALIDEE_PLANIFIEE';
       reqItem.conventionNumber =
         reqItem.conventionNumber || `CONV-FRM-2026-${String(Math.floor(100 + Math.random() * 899))}`;
-      const amount = reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa;
+      const amount =
+        reqItem.finalClientTotalFcfa ?? reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa;
       reqItem.history.unshift({
         id: `trh-${Date.now()}`,
         actorName: actor.name,
@@ -1012,6 +1364,7 @@ export function registerTrainingManagerPortalModule(
           paidFcfa: 0,
         });
       }
+      syncTrainingCommission?.(reqItem);
     } else if (body.action === 'DECLINE') {
       reqItem.stage = 'REFUSEE';
       reqItem.history.unshift({
@@ -1021,9 +1374,14 @@ export function registerTrainingManagerPortalModule(
         stage: 'REFUSEE',
         timestamp: now,
       });
+      syncTrainingCommission?.(reqItem);
     }
 
     reqItem.updatedAt = now;
+    broadcastTrainingEvent?.({
+      eventType: 'training_request:updated',
+      request: reqItem,
+    });
 
     return res.json(buildOverview(actor));
   });

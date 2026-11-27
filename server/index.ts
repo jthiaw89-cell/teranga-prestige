@@ -10,6 +10,9 @@ import type {
   CourseOrganizationSession,
   CourseSessionChecklistItem,
   CourseSessionStatus,
+  CourseStatus,
+  NgoRoleCode,
+  TrainingQuoteLineItem,
   TrainingRequestRecord,
   TrainingRequestStage,
   TrainingRequestsOverviewPayload,
@@ -54,8 +57,14 @@ import {
   type TaskStatus,
   type UserAccountStatus,
 } from './db.js';
-import { getCahierCollections, pushPlatformNotification, registerCahierModules } from './cahierModules.js';
+import {
+  getCahierCollections,
+  getCahierNgoBridge,
+  pushPlatformNotification,
+  registerCahierModules,
+} from './cahierModules.js';
 import { getEmployeeAvatar, registerEmployeesModule, syncEmployeeAvatar } from './employeesModule.js';
+import { ensureNgoCoreSeed, evaluateNgoTriggers, registerNgoModule } from './ngo/ngoRoutes.js';
 import { getMarketingCampaignsList, registerMarketingModule } from './marketingModule.js';
 import { getTeamsCollections, registerTeamsModule } from './teamsModule.js';
 import { registerProviderChatModule } from './providerChatModule.js';
@@ -193,9 +202,23 @@ function extractToken(req: Request, cookieName: string): string | null {
 }
 
 function setSessionCookie(res: Response, name: string, token: string): void {
+  const req = res.req;
+  const proto = String(req?.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = Boolean(req?.secure || proto === 'https');
+  const origin = typeof req?.headers.origin === 'string' ? req.headers.origin : '';
+  const host = typeof req?.headers.host === 'string' ? req.headers.host : '';
+  let isCrossOrigin = false;
+  if (origin && host) {
+    try {
+      isCrossOrigin = new URL(origin).host !== host;
+    } catch {
+      isCrossOrigin = false;
+    }
+  }
   res.cookie(name, token, {
     httpOnly: true,
-    sameSite: 'lax',
+    secure: isHttps,
+    sameSite: isCrossOrigin && isHttps ? 'none' : 'lax',
     path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
@@ -807,6 +830,38 @@ async function createServer(): Promise<void> {
     app.set('trust proxy', 1);
   }
 
+  const configuredOrigins = (process.env.APP_ORIGIN || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (origin && /^https?:\/\/[^/\s]+$/i.test(origin)) {
+      const normalizedOrigin = origin.replace(/\/+$/, '');
+      const allowed =
+        configuredOrigins.length === 0 || configuredOrigins.includes(normalizedOrigin);
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader(
+          'Access-Control-Allow-Methods',
+          'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        );
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Active-Space',
+        );
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '25mb' }));
   attachPersistenceMiddleware(app);
 
@@ -863,6 +918,10 @@ async function createServer(): Promise<void> {
   // =========================================================================
 
   app.get('/api/auth/directory', (_req: Request, res: Response) => {
+    const { tenantsList } = getCahierNgoBridge();
+    const resolveOrgType = (orgId: string) =>
+      tenantsList.find((t) => t.id === orgId)?.organizationType ||
+      (orgId === 'ong-teranga-solidarite' ? 'ONG_ASSOCIATION' : undefined);
     const accounts = [
       ...store.intranetUsers.map((u) => ({
         userId: u.id,
@@ -870,9 +929,14 @@ async function createServer(): Promise<void> {
         name: u.name,
         email: u.email,
         role: u.role,
+        ngoRole: u.ngoRole,
         subtitle: u.title,
         organizationId: u.organizationId,
         organizationName: u.organizationName,
+        organizationType: resolveOrgType(u.organizationId),
+        assignedProjectIds: u.assignedProjectIds,
+        assignedDonorIds: u.assignedDonorIds,
+        assignedPartnerIds: u.assignedPartnerIds,
         avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
         status: u.status ?? ('ACTIVE' as UserAccountStatus),
       })),
@@ -2021,15 +2085,25 @@ async function createServer(): Promise<void> {
     intranetSessions.set(token, { id: token, user, createdAt: Date.now() });
     setSessionCookie(res, 'tpd_intranet_session', token);
 
+    const { tenantsList, getOrInitTheme } = getCahierNgoBridge();
+    const orgTheme = getOrInitTheme(user.organizationId, user.organizationName);
+    const orgType =
+      tenantsList.find((t) => t.id === user.organizationId)?.organizationType || orgTheme.organizationType;
+
     return res.json({
       token,
       user: {
         id: user.id,
         organizationId: user.organizationId,
         organizationName: user.organizationName,
+        organizationType: orgType,
         email: user.email,
         name: user.name,
         role: user.role,
+        ngoRole: user.ngoRole,
+        assignedProjectIds: user.assignedProjectIds,
+        assignedDonorIds: user.assignedDonorIds,
+        assignedPartnerIds: user.assignedPartnerIds,
         title: user.title,
         avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
       },
@@ -2046,14 +2120,23 @@ async function createServer(): Promise<void> {
   app.get('/api/intranet/auth/me', (req: Request, res: Response) => {
     const user = getIntranetUser(req);
     if (!user) return res.status(401).json({ error: 'Non authentifié.' });
+    const { tenantsList, getOrInitTheme } = getCahierNgoBridge();
+    const orgTheme = getOrInitTheme(user.organizationId, user.organizationName);
+    const orgType =
+      tenantsList.find((t) => t.id === user.organizationId)?.organizationType || orgTheme.organizationType;
     return res.json({
       user: {
         id: user.id,
         organizationId: user.organizationId,
         organizationName: user.organizationName,
+        organizationType: orgType,
         email: user.email,
         name: user.name,
         role: user.role,
+        ngoRole: user.ngoRole,
+        assignedProjectIds: user.assignedProjectIds,
+        assignedDonorIds: user.assignedDonorIds,
+        assignedPartnerIds: user.assignedPartnerIds,
         title: user.title,
         avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
       },
@@ -2782,13 +2865,21 @@ async function createServer(): Promise<void> {
       (actor.space === 'intranet' &&
         (actor.role === 'OWNER' || actor.role === 'DIRECTION' || actor.role === 'MANAGER'));
 
-    const visibleRaw = isGlobalRole
-      ? store.trainingRequests
-      : store.trainingRequests.filter(
-          (r) =>
-            r.requesterUserId === actor.id ||
-            (actor.organizationName && r.organizationName === actor.organizationName),
-        );
+    const visibleRaw = (
+      isGlobalRole
+        ? store.trainingRequests.filter((r) =>
+            actor.space === 'instructor'
+              ? r.stage !== 'RECUE_RESPONSABLE_FORMATION'
+              : true,
+          )
+        : store.trainingRequests.filter(
+            (r) =>
+              r.requesterUserId === actor.id ||
+              (actor.organizationName && r.organizationName === actor.organizationName),
+          )
+    )
+      .slice()
+      .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
 
     const requests: TrainingRequestRecord[] = visibleRaw.map((r) => {
       let canManage = false;
@@ -2829,13 +2920,18 @@ async function createServer(): Promise<void> {
       kpis: {
         total: requests.length,
         newCount: requests.filter(
-          (r) => r.stage === 'NOUVELLE_DEMANDE' || r.stage === 'ANALYSE_BESOIN',
+          (r) =>
+            r.stage === 'RECUE_RESPONSABLE_FORMATION' ||
+            r.stage === 'NOUVELLE_DEMANDE' ||
+            r.stage === 'ANALYSE_BESOIN',
         ).length,
-        inProgressCount: requests.filter((r) => r.stage === 'DEVIS_ENVOYE').length,
+        inProgressCount: requests.filter(
+          (r) => r.stage === 'DEVIS_ENVOYE' || r.stage === 'DEVIS_FINAL_CLIENT',
+        ).length,
         validatedOrRunningCount,
         completedCount,
         totalVolumeFcfa: active.reduce(
-          (s, r) => s + (r.quotedAmountFcfa ?? r.budgetEstimatedFcfa),
+          (s, r) => s + (r.finalClientTotalFcfa ?? r.quotedAmountFcfa ?? r.budgetEstimatedFcfa),
           0,
         ),
         conversionRatePct:
@@ -2890,6 +2986,11 @@ async function createServer(): Promise<void> {
     }
 
     const now = new Date().toISOString();
+    const initialStatus: CourseStatus =
+      payload.status === 'DRAFT' || payload.status === 'ARCHIVED'
+        ? payload.status
+        : 'PENDING_VALIDATION';
+
     const created: InstructorCourse = {
       id: `ic-${Date.now()}`,
       instructorId: instructor.id,
@@ -2910,7 +3011,8 @@ async function createServer(): Promise<void> {
       chapters: Array.isArray(payload.chapters) ? payload.chapters : [],
       images: Array.isArray(payload.images) ? payload.images.slice(0, 4) : [],
       promoBadge: payload.promoBadge?.trim() || undefined,
-      status: payload.status || 'PUBLISHED',
+      status: initialStatus,
+      submittedAt: initialStatus === 'PENDING_VALIDATION' ? now : undefined,
       enrolledCount: 0,
       completionRate: 0,
       rating: 5.0,
@@ -2919,6 +3021,18 @@ async function createServer(): Promise<void> {
     };
 
     store.instructorCourses.unshift(created);
+    if (initialStatus === 'PENDING_VALIDATION') {
+      pushPlatformNotification({
+        userId: 'int-u-2',
+        organizationId: 'tpd-demo-intranet',
+        title: `Nouvelle offre de formation à valider : ${created.title}`,
+        message: `${instructor.name} soumet « ${created.title} » (${created.category}) pour validation et publication sur le site vitrine.`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL'],
+        targetSection: 'training',
+      });
+    }
     return res.status(201).json({ course: created });
   });
 
@@ -2937,6 +3051,12 @@ async function createServer(): Promise<void> {
       return res.status(400).json({ error: 'Le nom du cours est obligatoire.' });
     }
 
+    const now = new Date().toISOString();
+    const nextStatus: CourseStatus =
+      payload.status === 'DRAFT' || payload.status === 'ARCHIVED'
+        ? payload.status
+        : 'PENDING_VALIDATION';
+
     const updated: InstructorCourse = {
       ...existing,
       title: payload.title.trim(),
@@ -2954,11 +3074,27 @@ async function createServer(): Promise<void> {
       chapters: Array.isArray(payload.chapters) ? payload.chapters : existing.chapters,
       images: Array.isArray(payload.images) ? payload.images.slice(0, 4) : existing.images,
       promoBadge: payload.promoBadge?.trim() || undefined,
-      status: payload.status || existing.status,
-      updatedAt: new Date().toISOString(),
+      status: nextStatus,
+      submittedAt:
+        nextStatus === 'PENDING_VALIDATION' ? now : existing.submittedAt,
+      rejectionReason:
+        nextStatus === 'PENDING_VALIDATION' ? undefined : existing.rejectionReason,
+      updatedAt: now,
     };
 
     store.instructorCourses[idx] = updated;
+    if (nextStatus === 'PENDING_VALIDATION') {
+      pushPlatformNotification({
+        userId: 'int-u-2',
+        organizationId: 'tpd-demo-intranet',
+        title: `Offre de formation soumise pour validation : ${updated.title}`,
+        message: `${instructor.name} a mis à jour et soumis « ${updated.title} » pour publication sur le site vitrine.`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP'],
+        targetSection: 'training',
+      });
+    }
     return res.json({ course: updated });
   });
 
@@ -2971,13 +3107,34 @@ async function createServer(): Promise<void> {
     );
     if (!course) return res.status(404).json({ error: 'Cours introuvable.' });
 
-    const { status } = req.body as { status?: 'PUBLISHED' | 'DRAFT' | 'ARCHIVED' };
-    if (!status || !['PUBLISHED', 'DRAFT', 'ARCHIVED'].includes(status)) {
+    const { status } = req.body as { status?: CourseStatus };
+    if (status === 'PUBLISHED') {
+      return res.status(403).json({
+        error:
+          'Seul le Responsable de Formation peut valider et publier une offre de formation sur le site vitrine.',
+      });
+    }
+    if (!status || !['PENDING_VALIDATION', 'DRAFT', 'ARCHIVED'].includes(status)) {
       return res.status(400).json({ error: 'Statut invalide.' });
     }
 
+    const now = new Date().toISOString();
     course.status = status;
-    course.updatedAt = new Date().toISOString();
+    if (status === 'PENDING_VALIDATION') {
+      course.submittedAt = now;
+      course.rejectionReason = undefined;
+      pushPlatformNotification({
+        userId: 'int-u-2',
+        organizationId: 'tpd-demo-intranet',
+        title: `Offre de formation soumise pour validation : ${course.title}`,
+        message: `${instructor.name} demande la validation et la publication de « ${course.title} » sur le site vitrine.`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL'],
+        targetSection: 'training',
+      });
+    }
+    course.updatedAt = now;
     return res.json({ course });
   });
 
@@ -3259,8 +3416,19 @@ async function createServer(): Promise<void> {
   function upsertCommissionForTrainingRequest(
     reqItem: TrainingRequestRecord,
   ): CommissionRecord | null {
-    const eligible: TrainingRequestStage[] = ['VALIDEE_PLANIFIEE', 'EN_COURS', 'TERMINEE'];
-    const amount = reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa;
+    const eligible: TrainingRequestStage[] = [
+      'DEVIS_FINAL_CLIENT',
+      'VALIDEE_PLANIFIEE',
+      'EN_COURS',
+      'TERMINEE',
+    ];
+    const hasManagerCommission =
+      typeof reqItem.commissionRatePercent === 'number' &&
+      typeof reqItem.trainerTotalFcfa === 'number' &&
+      reqItem.trainerTotalFcfa > 0;
+    const amount = hasManagerCommission
+      ? reqItem.finalClientTotalFcfa || reqItem.quotedAmountFcfa || reqItem.trainerTotalFcfa!
+      : reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa;
     if (!reqItem.instructorId || amount <= 0) return null;
 
     const existing = store.commissions.find(
@@ -3281,14 +3449,33 @@ async function createServer(): Promise<void> {
 
     const instructor = store.instructorUsers.find((u) => u.id === reqItem.instructorId);
     const rule = resolveCommissionRule('INSTRUCTOR', reqItem.instructorId, reqItem.category);
-    const calc = computeCommissionBreakdown(amount, rule.ratePercent, rule.fixedFeeFcfa);
+    const calc = hasManagerCommission
+      ? {
+          gross: amount,
+          rate: reqItem.commissionRatePercent!,
+          fixed: 0,
+          commissionAmountFcfa:
+            reqItem.commissionAmountFcfa ??
+            Math.round((reqItem.trainerTotalFcfa! * reqItem.commissionRatePercent!) / 100),
+          netPartnerAmountFcfa: reqItem.trainerTotalFcfa!,
+        }
+      : computeCommissionBreakdown(amount, rule.ratePercent, rule.fixedFeeFcfa);
 
     if (existing) {
       if (existing.status === 'EN_ATTENTE' || existing.status === 'VALIDEE') {
         existing.grossAmountFcfa = calc.gross;
+        existing.appliedRatePercent = calc.rate;
+        existing.fixedFeeFcfa = calc.fixed;
         existing.commissionAmountFcfa = calc.commissionAmountFcfa;
         existing.netPartnerAmountFcfa = calc.netPartnerAmountFcfa;
-        if (reqItem.stage === 'TERMINEE' && existing.status === 'EN_ATTENTE') {
+        if (hasManagerCommission) {
+          existing.ruleName = `Commission Formation (${calc.rate}%)`;
+          existing.notes = `Devis final ${reqItem.finalQuoteNumber || ''} — Commission ${calc.rate}% appliquée par le Responsable de Formation.`;
+        }
+        if (
+          (reqItem.stage === 'TERMINEE' || reqItem.stage === 'DEVIS_FINAL_CLIENT') &&
+          existing.status === 'EN_ATTENTE'
+        ) {
           existing.status = 'VALIDEE';
           existing.validatedAt = nowIso;
         }
@@ -3296,6 +3483,11 @@ async function createServer(): Promise<void> {
       existing.updatedAt = nowIso;
       return existing;
     }
+
+    const initialStatus: CommissionStatus =
+      reqItem.stage === 'TERMINEE' || reqItem.stage === 'DEVIS_FINAL_CLIENT'
+        ? 'VALIDEE'
+        : 'EN_ATTENTE';
 
     const created: CommissionRecord = {
       id: `com-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -3306,7 +3498,7 @@ async function createServer(): Promise<void> {
       beneficiaryOrg: instructor?.specialty || 'Formateur Pro Teranga',
       sourceType: 'COURSE_ENROLLMENT',
       sourceId: reqItem.id,
-      sourceTitle: `${reqItem.title} (${reqItem.reference})`,
+      sourceTitle: `${reqItem.title} (${reqItem.finalQuoteNumber || reqItem.reference})`,
       clientOrLearnerName: `${reqItem.requesterName} (${reqItem.organizationName})`,
       category: reqItem.category,
       grossAmountFcfa: calc.gross,
@@ -3315,10 +3507,12 @@ async function createServer(): Promise<void> {
       commissionAmountFcfa: calc.commissionAmountFcfa,
       netPartnerAmountFcfa: calc.netPartnerAmountFcfa,
       ruleId: rule.id,
-      ruleName: rule.name,
-      status: reqItem.stage === 'TERMINEE' ? 'VALIDEE' : 'EN_ATTENTE',
-      validatedAt: reqItem.stage === 'TERMINEE' ? nowIso : undefined,
-      notes: `Convention formation ${reqItem.conventionNumber || reqItem.reference} (${reqItem.participantsCount} participants).`,
+      ruleName: hasManagerCommission ? `Commission Formation (${calc.rate}%)` : rule.name,
+      status: initialStatus,
+      validatedAt: initialStatus === 'VALIDEE' ? nowIso : undefined,
+      notes: hasManagerCommission
+        ? `Devis final ${reqItem.finalQuoteNumber || ''} — Commission ${calc.rate}% appliquée.`
+        : `Convention formation ${reqItem.conventionNumber || reqItem.reference} (${reqItem.participantsCount} participants).`,
       transactionDate: nowIso.slice(0, 10),
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -3490,6 +3684,12 @@ async function createServer(): Promise<void> {
     const reqItem = store.trainingRequests.find((r) => r.id === req.params.requestId);
     if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
 
+    if (actor.space === 'instructor' && reqItem.stage === 'RECUE_RESPONSABLE_FORMATION') {
+      return res.status(403).json({
+        error: 'Cette demande doit d’abord vous être transmise par le Responsable de Formation.',
+      });
+    }
+
     const bodyInstructorId = (req.body as { instructorId?: string })?.instructorId;
     const targetInstructor = actor.space === 'instructor'
       ? store.instructorUsers.find((u) => u.id === actor.id)
@@ -3502,7 +3702,11 @@ async function createServer(): Promise<void> {
     const now = new Date().toISOString();
     reqItem.instructorId = targetInstructor.id;
     reqItem.instructorName = targetInstructor.name;
-    if (reqItem.stage === 'NOUVELLE_DEMANDE') {
+    reqItem.instructorAvatarUrl = targetInstructor.avatarUrl;
+    if (
+      reqItem.stage === 'NOUVELLE_DEMANDE' ||
+      reqItem.stage === 'RECUE_RESPONSABLE_FORMATION'
+    ) {
       reqItem.stage = 'ANALYSE_BESOIN';
     }
     reqItem.updatedAt = now;
@@ -3532,6 +3736,12 @@ async function createServer(): Promise<void> {
     const reqItem = store.trainingRequests.find((r) => r.id === req.params.requestId);
     if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
 
+    if (actor.space === 'instructor' && reqItem.stage === 'RECUE_RESPONSABLE_FORMATION') {
+      return res.status(403).json({
+        error: 'Cette demande doit d’abord vous être transmise par le Responsable de Formation.',
+      });
+    }
+
     const isManager =
       actor.space === 'intranet' &&
       (actor.role === 'OWNER' || actor.role === 'DIRECTION' || actor.role === 'MANAGER');
@@ -3545,6 +3755,7 @@ async function createServer(): Promise<void> {
     const {
       stage,
       quotedAmountFcfa,
+      quoteItems,
       instructorId,
       note,
       createSession,
@@ -3556,6 +3767,7 @@ async function createServer(): Promise<void> {
     } = req.body as {
       stage?: TrainingRequestStage;
       quotedAmountFcfa?: number;
+      quoteItems?: TrainingQuoteLineItem[];
       instructorId?: string;
       note?: string;
       createSession?: boolean;
@@ -3567,9 +3779,11 @@ async function createServer(): Promise<void> {
     };
 
     const allowedStages: TrainingRequestStage[] = [
+      'RECUE_RESPONSABLE_FORMATION',
       'NOUVELLE_DEMANDE',
       'ANALYSE_BESOIN',
       'DEVIS_ENVOYE',
+      'DEVIS_FINAL_CLIENT',
       'VALIDEE_PLANIFIEE',
       'EN_COURS',
       'TERMINEE',
@@ -3577,6 +3791,14 @@ async function createServer(): Promise<void> {
     ];
     if (!stage || !allowedStages.includes(stage)) {
       return res.status(400).json({ error: 'Étape de demande invalide.' });
+    }
+    if (
+      actor.space === 'instructor' &&
+      (stage === 'RECUE_RESPONSABLE_FORMATION' || stage === 'DEVIS_FINAL_CLIENT')
+    ) {
+      return res.status(403).json({
+        error: 'Seul le Responsable de Formation émet le devis final client après commission.',
+      });
     }
 
     const now = new Date().toISOString();
@@ -3587,18 +3809,72 @@ async function createServer(): Promise<void> {
       if (targetInst) {
         reqItem.instructorId = targetInst.id;
         reqItem.instructorName = targetInst.name;
+        reqItem.instructorAvatarUrl = targetInst.avatarUrl;
       }
     }
 
-    if (typeof quotedAmountFcfa === 'number' && quotedAmountFcfa > 0) {
-      reqItem.quotedAmountFcfa = quotedAmountFcfa;
+    let parsedQuoteItems: TrainingQuoteLineItem[] | undefined;
+    if (Array.isArray(quoteItems)) {
+      parsedQuoteItems = quoteItems
+        .map((it, idx) => {
+          const label = String(it?.label || '').trim().slice(0, 180);
+          if (!label) return null;
+          const quantity = Math.max(1, Math.round(Number(it?.quantity) || 1));
+          const unitPriceFcfa = Math.max(0, Math.round(Number(it?.unitPriceFcfa) || 0));
+          return {
+            id: String(it?.id || `tqi-${Date.now()}-${idx}`),
+            label,
+            details: it?.details ? String(it.details).trim().slice(0, 240) : undefined,
+            quantity,
+            unitPriceFcfa,
+            totalFcfa: quantity * unitPriceFcfa,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    }
+
+    const itemsTotal = parsedQuoteItems
+      ? parsedQuoteItems.reduce((s, item) => s + item.totalFcfa, 0)
+      : 0;
+    const requestedQuotedAmount =
+      itemsTotal > 0
+        ? itemsTotal
+        : typeof quotedAmountFcfa === 'number' && quotedAmountFcfa > 0
+          ? Math.round(quotedAmountFcfa)
+          : 0;
+
+    if (stage === 'DEVIS_ENVOYE') {
+      const effectiveTotal =
+        requestedQuotedAmount > 0
+          ? requestedQuotedAmount
+          : reqItem.trainerTotalFcfa || reqItem.quotedAmountFcfa || 0;
+      if (effectiveTotal <= 0) {
+        return res.status(400).json({
+          error: 'Veuillez renseigner au moins une ligne chiffrée ou un montant supérieur à 0 FCFA.',
+        });
+      }
+      if (parsedQuoteItems && parsedQuoteItems.length > 0) {
+        reqItem.quoteItems = parsedQuoteItems;
+      }
+      reqItem.trainerTotalFcfa = effectiveTotal;
+      reqItem.quotedAmountFcfa = effectiveTotal;
+      reqItem.commissionRatePercent = undefined;
+      reqItem.commissionAmountFcfa = undefined;
+      reqItem.finalClientTotalFcfa = undefined;
+      reqItem.finalQuoteNumber = undefined;
+      reqItem.finalQuoteSentAt = undefined;
+      reqItem.finalQuoteSentByName = undefined;
+      reqItem.quoteNumber =
+        reqItem.quoteNumber || `DEV-FRM-2026-${String(seq).padStart(3, '0')}`;
+    } else if (requestedQuotedAmount > 0) {
+      if (parsedQuoteItems && parsedQuoteItems.length > 0) {
+        reqItem.quoteItems = parsedQuoteItems;
+      }
+      reqItem.trainerTotalFcfa = requestedQuotedAmount;
+      reqItem.quotedAmountFcfa = requestedQuotedAmount;
     }
 
     reqItem.stage = stage;
-    if (stage === 'DEVIS_ENVOYE' && !reqItem.quoteNumber) {
-      reqItem.quoteNumber = `DEV-FRM-2026-${String(seq).padStart(3, '0')}`;
-      if (!reqItem.quotedAmountFcfa) reqItem.quotedAmountFcfa = reqItem.budgetEstimatedFcfa;
-    }
     if (stage === 'VALIDEE_PLANIFIEE' || stage === 'EN_COURS' || stage === 'TERMINEE') {
       if (!reqItem.quoteNumber) reqItem.quoteNumber = `DEV-FRM-2026-${String(seq).padStart(3, '0')}`;
       if (!reqItem.conventionNumber) reqItem.conventionNumber = `CONV-FRM-2026-${String(seq).padStart(3, '0')}`;
@@ -3653,10 +3929,27 @@ async function createServer(): Promise<void> {
     reqItem.history.push({
       id: `trh-${Date.now()}`,
       actorName: actor.name,
-      action: note?.trim() || `Transition vers l’étape ${stage}`,
+      action:
+        stage === 'DEVIS_ENVOYE'
+          ? note?.trim() ||
+            `Devis détaillé formateur ${reqItem.quoteNumber} transmis (${(reqItem.trainerTotalFcfa || 0).toLocaleString('fr-FR')} FCFA)`
+          : note?.trim() || `Transition vers l’étape ${stage}`,
       stage,
       timestamp: now,
     });
+
+    if (stage === 'DEVIS_ENVOYE') {
+      pushPlatformNotification({
+        userId: 'int-u-2',
+        organizationId: 'tpd-demo-intranet',
+        title: `Devis formateur reçu (${reqItem.quoteNumber})`,
+        message: `${reqItem.instructorName || actor.name} a transmis son devis détaillé (${(reqItem.trainerTotalFcfa || 0).toLocaleString('fr-FR')} FCFA) pour ${reqItem.requesterName}. Appliquez la commission (%) et envoyez le devis final client.`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
+        targetSection: 'training',
+      });
+    }
 
     upsertCommissionForTrainingRequest(reqItem);
     addAuditLog({
@@ -3877,9 +4170,15 @@ async function createServer(): Promise<void> {
     if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
 
     const offers = store.providerOffers.filter((o) => o.providerId === provider.id);
-    const requests = store.providerRequests.filter(
-      (r) => r.providerId === provider.id && r.stage !== 'RECUE_ORGANISATEUR',
-    );
+    const requests = store.providerRequests
+      .filter((r) => r.providerId === provider.id && r.stage !== 'RECUE_ORGANISATEUR')
+      .slice()
+      .sort((a, b) => {
+        const aTime = new Date(a.updatedAt || a.createdAt).getTime();
+        const bTime = new Date(b.updatedAt || b.createdAt).getTime();
+        if (bTime !== aTime) return bTime - aTime;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
 
     return res.json({
       provider: {
@@ -4262,8 +4561,12 @@ async function createServer(): Promise<void> {
       name: u.name,
       email: u.email,
       role: u.role,
+      ngoRole: u.ngoRole,
       organizationId: u.organizationId,
       organizationName: u.organizationName,
+      assignedProjectIds: u.assignedProjectIds,
+      assignedDonorIds: u.assignedDonorIds,
+      assignedPartnerIds: u.assignedPartnerIds,
       subtitle: u.title,
       avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
       status: u.status ?? ('ACTIVE' as UserAccountStatus),
@@ -4531,7 +4834,10 @@ async function createServer(): Promise<void> {
       email,
       password,
       role,
+      ngoRole,
+      organizationId,
       organizationName,
+      assignedProjectIds,
       subtitle,
       city,
       status,
@@ -4543,7 +4849,10 @@ async function createServer(): Promise<void> {
       email?: string;
       password?: string;
       role?: string;
+      ngoRole?: NgoRoleCode;
+      organizationId?: string;
       organizationName?: string;
+      assignedProjectIds?: string[];
       subtitle?: string;
       city?: string;
       status?: UserAccountStatus;
@@ -4577,11 +4886,13 @@ async function createServer(): Promise<void> {
           : 'EMPLOYEE';
       const created: IntranetUser = {
         id: `int-${Date.now()}`,
-        organizationId: 'tpd-demo-intranet',
+        organizationId: organizationId?.trim() || 'tpd-demo-intranet',
         organizationName: organizationName?.trim() || 'Teranga Prestige — Intranet',
         email: cleanEmail,
         name: name.trim(),
         role: allowedRole,
+        ngoRole,
+        assignedProjectIds: Array.isArray(assignedProjectIds) ? assignedProjectIds : undefined,
         title: subtitle?.trim() || allowedRole,
         avatarUrl: avatarCheck.value,
         passwordHash: simpleHash(password),
@@ -4761,6 +5072,14 @@ async function createServer(): Promise<void> {
       if (email?.trim()) user.email = email.trim().toLowerCase();
       if (role && ['OWNER', 'DIRECTION', 'MANAGER', 'EMPLOYEE'].includes(role)) {
         user.role = role as IntranetUser['role'];
+      }
+      const ngoRoleUpdate = (req.body as { ngoRole?: NgoRoleCode | null; assignedProjectIds?: string[] }).ngoRole;
+      if (ngoRoleUpdate !== undefined) {
+        user.ngoRole = ngoRoleUpdate || undefined;
+      }
+      const assignedPrjUpdate = (req.body as { assignedProjectIds?: string[] }).assignedProjectIds;
+      if (Array.isArray(assignedPrjUpdate)) {
+        user.assignedProjectIds = assignedPrjUpdate;
       }
       if (organizationName?.trim()) user.organizationName = organizationName.trim();
       if (subtitle !== undefined) user.title = subtitle.trim();
@@ -7310,7 +7629,7 @@ async function createServer(): Promise<void> {
     syncProviderCommission: (reqItem) => upsertCommissionForProviderRequest(reqItem),
   });
 
-  // Register Training Manager Portal Module (Sessions, Check-in, QR Certificates, Annual Plan, Budget, Habilitations)
+  // Register Training Manager Portal Module (Sessions, Check-in, QR Certificates, Annual Plan, Budget, Habilitations, Mediation)
   registerTrainingManagerPortalModule(app, {
     getActiveActor,
     addAuditLog: (entry) =>
@@ -7319,6 +7638,9 @@ async function createServer(): Promise<void> {
         targetType: 'SYSTEM',
         targetLabel: entry.target,
       }),
+    pushNotification: pushPlatformNotification,
+    broadcastTrainingEvent: broadcastTrainingRealtime,
+    syncTrainingCommission: (reqItem) => upsertCommissionForTrainingRequest(reqItem),
   });
 
   // Register Public Showcase Module (Live Platform Catalog Summary & Demo Requests -> Notifications)
@@ -7330,6 +7652,7 @@ async function createServer(): Promise<void> {
         targetType: 'SYSTEM',
         targetLabel: entry.target,
       }),
+    broadcastTrainingEvent: broadcastTrainingRealtime,
   });
 
   // Register Documentation & Apprentissage (IA / RAG & Tuteur Personnel)
@@ -7344,8 +7667,17 @@ async function createServer(): Promise<void> {
       }),
   });
 
+  // Register Pack ONG Module (Projects, Donors, Multi-currency, Field Offline, Beneficiaries, Governance)
+  registerNgoModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) => addAuditLog(entry),
+    getBridgeHelpers: getCahierNgoBridge,
+  });
+
   // Restore persisted state from disk snapshot if present
   loadServerSnapshot();
+  ensureNgoCoreSeed(getCahierNgoBridge());
+  evaluateNgoTriggers('ong-teranga-solidarite');
 
   // Error middleware
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
@@ -7364,7 +7696,14 @@ async function createServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(ROOT_DIR, 'dist');
+    const imagesDir = path.join(ROOT_DIR, 'src/assets/images');
+    if (fs.existsSync(imagesDir)) {
+      app.use('/src/assets/images', express.static(imagesDir));
+    }
     app.use(express.static(distDir));
+    app.all(['/api/*', '/v1/*'], (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'Endpoint API introuvable.' });
+    });
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {

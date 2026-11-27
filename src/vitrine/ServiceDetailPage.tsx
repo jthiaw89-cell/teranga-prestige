@@ -1199,10 +1199,9 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
               <button
                 type="button"
                 onClick={() => openQuoteModal()}
-                className="w-full py-3.5 px-4 rounded-xl bg-[#D68910] hover:bg-[#b8750b] text-white text-sm font-bold shadow-sm inline-flex items-center justify-center gap-2 transition"
+                className="w-full py-3.5 px-4 rounded-xl bg-[#D68910] hover:bg-[#b8750b] text-white text-sm font-bold shadow-sm inline-flex items-center justify-center transition"
               >
                 Demander un devis personnalisé
-                <Send className="w-4 h-4" />
               </button>
               <button
                 type="button"
@@ -1277,10 +1276,9 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
             <button
               type="button"
               onClick={() => openQuoteModal()}
-              className="px-6 py-3.5 rounded-xl bg-[#D68910] hover:bg-[#b8750b] text-white text-sm font-bold inline-flex items-center gap-2 transition"
+              className="px-6 py-3.5 rounded-xl bg-[#D68910] hover:bg-[#b8750b] text-white text-sm font-bold inline-flex items-center transition"
             >
               Demander un devis maintenant
-              <ArrowRight className="w-4 h-4" />
             </button>
             <Link
               to="/connexion?space=intranet&target=events"

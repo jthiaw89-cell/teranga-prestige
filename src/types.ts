@@ -234,7 +234,12 @@ export interface LearnerProfile {
 
 export type CourseLessonType = 'VIDEO' | 'PDF' | 'WORD' | 'AUDIO' | 'TEXTE' | 'ATELIER';
 export type CoursePricingModel = 'ONE_TIME' | 'SUBSCRIPTION' | 'B2B_LICENSE' | 'FREE';
-export type CourseStatus = 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
+export type CourseStatus =
+  | 'PUBLISHED'
+  | 'PENDING_VALIDATION'
+  | 'DRAFT'
+  | 'REJECTED'
+  | 'ARCHIVED';
 export type CourseLevel = 'TOUS_NIVEAUX' | 'DEBUTANT' | 'INTERMEDIAIRE' | 'AVANCE';
 
 export interface InstructorLesson {
@@ -277,6 +282,10 @@ export interface InstructorCourse {
   images: string[];
   promoBadge?: string;
   status: CourseStatus;
+  submittedAt?: string;
+  validatedAt?: string;
+  validatedByName?: string;
+  rejectionReason?: string;
   enrolledCount: number;
   completionRate: number;
   rating: number;
@@ -435,14 +444,43 @@ export type AuthSpace =
 
 export type UserAccountStatus = 'ACTIVE' | 'SUSPENDED';
 
+export type OrganizationType = 'ENTREPRISE' | 'ADMINISTRATION' | 'ONG_ASSOCIATION';
+
+export type NgoRoleCode =
+  | 'NGO_COUNTRY_DIRECTOR'
+  | 'NGO_PROJECT_MANAGER'
+  | 'NGO_FINANCE_ADMIN'
+  | 'NGO_MEAL'
+  | 'NGO_FIELD_AGENT'
+  | 'NGO_DONOR'
+  | 'NGO_PARTNER'
+  | 'NGO_BOARD'
+  | 'NGO_AUDITOR'
+  | 'NGO_VOLUNTEER';
+
+export interface NgoTerminologyConfig {
+  projectLabel: string;
+  donorLabel: string;
+  conventionLabel: string;
+  beneficiaryLabel: string;
+  partnerLabel: string;
+  countryOfficeLabel: string;
+  interventionZoneLabel: string;
+}
+
 export interface AuthSessionSummary {
   userId: string;
   space: AuthSpace;
   name: string;
   email: string;
   role: string;
+  ngoRole?: NgoRoleCode;
   organizationId: string;
   organizationName: string;
+  organizationType?: OrganizationType;
+  assignedProjectIds?: string[];
+  assignedDonorIds?: string[];
+  assignedPartnerIds?: string[];
   subtitle?: string;
   avatarUrl?: string;
   companyLogoUrl?: string;
@@ -454,9 +492,14 @@ export interface AccountDirectoryEntry {
   name: string;
   email: string;
   role: string;
+  ngoRole?: NgoRoleCode;
   subtitle: string;
   organizationId: string;
   organizationName: string;
+  organizationType?: OrganizationType;
+  assignedProjectIds?: string[];
+  assignedDonorIds?: string[];
+  assignedPartnerIds?: string[];
   status?: UserAccountStatus;
   avatarUrl?: string;
   companyLogoUrl?: string;
@@ -468,8 +511,12 @@ export interface ManagedUserRecord {
   name: string;
   email: string;
   role: string;
+  ngoRole?: NgoRoleCode;
   organizationId: string;
   organizationName: string;
+  assignedProjectIds?: string[];
+  assignedDonorIds?: string[];
+  assignedPartnerIds?: string[];
   subtitle: string;
   city?: string;
   avatarUrl?: string;
@@ -487,7 +534,18 @@ export interface PlatformAuditLog {
   actorName: string;
   actorSpace: AuthSpace;
   action: string;
-  targetType: 'USER' | 'SESSION' | 'SYSTEM' | 'AUTH' | 'COMMISSION';
+  targetType:
+    | 'USER'
+    | 'SESSION'
+    | 'SYSTEM'
+    | 'AUTH'
+    | 'COMMISSION'
+    | 'NGO_PROJECT'
+    | 'NGO_EXPENSE'
+    | 'NGO_BENEFICIARY_PII'
+    | 'NGO_COMPLAINT'
+    | 'NGO_POLICY'
+    | 'NGO_FX';
   targetId?: string;
   targetLabel?: string;
   details: string;
@@ -940,7 +998,7 @@ export interface EmployeeHrProfile {
   site: string;
   jobTitle: string;
   managerName: string;
-  contractType: 'CDI' | 'CDD' | 'STAGE' | 'PRESTATAIRE';
+  contractType: 'CDI' | 'CDD' | 'STAGE' | 'PRESTATAIRE' | 'BENEVOLE' | 'CONSULTANT';
   hireDate: string;
   contractEndDate?: string;
   probationEndDate?: string;
@@ -949,6 +1007,7 @@ export interface EmployeeHrProfile {
   workCycle: 'FIXE_08_17' | 'ROTATION_EQUIPE' | 'HYBRIDE';
   seniorityYears: number;
   avatarUrl?: string;
+  cv?: EmployeeCvInfo;
 }
 
 export interface HrAttestationRecord {
@@ -1167,6 +1226,10 @@ export interface GedDocumentRecord {
   shareLinks: GedShareLink[];
   retentionUntil: string;
   updatedAt: string;
+  projectId?: string;
+  expenseId?: string;
+  donorShared?: boolean;
+  isSupportingDoc?: boolean;
 }
 
 export interface GedOverviewPayload {
@@ -1197,6 +1260,8 @@ export interface OfficialMemoRecord {
   requiresAck: boolean;
   audienceLabel: string;
   organizationId: string;
+  targetProjectId?: string;
+  targetCountryOffice?: string;
   authorId: string;
   authorName: string;
   authorAvatarUrl?: string;
@@ -1321,12 +1386,14 @@ export interface OrgSite {
 
 export interface OrgThemeConfig {
   organizationId: string;
+  organizationType?: OrganizationType;
   displayName: string;
   logoUrl?: string;
   primaryColor: string;
   accentColor: string;
   memberLabel: 'Collaborateur' | 'Agent';
   unitLabel: 'Direction' | 'Département';
+  ngoTerminology?: NgoTerminologyConfig;
   locale: 'fr-SN' | 'en-US';
   timezone: string;
   onboardingCompleted: boolean;
@@ -1435,6 +1502,7 @@ export type TenantStatus = 'ACTIF' | 'ESSAI_30J' | 'SUSPENDU_IMPAYE';
 export interface TenantRecord {
   id: string;
   name: string;
+  organizationType?: OrganizationType;
   logoUrl?: string;
   subdomain: string;
   customDomain?: string;
@@ -1591,6 +1659,9 @@ export interface MissionOrderRecord {
   missionReportSubmittedAt?: string;
   verificationQrCode: string;
   createdAt: string;
+  projectId?: string;
+  donorId?: string;
+  budgetLineId?: string;
 }
 
 export interface MissionDestinationCity {
@@ -1692,13 +1763,24 @@ export interface CourseOrganizationSession {
 }
 
 export type TrainingRequestStage =
+  | 'RECUE_RESPONSABLE_FORMATION'
   | 'NOUVELLE_DEMANDE'
   | 'ANALYSE_BESOIN'
   | 'DEVIS_ENVOYE'
+  | 'DEVIS_FINAL_CLIENT'
   | 'VALIDEE_PLANIFIEE'
   | 'EN_COURS'
   | 'TERMINEE'
   | 'REFUSEE';
+
+export interface TrainingQuoteLineItem {
+  id: string;
+  label: string;
+  details?: string;
+  quantity: number;
+  unitPriceFcfa: number;
+  totalFcfa: number;
+}
 
 export interface TrainingRequestMessage {
   id: string;
@@ -1720,6 +1802,7 @@ export interface TrainingRequestHistoryEvent {
 export interface TrainingRequestRecord {
   id: string;
   reference: string;
+  source?: 'VITRINE_CLIENT' | 'INTERNAL';
   title: string;
   category: string;
   courseId?: string;
@@ -1730,6 +1813,7 @@ export interface TrainingRequestRecord {
   requesterUserId: string;
   requesterName: string;
   requesterEmail: string;
+  requesterPhone?: string;
   requesterSpace: AuthSpace;
   organizationName: string;
   modality: TrainingModality;
@@ -1741,6 +1825,18 @@ export interface TrainingRequestRecord {
   budgetEstimatedFcfa: number;
   quotedAmountFcfa?: number;
   quoteNumber?: string;
+  quoteItems?: TrainingQuoteLineItem[];
+  trainerTotalFcfa?: number;
+  commissionRatePercent?: number;
+  commissionAmountFcfa?: number;
+  finalClientTotalFcfa?: number;
+  finalQuoteNumber?: string;
+  finalQuoteSentAt?: string;
+  finalQuoteSentByName?: string;
+  finalQuoteNotes?: string;
+  forwardedToInstructorAt?: string;
+  forwardedByName?: string;
+  managerInstruction?: string;
   conventionNumber?: string;
   priority: 'NORMALE' | 'HAUTE' | 'URGENTE';
   stage: TrainingRequestStage;
@@ -2589,6 +2685,7 @@ export interface TrainingManagerOverviewPayload {
     publishedCoursesCount: number;
   }>;
   coursesCatalog: InstructorCourse[];
+  coursesForValidation: InstructorCourse[];
   kpis: {
     totalSessions: number;
     openSessionsCount: number;
@@ -2602,6 +2699,8 @@ export interface TrainingManagerOverviewPayload {
     budgetPaidFcfa: number;
     pendingRequestsCount: number;
     expiringHabilitationsCount: number;
+    pendingValidationCoursesCount: number;
+    vitrineRequestsToDispatchCount: number;
   };
 }
 
@@ -2716,6 +2815,7 @@ export type EmployeeDocumentCategory =
   | 'PAIE_FISCAL'
   | 'MEDICAL'
   | 'DIPLOME'
+  | 'CV'
   | 'AUTRE';
 
 export interface EmployeeCareerEvent {
@@ -2750,6 +2850,18 @@ export interface EmployeeDocumentItem {
   expiryDate?: string;
   uploadedAt?: string;
   reference?: string;
+  fileName?: string;
+  mimeType?: string;
+  sizeKb?: number;
+  hasFileContent?: boolean;
+}
+
+export interface EmployeeCvInfo {
+  fileName: string;
+  mimeType: string;
+  sizeKb: number;
+  uploadedAt: string;
+  uploadedByName: string;
 }
 
 export interface EmployeePerformanceReview {
@@ -2778,10 +2890,13 @@ export interface EmployeeRecord {
   jobTitle: string;
   managerUserId?: string;
   managerName: string;
-  contractType: 'CDI' | 'CDD' | 'STAGE' | 'PRESTATAIRE';
+  contractType: 'CDI' | 'CDD' | 'STAGE' | 'PRESTATAIRE' | 'BENEVOLE' | 'CONSULTANT';
   status: EmployeeStatus;
   hireDate: string;
   contractEndDate?: string;
+  linkedProjectId?: string;
+  linkedProjectCode?: string;
+  fundingAmendmentRef?: string;
   probationEndDate?: string;
   departureDate?: string;
   departureReason?: string;
@@ -2790,6 +2905,7 @@ export interface EmployeeRecord {
   workCycle: 'FIXE_08_17' | 'ROTATION_EQUIPE' | 'HYBRIDE';
   seniorityYears: number;
   avatarUrl?: string;
+  cv?: EmployeeCvInfo;
   birthDate?: string;
   gender?: 'M' | 'F';
   nationality: string;
@@ -3060,6 +3176,556 @@ export interface LearningOverviewPayload {
     avgReadinessPct: number;
   };
 }
+
+// ============================================================================
+// PACK ONG — PROJETS, BAILLEURS, FINANCEMENTS, TERRAIN, PARTENAIRES & GOUVERNANCE
+// ============================================================================
+
+export type NgoCurrency = 'FCFA' | 'EUR' | 'USD';
+export type NgoProjectStatus = 'MONTAGE' | 'ACTIF' | 'CLOTURE' | 'TERMINE';
+
+export interface NgoFxRate {
+  id: string;
+  organizationId: string;
+  fromCurrency: NgoCurrency;
+  toCurrency: NgoCurrency;
+  rate: number;
+  effectiveDate: string;
+  source: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface NgoDonor {
+  id: string;
+  organizationId: string;
+  name: string;
+  shortCode: string;
+  donorType: 'BILATERAL' | 'MULTILATERAL' | 'FONDATION' | 'PRIVE' | 'PUBLIC';
+  country: string;
+  defaultCurrency: NgoCurrency;
+  contactName: string;
+  contactEmail: string;
+  contactPhone: string;
+  totalCommittedFcfa: number;
+  activeConventionsCount: number;
+  reportTemplateId?: string;
+  notes?: string;
+}
+
+export interface NgoProjectDonorAllocation {
+  donorId: string;
+  donorName: string;
+  conventionRef: string;
+  committedAmount: number;
+  currency: NgoCurrency;
+  committedFcfa: number;
+  disbursedFcfa: number;
+}
+
+export interface NgoProject {
+  id: string;
+  organizationId: string;
+  code: string;
+  title: string;
+  sector: 'SANTE' | 'EDUCATION' | 'EAU_ASSAINISSEMENT' | 'AGRICULTURE' | 'PROTECTION' | 'GOUVERNANCE';
+  conventionNumber: string;
+  startDate: string;
+  endDate: string;
+  totalBudgetAmount: number;
+  currency: NgoCurrency;
+  totalBudgetFcfa: number;
+  interventionZone: string;
+  regionCode: 'DAKAR' | 'THIES' | 'SAINT_LOUIS' | 'MATAM' | 'TAMBACOUNDA' | 'KOLDA' | 'ZIGUINCHOR' | 'KAOLACK';
+  countryOffice: string;
+  managerUserId: string;
+  managerName: string;
+  status: NgoProjectStatus;
+  budgetAlertThresholdPct: number;
+  donors: NgoProjectDonorAllocation[];
+  progressPct: number;
+  beneficiariesTarget: number;
+  beneficiariesReached: number;
+  updatedAt: string;
+}
+
+export interface NgoLogframeNode {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  level: 'OBJECTIF_GENERAL' | 'OBJECTIF_SPECIFIQUE' | 'RESULTAT' | 'ACTIVITE';
+  code: string;
+  title: string;
+  parentId?: string;
+  assumptions?: string;
+}
+
+export interface NgoIndicator {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  logframeNodeId?: string;
+  code: string;
+  label: string;
+  unit: string;
+  baselineValue: number;
+  targetValue: number;
+  actualValue: number;
+  verificationSource: string;
+  responsibleName: string;
+  dueDate: string;
+  status: 'EN_BONNE_VOIE' | 'A_SURVEILLER' | 'EN_RETARD' | 'ATTEINT';
+  lastValidatedAt?: string;
+  validatedBy?: string;
+}
+
+export interface NgoBudgetLine {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  donorId: string;
+  code: string;
+  label: string;
+  category: 'PERSONNEL' | 'EQUIPEMENT' | 'ACTIVITES_TERRAIN' | 'MISSIONS' | 'PARTENAIRES' | 'FONCTIONNEMENT';
+  currency: NgoCurrency;
+  plannedAmount: number;
+  plannedFcfa: number;
+  committedFcfa: number;
+  spentFcfa: number;
+  alertThresholdPct: number;
+}
+
+export interface NgoDonorDeadline {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  donorId: string;
+  donorName: string;
+  kind: 'RAPPORT_NARRATIF' | 'RAPPORT_FINANCIER' | 'TRANCHE_DECAISSEMENT' | 'AVENANT';
+  title: string;
+  dueDate: string;
+  amountFcfa?: number;
+  currency?: NgoCurrency;
+  status: 'A_VENIR' | 'EN_RETARD' | 'SOUMIS' | 'VALIDE' | 'ENCAISSE';
+  reminderSentDays: number[];
+  submittedAt?: string;
+}
+
+export interface NgoDonorReportTemplate {
+  id: string;
+  organizationId: string;
+  donorId?: string;
+  donorName: string;
+  name: string;
+  sections: string[];
+  includeLogframe: boolean;
+  includeFxTable: boolean;
+  includeReceiptsList: boolean;
+  currencyDisplay: NgoCurrency;
+}
+
+export interface NgoGeneratedDonorReport {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  donorId: string;
+  templateId: string;
+  reportType: 'NARRATIF' | 'FINANCIER' | 'COMBINE';
+  periodLabel: string;
+  currency: NgoCurrency;
+  fxRateApplied: number;
+  totalBudgetConverted: number;
+  totalSpentConverted: number;
+  narrativeSummary: string;
+  sharedWithDonor: boolean;
+  generatedBy: string;
+  generatedAt: string;
+}
+
+export interface NgoExpense {
+  id: string;
+  organizationId: string;
+  reference: string;
+  projectId: string;
+  donorId: string;
+  budgetLineId: string;
+  date: string;
+  supplierOrBeneficiary: string;
+  label: string;
+  category: 'ACHAT' | 'MISSION' | 'SALAIRE_IMPUTE' | 'SUBVENTION_PARTENAIRE' | 'CARBURANT' | 'AUTRE';
+  amountOriginal: number;
+  currency: NgoCurrency;
+  fxRateToFcfa: number;
+  amountFcfa: number;
+  supportingDocId?: string;
+  supportingDocName?: string;
+  missingSupportingDoc: boolean;
+  status: 'BROUILLON' | 'EN_VALIDATION' | 'VALIDE' | 'EXTOURNE';
+  isReversal?: boolean;
+  reversalOfExpenseId?: string;
+  derogationWorkflowId?: string;
+  derogationApproved?: boolean;
+  createdByUserId: string;
+  createdByName: string;
+  validatedBy?: string;
+  validatedAt?: string;
+}
+
+export interface NgoPurchaseQuote {
+  id: string;
+  supplierName: string;
+  amountFcfa: number;
+  deliveryDays: number;
+  selected: boolean;
+  notes?: string;
+}
+
+export interface NgoPurchaseRequest {
+  id: string;
+  organizationId: string;
+  reference: string;
+  projectId: string;
+  donorId: string;
+  budgetLineId: string;
+  title: string;
+  estimatedFcfa: number;
+  requesterUserId: string;
+  requesterName: string;
+  approvalThresholdLevel: 'NIVEAU_1_CHEF_PROJET' | 'NIVEAU_2_RAF' | 'NIVEAU_3_DIRECTION';
+  status: 'DEMANDE' | 'VALIDATION' | 'MISE_EN_CONCURRENCE' | 'BON_COMMANDE' | 'RECEPTIONNE' | 'REFUSE';
+  quotes: NgoPurchaseQuote[];
+  poNumber?: string;
+  receivedAt?: string;
+  workflowInstanceId?: string;
+  createdAt: string;
+}
+
+export interface NgoVehicleLog {
+  id: string;
+  organizationId: string;
+  vehicleName: string;
+  plateNumber: string;
+  projectId: string;
+  driverName: string;
+  date: string;
+  odometerStartKm: number;
+  odometerEndKm: number;
+  fuelLiters: number;
+  fuelCostFcfa: number;
+  purpose: string;
+}
+
+export interface NgoProjectAllocation {
+  id: string;
+  organizationId: string;
+  employeeUserId: string;
+  employeeName: string;
+  projectId: string;
+  projectCode: string;
+  donorId: string;
+  allocationPct: number;
+  startDate: string;
+  endDate: string;
+}
+
+export interface NgoTimesheet {
+  id: string;
+  organizationId: string;
+  employeeUserId: string;
+  employeeName: string;
+  month: string;
+  entries: Array<{
+    projectId: string;
+    projectCode: string;
+    donorId: string;
+    hours: number;
+    pct: number;
+  }>;
+  totalHours: number;
+  status: 'BROUILLON' | 'SOUMIS' | 'VALIDE' | 'REFUSE';
+  submittedAt?: string;
+  validatedBy?: string;
+  validatedAt?: string;
+}
+
+export interface NgoFieldFormSubmission {
+  id: string;
+  organizationId: string;
+  clientLocalId: string;
+  templateId: string;
+  templateTitle: string;
+  projectId: string;
+  indicatorId?: string;
+  zone: string;
+  submittedByUserId: string;
+  submittedByName: string;
+  values: Record<string, string | number | boolean>;
+  capturedAt: string;
+  syncedAt?: string;
+  version: number;
+  status: 'BROUILLON_HORS_LIGNE' | 'SYNCHRONISE' | 'CONFLIT_RESOLU' | 'VALIDE_SE';
+  conflictResolutionNote?: string;
+}
+
+export interface NgoBeneficiary {
+  id: string;
+  organizationId: string;
+  uidCode: string;
+  projectId: string;
+  firstName: string;
+  lastName: string;
+  gender: 'F' | 'M';
+  ageGroup: '0-5' | '6-17' | '18-35' | '36-59' | '60+';
+  householdSize: number;
+  phoneMasked: string;
+  phoneFull: string;
+  nationalIdMasked: string;
+  nationalIdFull: string;
+  vulnerabilityCategory: 'FEMME_CHEF_MENAGE' | 'ENFANT' | 'PERSONNE_AGEE' | 'HANDICAP' | 'RURAL' | 'STANDARD';
+  regionCode: NgoProject['regionCode'];
+  commune: string;
+  potentialDuplicateOfId?: string;
+  registeredAt: string;
+}
+
+export interface NgoStockItem {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  quantityAvailable: number;
+  unitValueFcfa: number;
+  warehouseLocation: string;
+}
+
+export interface NgoDistribution {
+  id: string;
+  organizationId: string;
+  reference: string;
+  projectId: string;
+  stockItemId: string;
+  stockItemName: string;
+  quantityPerBeneficiary: number;
+  totalQuantityDistributed: number;
+  zone: string;
+  distributionDate: string;
+  agentUserId: string;
+  agentName: string;
+  beneficiaryAttendance: Array<{
+    beneficiaryId: string;
+    uidCode: string;
+    qrToken: string;
+    quantity: number;
+    checkedInAt: string;
+    syncedOffline?: boolean;
+  }>;
+  status: 'PLANIFIEE' | 'EN_COURS' | 'CLOTUREE';
+}
+
+export interface NgoPartner {
+  id: string;
+  organizationId: string;
+  name: string;
+  acronym: string;
+  partnerType: 'ONG_LOCALE' | 'ASSOCIATION' | 'COLLECTIVITE' | 'CENTRE_SANTE' | 'COOPERATIVE';
+  region: string;
+  conventionRef: string;
+  projectId: string;
+  budgetAllocatedFcfa: number;
+  disbursedFcfa: number;
+  reportsSubmitted: number;
+  reportsExpected: number;
+  nextDeadlineDate: string;
+  contactName: string;
+  contactEmail: string;
+  capacityScores: {
+    gouvernance: number;
+    finance: number;
+    suiviEvaluation: number;
+    sauvegardePsea: number;
+    logistique: number;
+  };
+  overallCapacityScore: number;
+  status: 'ACTIF' | 'SOUS_SURVEILLANCE' | 'CLOTURE';
+}
+
+export interface NgoGrantOpportunity {
+  id: string;
+  organizationId: string;
+  title: string;
+  donorName: string;
+  sector: string;
+  amountEstimated: number;
+  currency: NgoCurrency;
+  amountFcfa: number;
+  deadlineDate: string;
+  probabilityPct: number;
+  stage: 'IDENTIFIE' | 'MONTAGE' | 'DEPOSE' | 'ATTRIBUE' | 'REFUSE';
+  leadName: string;
+}
+
+export interface NgoDonationCampaign {
+  id: string;
+  organizationId: string;
+  slug: string;
+  title: string;
+  projectId?: string;
+  goalFcfa: number;
+  raisedFcfa: number;
+  donorsCount: number;
+  endDate: string;
+  status: 'ACTIVE' | 'TERMINEE';
+  coverRegion: string;
+  shortPitch: string;
+}
+
+export interface NgoDonation {
+  id: string;
+  organizationId: string;
+  receiptNumber: string;
+  campaignId: string;
+  campaignTitle: string;
+  donorName: string;
+  donorEmail?: string;
+  donorPhone?: string;
+  amountFcfa: number;
+  paymentMethod: 'WAVE' | 'ORANGE_MONEY' | 'CARTE' | 'VIREMENT';
+  donatedAt: string;
+  anonymous: boolean;
+}
+
+export interface NgoBoardMeeting {
+  id: string;
+  organizationId: string;
+  title: string;
+  meetingType: 'CONSEIL_ADMINISTRATION' | 'ASSEMBLEE_GENERALE' | 'COMITE_AUDIT';
+  date: string;
+  location: string;
+  agendaItems: string[];
+  minutesSummary?: string;
+  status: 'CONVOQUEE' | 'TENUE' | 'PV_ARCHIVE';
+  resolutions: Array<{
+    id: string;
+    title: string;
+    votesFor: number;
+    votesAgainst: number;
+    votesAbstain: number;
+    votedByUserIds: string[];
+    status: 'EN_COURS' | 'ADOPTEE' | 'REJETEE';
+  }>;
+}
+
+export interface NgoPolicy {
+  id: string;
+  organizationId: string;
+  code: string;
+  title: string;
+  category: 'PSEA' | 'ANTI_CORRUPTION' | 'CONFLIT_INTERETS' | 'PROTECTION_DONNEES' | 'ETHIQUE';
+  version: string;
+  effectiveDate: string;
+  summary: string;
+  mandatoryForAll: boolean;
+  signedByUserIds: Array<{ userId: string; name: string; signedAt: string }>;
+}
+
+export interface NgoComplaint {
+  id: string;
+  organizationId: string;
+  reference: string;
+  category: 'PSEA_EXPLOITATION' | 'FRAUDE_CORRUPTION' | 'HARCELEMENT' | 'QUALITE_AIDE' | 'SECURITE';
+  severity: 'CRITIQUE' | 'ELEVEE' | 'MODERE';
+  isAnonymous: boolean;
+  reporterLabel: string;
+  projectId?: string;
+  subject: string;
+  description: string;
+  designatedHandlerIds: string[];
+  status: 'NOUVELLE' | 'ENQUETE' | 'TRAITEE' | 'CLOTUREE';
+  resolutionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NgoRiskIncident {
+  id: string;
+  organizationId: string;
+  reference: string;
+  kind: 'RISQUE' | 'INCIDENT_SECURITE';
+  projectId?: string;
+  zone: string;
+  title: string;
+  probability: 'FAIBLE' | 'MOYENNE' | 'ELEVEE';
+  impact: 'FAIBLE' | 'MODERE' | 'ELEVEE' | 'CRITIQUE';
+  mitigationPlan: string;
+  ownerName: string;
+  status: 'OUVERT' | 'SOUS_CONTROLE' | 'CLOTURE';
+  occurredOrIdentifiedAt: string;
+}
+
+export interface NgoLessonLearned {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  projectCode: string;
+  sector: string;
+  title: string;
+  whatWorked: string;
+  challenge: string;
+  recommendation: string;
+  authorName: string;
+  createdAt: string;
+}
+
+export interface NgoOverviewPayload {
+  organizationId: string;
+  role: string;
+  ngoRole?: NgoRoleCode;
+  fxRates: NgoFxRate[];
+  donors: NgoDonor[];
+  projects: NgoProject[];
+  logframeNodes: NgoLogframeNode[];
+  indicators: NgoIndicator[];
+  budgetLines: NgoBudgetLine[];
+  deadlines: NgoDonorDeadline[];
+  reportTemplates: NgoDonorReportTemplate[];
+  generatedReports: NgoGeneratedDonorReport[];
+  expenses: NgoExpense[];
+  purchaseRequests: NgoPurchaseRequest[];
+  vehicleLogs: NgoVehicleLog[];
+  allocations: NgoProjectAllocation[];
+  timesheets: NgoTimesheet[];
+  fieldSubmissions: NgoFieldFormSubmission[];
+  beneficiaries: NgoBeneficiary[];
+  stockItems: NgoStockItem[];
+  distributions: NgoDistribution[];
+  partners: NgoPartner[];
+  grantPipeline: NgoGrantOpportunity[];
+  donationCampaigns: NgoDonationCampaign[];
+  donations: NgoDonation[];
+  boardMeetings: NgoBoardMeeting[];
+  policies: NgoPolicy[];
+  complaints: NgoComplaint[];
+  riskIncidents: NgoRiskIncident[];
+  lessonsLearned: NgoLessonLearned[];
+  auditTrail: PlatformAuditLog[];
+  piiMasked: boolean;
+  isReadOnlyExternal: boolean;
+  stats: {
+    activeProjectsCount: number;
+    totalBudgetFcfa: number;
+    totalSpentFcfa: number;
+    budgetExecutionPct: number;
+    upcomingDeadlinesCount: number;
+    missingSupportingDocsCount: number;
+    overBudgetLinesCount: number;
+    laggingIndicatorsCount: number;
+    totalBeneficiaries: number;
+    pendingValidationsCount: number;
+  };
+}
+
 
 
 

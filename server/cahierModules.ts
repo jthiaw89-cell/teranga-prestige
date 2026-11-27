@@ -1255,31 +1255,48 @@ const orgThemes = new Map<string, OrgThemeConfig>();
 function getOrInitTheme(orgId: string, orgName: string): OrgThemeConfig {
   const existing = orgThemes.get(orgId);
   if (existing) return existing;
+  const tenantMatch = tenantsList.find((t) => t.id === orgId);
+  const isNgo = tenantMatch?.organizationType === 'ONG_ASSOCIATION' || orgId === 'ong-teranga-solidarite';
   const created: OrgThemeConfig = {
     organizationId: orgId,
+    organizationType: tenantMatch?.organizationType || (isNgo ? 'ONG_ASSOCIATION' : 'ENTREPRISE'),
     displayName: orgName || 'Teranga Prestige Digital',
     logoUrl: DEFAULT_ORG_LOGOS[orgId] || '/src/assets/images/logo_org_teranga_1795100810532.jpg',
-    primaryColor: '#2563eb',
+    primaryColor: isNgo ? '#0F9D73' : '#2563eb',
     accentColor: '#0f172a',
     memberLabel: 'Collaborateur',
     unitLabel: 'Direction',
+    ngoTerminology: isNgo
+      ? {
+          projectLabel: 'Projet',
+          donorLabel: 'Bailleur',
+          conventionLabel: 'Convention',
+          beneficiaryLabel: 'Bénéficiaire',
+          partnerLabel: 'Partenaire',
+          countryOfficeLabel: 'Bureau pays',
+          interventionZoneLabel: "Zone d'intervention",
+        }
+      : undefined,
     locale: 'fr-SN',
     timezone: 'Africa/Dakar',
     onboardingCompleted: true,
     onboardingStep: 6,
-    enabledModules: [
-      'hr',
-      'workflows',
-      'ged',
-      'comms',
-      'operations',
-      'tasks',
-      'planning',
-      'crm',
-      'accounting',
-      'events',
-      'training',
-    ],
+    enabledModules: tenantMatch?.enabledModules?.length
+      ? [...tenantMatch.enabledModules]
+      : [
+          'hr',
+          'workflows',
+          'ged',
+          'comms',
+          'operations',
+          'tasks',
+          'planning',
+          'crm',
+          'accounting',
+          'events',
+          'training',
+          ...(isNgo ? ['pack_ngo'] : []),
+        ],
   };
   orgThemes.set(orgId, created);
   return created;
@@ -3494,6 +3511,19 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   // 3. MODULE GED & DOCUMENTS (EF-110 à EF-119)
   // =========================================================================
   function canAccessGedDoc(actor: ActiveActorContext, d: GedDocumentRecord): boolean {
+    const intUser = store.intranetUsers.find((u) => u.id === actor.id);
+    if (intUser?.ngoRole === 'NGO_DONOR') {
+      if (d.organizationId !== actor.organizationId) return false;
+      if (d.classification === 'PUBLIC' || d.donorShared) {
+        if (!d.projectId || !intUser.assignedProjectIds?.length) return true;
+        return intUser.assignedProjectIds.includes(d.projectId);
+      }
+      return false;
+    }
+    if (intUser?.ngoRole === 'NGO_PARTNER') {
+      if (d.organizationId !== actor.organizationId) return false;
+      return d.classification === 'PUBLIC' || Boolean(d.donorShared) || d.ownerUserId === actor.id;
+    }
     if (d.targetUserId === actor.id || d.ownerUserId === actor.id) return true;
     if (d.classification === 'PUBLIC') return true;
     if (d.classification === 'SECRET') {
@@ -3551,6 +3581,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       fileName?: string;
       mimeType?: string;
       fileDataUrl?: string;
+      projectId?: string;
+      expenseId?: string;
+      donorShared?: boolean;
+      isSupportingDoc?: boolean;
     };
     const effectiveTitle = body.title?.trim() || body.fileName?.trim() || '';
     if (!effectiveTitle) return res.status(400).json({ error: 'Nom du document ou fichier requis.' });
@@ -3615,6 +3649,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       shareLinks: [],
       retentionUntil: '2036-11-18',
       updatedAt: now,
+      projectId: body.projectId?.trim() || undefined,
+      expenseId: body.expenseId?.trim() || undefined,
+      donorShared: Boolean(body.donorShared),
+      isSupportingDoc: Boolean(body.isSupportingDoc),
     };
     gedDocuments.unshift(doc);
     addAuditLog({
@@ -3828,6 +3866,8 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       requiresAck?: boolean;
       pinned?: boolean;
       audienceLabel?: string;
+      targetProjectId?: string;
+      targetCountryOffice?: string;
     };
     if (!body.title?.trim() || !body.body?.trim()) {
       return res.status(400).json({ error: 'Titre et contenu requis.' });
@@ -3843,7 +3883,9 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       pinned: Boolean(body.pinned),
       requiresAck: Boolean(body.requiresAck),
       audienceLabel: body.audienceLabel?.trim() || 'Toute l’organisation',
-      organizationId: 'global',
+      organizationId: actor.organizationId === 'ong-teranga-solidarite' ? actor.organizationId : 'global',
+      targetProjectId: body.targetProjectId?.trim() || undefined,
+      targetCountryOffice: body.targetCountryOffice?.trim() || undefined,
       authorId: actor.id,
       authorName: actor.name,
       authorRole: actor.role,
@@ -4057,16 +4099,41 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     }
     Object.assign(theme, {
       displayName: body.displayName?.trim() || theme.displayName,
+      organizationType: body.organizationType || theme.organizationType || 'ENTREPRISE',
       logoUrl: nextLogoUrl,
       primaryColor: body.primaryColor || theme.primaryColor,
       accentColor: body.accentColor || theme.accentColor,
       memberLabel: body.memberLabel || theme.memberLabel,
       unitLabel: body.unitLabel || theme.unitLabel,
+      ngoTerminology: body.ngoTerminology
+        ? { ...(theme.ngoTerminology || {}), ...body.ngoTerminology }
+        : theme.ngoTerminology,
       locale: body.locale || theme.locale,
       timezone: body.timezone || theme.timezone,
       onboardingStep: body.onboardingStep ?? theme.onboardingStep,
       onboardingCompleted: body.onboardingCompleted ?? theme.onboardingCompleted,
     });
+    if (body.organizationType === 'ONG_ASSOCIATION') {
+      if (!theme.enabledModules.includes('pack_ngo')) {
+        theme.enabledModules.push('pack_ngo');
+      }
+      if (!theme.ngoTerminology) {
+        theme.ngoTerminology = {
+          projectLabel: 'Projet',
+          donorLabel: 'Bailleur',
+          conventionLabel: 'Convention',
+          beneficiaryLabel: 'Bénéficiaire',
+          partnerLabel: 'Partenaire',
+          countryOfficeLabel: 'Bureau pays',
+          interventionZoneLabel: "Zone d'intervention",
+        };
+      }
+    }
+    const tenantMatch = tenantsList.find((t) => t.id === actor.organizationId);
+    if (tenantMatch && body.organizationType) {
+      tenantMatch.organizationType = body.organizationType;
+      tenantMatch.enabledModules = [...theme.enabledModules];
+    }
     return res.json(buildOrgAdminOverview(actor));
   });
 
@@ -4080,6 +4147,10 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     const body = req.body as { enabledModules?: string[] };
     if (Array.isArray(body.enabledModules)) {
       theme.enabledModules = body.enabledModules;
+      const tenantMatch = tenantsList.find((t) => t.id === actor.organizationId);
+      if (tenantMatch) {
+        tenantMatch.enabledModules = [...body.enabledModules];
+      }
     }
     return res.json(buildOrgAdminOverview(actor));
   });
@@ -4360,6 +4431,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       name?: string;
       subdomain?: string;
       plan?: TenantPlanTier;
+      organizationType?: TenantRecord['organizationType'];
       adminEmail?: string;
       userQuota?: number;
       monthlyFeeFcfa?: number;
@@ -4373,9 +4445,12 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       return res.status(400).json({ error: 'Format de logo invalide.' });
     }
     const plan = body.plan || 'STANDARD';
+    const orgType = body.organizationType || 'ENTREPRISE';
+    const isNgo = orgType === 'ONG_ASSOCIATION';
     const tenant: TenantRecord = {
       id: `ten-${Date.now()}`,
       name: body.name.trim(),
+      organizationType: orgType,
       logoUrl: logoCheck.value,
       subdomain: `${body.subdomain.trim().toLowerCase().replace(/[^a-z0-9-]/g, '')}.terangaprestige.digital`,
       plan,
@@ -4386,8 +4461,14 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       storageUsedGb: 0.2,
       storageQuotaGb: plan === 'SOUVERAIN' ? 1000 : plan === 'PREMIUM' ? 200 : 25,
       monthlyFeeFcfa: Number(body.monthlyFeeFcfa) || (plan === 'SOUVERAIN' ? 1250000 : plan === 'PREMIUM' ? 350000 : 120000),
-      enabledModules: ['hr', 'workflows', 'ged', 'comms', 'planning'],
-      featureFlags: plan === 'SOUVERAIN' ? ['sovereign_dedicated'] : ['v1_core'],
+      enabledModules: isNgo
+        ? ['pack_ngo', 'hr', 'missions', 'workflows', 'ged', 'comms', 'operations', 'tasks', 'planning', 'accounting']
+        : ['hr', 'workflows', 'ged', 'comms', 'planning'],
+      featureFlags: isNgo
+        ? ['pack_ngo', 'offline_pwa', 'donor_portal', 'beneficiary_pii_mask']
+        : plan === 'SOUVERAIN'
+          ? ['sovereign_dedicated']
+          : ['v1_core'],
       createdAt: new Date().toISOString().slice(0, 10),
     };
     tenantsList.unshift(tenant);
@@ -4785,6 +4866,9 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       transportEstimateFcfa?: number;
       advanceRequestedPct?: 0 | 50 | 80 | 100;
       submitNow?: boolean;
+      projectId?: string;
+      donorId?: string;
+      budgetLineId?: string;
     };
 
     if (!body.title?.trim() || (!body.destination?.trim() && !body.cityId) || !body.departureDate || !body.returnDate) {
@@ -4952,6 +5036,9 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       ],
       verificationQrCode: `QR-${refNumber}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       createdAt: new Date().toISOString(),
+      projectId: body.projectId?.trim() || undefined,
+      donorId: body.donorId?.trim() || undefined,
+      budgetLineId: body.budgetLineId?.trim() || undefined,
     };
 
     missionOrders.unshift(newMission);
@@ -5909,6 +5996,19 @@ export function getCahierCollections() {
     gedVersionBinaries,
     leaveRequests,
     hrAttestations,
+  };
+}
+
+export function getCahierNgoBridge() {
+  return {
+    orgThemes,
+    tenantsList,
+    workflowInstances,
+    gedDocuments,
+    officialMemos,
+    resourcesCatalog,
+    sharedBookings,
+    getOrInitTheme,
   };
 }
 

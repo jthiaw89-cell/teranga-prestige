@@ -18,6 +18,7 @@ import type {
 } from '../src/types.js';
 import { getCahierCollections, pushPlatformNotification, type ActiveActorContext } from './cahierModules.js';
 import { simpleHash, store } from './db.js';
+import { getNgoProjectsForOrg } from './ngo/ngoRoutes.js';
 import { registerModulePersistence } from './persistence.js';
 
 export interface RegisterEmployeesDeps {
@@ -753,6 +754,130 @@ function sanitizeEmployeeAvatar(val: unknown): { valid: boolean; clear?: boolean
   return { valid: false };
 }
 
+interface StoredEmployeeCvBinary {
+  fileName: string;
+  mimeType: string;
+  sizeKb: number;
+  buffer: Buffer;
+}
+
+const employeeCvBinaries = new Map<string, StoredEmployeeCvBinary>();
+
+const ALLOWED_CV_MIME_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  odt: 'application/vnd.oasis.opendocument.text',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+};
+
+const ALLOWED_CV_MIME_TYPES = new Set(Object.values(ALLOWED_CV_MIME_BY_EXT));
+const MAX_CV_BYTES = 8 * 1024 * 1024;
+
+function sanitizeCvFileName(rawName: unknown): string {
+  const cleaned = typeof rawName === 'string' ? rawName.trim().replace(/[\\/:*?"<>|\r\n]+/g, '_') : '';
+  return cleaned ? cleaned.slice(0, 140) : 'cv_employe.pdf';
+}
+
+function parseCvDataUrl(
+  fileDataUrl: unknown,
+  rawFileName: unknown,
+  rawMimeType?: unknown,
+): { valid: true; value: StoredEmployeeCvBinary } | { valid: false; error: string } {
+  if (typeof fileDataUrl !== 'string' || !fileDataUrl.startsWith('data:')) {
+    return { valid: false, error: 'Fichier CV invalide (encodage Data URL requis).' };
+  }
+  const match = /^data:([^;,]+)?(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/i.exec(fileDataUrl.trim());
+  if (!match) {
+    return { valid: false, error: 'Format du fichier CV invalide.' };
+  }
+
+  const fileName = sanitizeCvFileName(rawFileName);
+  const ext = fileName.includes('.') ? fileName.split('.').pop()?.toLowerCase() || '' : '';
+  const dataUrlMime = (match[1] || '').trim().toLowerCase();
+  const bodyMime = typeof rawMimeType === 'string' ? rawMimeType.trim().toLowerCase() : '';
+  const resolvedMime =
+    (ALLOWED_CV_MIME_TYPES.has(dataUrlMime) ? dataUrlMime : '') ||
+    (ALLOWED_CV_MIME_TYPES.has(bodyMime) ? bodyMime : '') ||
+    ALLOWED_CV_MIME_BY_EXT[ext] ||
+    '';
+
+  if (!resolvedMime || !ALLOWED_CV_MIME_TYPES.has(resolvedMime)) {
+    return {
+      valid: false,
+      error: 'Format de CV non pris en charge. Formats acceptés : PDF, DOC, DOCX, ODT, PNG, JPG, WebP.',
+    };
+  }
+
+  const base64Clean = match[2].replace(/\s+/g, '');
+  const buffer = Buffer.from(base64Clean, 'base64');
+  if (buffer.length === 0) {
+    return { valid: false, error: 'Le fichier CV sélectionné est vide.' };
+  }
+  if (buffer.length > MAX_CV_BYTES) {
+    return { valid: false, error: 'Le fichier CV dépasse la limite autorisée de 8 Mo.' };
+  }
+
+  return {
+    valid: true,
+    value: {
+      fileName,
+      mimeType: resolvedMime,
+      sizeKb: Math.max(1, Math.round(buffer.length / 1024)),
+      buffer,
+    },
+  };
+}
+
+function attachEmployeeCvBinary(
+  emp: EmployeeRecord,
+  parsed: StoredEmployeeCvBinary,
+  actorName: string,
+): void {
+  const uploadedDate = new Date().toISOString().slice(0, 10);
+  employeeCvBinaries.set(emp.userId, parsed);
+  emp.cv = {
+    fileName: parsed.fileName,
+    mimeType: parsed.mimeType,
+    sizeKb: parsed.sizeKb,
+    uploadedAt: uploadedDate,
+    uploadedByName: actorName,
+  };
+
+  const existingDocIdx = emp.documents.findIndex((d) => d.category === 'CV');
+  const cvDocItem: EmployeeDocumentItem = {
+    id: existingDocIdx >= 0 ? emp.documents[existingDocIdx].id : `doc-emp-cv-${Date.now()}`,
+    title: 'Curriculum Vitae (CV)',
+    category: 'CV',
+    status: 'VALIDE',
+    required: false,
+    uploadedAt: uploadedDate,
+    reference: `${parsed.sizeKb} Ko`,
+    fileName: parsed.fileName,
+    mimeType: parsed.mimeType,
+    sizeKb: parsed.sizeKb,
+    hasFileContent: true,
+  };
+  if (existingDocIdx >= 0) {
+    emp.documents[existingDocIdx] = cvDocItem;
+  } else {
+    emp.documents.unshift(cvDocItem);
+  }
+  emp.updatedAt = new Date().toISOString();
+  pushEmployeeToHrProfile(emp);
+}
+
+function removeEmployeeCvBinary(emp: EmployeeRecord): void {
+  employeeCvBinaries.delete(emp.userId);
+  emp.cv = undefined;
+  emp.documents = emp.documents.filter((d) => !(d.category === 'CV' && d.hasFileContent));
+  emp.updatedAt = new Date().toISOString();
+  pushEmployeeToHrProfile(emp);
+}
+
 function resolveSeedOrAccountAvatar(userId: string, email?: string): string | undefined {
   const emp = employeesList.find(
     (e) => e.userId === userId || (email && e.email.toLowerCase() === email.toLowerCase()),
@@ -911,6 +1036,7 @@ function pushEmployeeToHrProfile(emp: EmployeeRecord): void {
     workCycle: emp.workCycle,
     seniorityYears: emp.seniorityYears,
     avatarUrl: emp.avatarUrl,
+    cv: emp.cv,
   };
   const existingIdx = hrProfiles.findIndex((p) => p.userId === emp.userId);
   if (existingIdx >= 0) {
@@ -1130,6 +1256,7 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
       createIntranetAccount?: boolean;
       intranetRole?: 'DIRECTION' | 'MANAGER' | 'EMPLOYEE';
       initialPassword?: string;
+      cvFile?: { fileName?: string; mimeType?: string; fileDataUrl?: string } | null;
     };
 
     if (!body.name?.trim() || !body.email?.trim() || !body.jobTitle?.trim()) {
@@ -1147,6 +1274,15 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
       return res.status(400).json({ error: 'Format de photo de profil invalide (PNG, JPG ou WebP requis).' });
     }
 
+    let parsedCv: StoredEmployeeCvBinary | null = null;
+    if (body.cvFile && body.cvFile.fileDataUrl) {
+      const cvCheck = parseCvDataUrl(body.cvFile.fileDataUrl, body.cvFile.fileName, body.cvFile.mimeType);
+      if (!cvCheck.valid) {
+        return res.status(400).json({ error: cvCheck.error });
+      }
+      parsedCv = cvCheck.value;
+    }
+
     const nowIso = new Date().toISOString();
     const hireDate = body.hireDate || nowIso.slice(0, 10);
     const seqNum = employeesList.length + 45;
@@ -1157,6 +1293,19 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
 
     const contractType = body.contractType || 'CDI';
     const status: EmployeeStatus = body.status || (body.probationEndDate ? 'PERIODE_ESSAI' : 'ACTIF');
+
+    let linkedProjectCode = body.linkedProjectCode;
+    if (body.linkedProjectId) {
+      const prj = getNgoProjectsForOrg(orgId).find((p) => p.id === body.linkedProjectId);
+      if (prj) {
+        linkedProjectCode = prj.code;
+        if (body.contractEndDate && body.contractEndDate > prj.endDate && !body.fundingAmendmentRef?.trim()) {
+          return res.status(400).json({
+            error: `La fin de contrat (${body.contractEndDate}) dépasse la fin du projet ${prj.code} (${prj.endDate}) sans référence d’avenant de financement.`,
+          });
+        }
+      }
+    }
 
     const created: EmployeeRecord = {
       userId: newUserId,
@@ -1176,6 +1325,9 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
       status,
       hireDate,
       contractEndDate: body.contractEndDate || undefined,
+      linkedProjectId: body.linkedProjectId || undefined,
+      linkedProjectCode: linkedProjectCode || undefined,
+      fundingAmendmentRef: body.fundingAmendmentRef?.trim() || undefined,
       probationEndDate: body.probationEndDate || undefined,
       medicalVisitDate: body.medicalVisitDate || undefined,
       idExpiryDate: body.idExpiryDate || undefined,
@@ -1223,6 +1375,9 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
       updatedAt: nowIso,
     };
 
+    if (parsedCv) {
+      attachEmployeeCvBinary(created, parsedCv, actor.name);
+    }
     employeesList.unshift(created);
     pushEmployeeToHrProfile(created);
 
@@ -1331,6 +1486,20 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
         emp.hireDate = body.hireDate;
         emp.seniorityYears = calcSeniorityYears(body.hireDate);
       }
+      const nextLinkedProjectId = body.linkedProjectId !== undefined ? body.linkedProjectId || undefined : emp.linkedProjectId;
+      const nextEndDate = body.contractEndDate !== undefined ? body.contractEndDate || undefined : emp.contractEndDate;
+      const nextAmendment = body.fundingAmendmentRef !== undefined ? body.fundingAmendmentRef?.trim() || undefined : emp.fundingAmendmentRef;
+      if (nextLinkedProjectId && nextEndDate) {
+        const prj = getNgoProjectsForOrg(emp.organizationId).find((p) => p.id === nextLinkedProjectId);
+        if (prj && nextEndDate > prj.endDate && !nextAmendment) {
+          return res.status(400).json({
+            error: `La fin de contrat (${nextEndDate}) dépasse la fin du projet ${prj.code} (${prj.endDate}) sans avenant de financement.`,
+          });
+        }
+        if (prj) emp.linkedProjectCode = prj.code;
+      }
+      if (body.linkedProjectId !== undefined) emp.linkedProjectId = nextLinkedProjectId;
+      if (body.fundingAmendmentRef !== undefined) emp.fundingAmendmentRef = nextAmendment;
       if (body.contractEndDate !== undefined) emp.contractEndDate = body.contractEndDate || undefined;
       if (body.probationEndDate !== undefined) emp.probationEndDate = body.probationEndDate || undefined;
       if (body.medicalVisitDate !== undefined) emp.medicalVisitDate = body.medicalVisitDate || undefined;
@@ -1435,6 +1604,123 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     });
   });
 
+  app.put('/api/employees/:userId/cv', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+
+    syncWithCahierHrProfiles();
+    const emp = employeesList.find((e) => e.userId === req.params.userId);
+    if (!emp) return res.status(404).json({ error: 'Dossier employé introuvable.' });
+
+    const isSelf = actor.id === emp.userId;
+    const isAdminOrHr = canManageEmployees(actor) || canViewCompensation(actor);
+    const sameOrg =
+      actor.space === 'accounting' ||
+      emp.organizationId === actor.organizationId ||
+      emp.organizationId === 'tpd-demo-accounting';
+    if (!isSelf && (!isAdminOrHr || !sameOrg)) {
+      return res.status(403).json({ error: 'Accès refusé pour téléverser le CV de cet employé.' });
+    }
+
+    const { fileName, mimeType, fileDataUrl } = req.body as {
+      fileName?: string;
+      mimeType?: string;
+      fileDataUrl?: string;
+    };
+    const parsed = parseCvDataUrl(fileDataUrl, fileName, mimeType);
+    if (!parsed.valid) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    attachEmployeeCvBinary(emp, parsed.value, actor.name);
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'EMPLOYEE_CV_UPLOADED',
+      target: `${emp.matricule} (${emp.name})`,
+      details: `CV déposé : ${parsed.value.fileName} (${parsed.value.sizeKb} Ko).`,
+      severity: 'INFO',
+    });
+
+    return res.json({
+      cv: emp.cv,
+      employee: emp,
+      ...(isAdminOrHr ? buildEmployeesOverview(actor) : {}),
+    });
+  });
+
+  app.get('/api/employees/:userId/cv/file', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+
+    const emp = employeesList.find((e) => e.userId === req.params.userId);
+    if (!emp) return res.status(404).json({ error: 'Dossier employé introuvable.' });
+
+    const isSelf = actor.id === emp.userId;
+    const isAdminOrHr = canManageEmployees(actor) || canViewCompensation(actor);
+    const sameOrg =
+      actor.space === 'accounting' ||
+      emp.organizationId === actor.organizationId ||
+      emp.organizationId === 'tpd-demo-accounting';
+    if (!isSelf && (!isAdminOrHr || !sameOrg)) {
+      return res.status(403).json({ error: 'Accès refusé pour consulter le CV de cet employé.' });
+    }
+
+    const stored = employeeCvBinaries.get(emp.userId);
+    if (!stored) {
+      return res.status(404).json({ error: 'Aucun fichier CV enregistré pour cet employé.' });
+    }
+
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', stored.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `${disposition}; filename*=UTF-8''${encodeURIComponent(stored.fileName)}`,
+    );
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    return res.send(stored.buffer);
+  });
+
+  app.delete('/api/employees/:userId/cv', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+
+    syncWithCahierHrProfiles();
+    const emp = employeesList.find((e) => e.userId === req.params.userId);
+    if (!emp) return res.status(404).json({ error: 'Dossier employé introuvable.' });
+
+    const isSelf = actor.id === emp.userId;
+    const isAdminOrHr = canManageEmployees(actor) || canViewCompensation(actor);
+    const sameOrg =
+      actor.space === 'accounting' ||
+      emp.organizationId === actor.organizationId ||
+      emp.organizationId === 'tpd-demo-accounting';
+    if (!isSelf && (!isAdminOrHr || !sameOrg)) {
+      return res.status(403).json({ error: 'Accès refusé pour supprimer le CV de cet employé.' });
+    }
+
+    const oldFileName = emp.cv?.fileName || 'CV';
+    removeEmployeeCvBinary(emp);
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'EMPLOYEE_CV_REMOVED',
+      target: `${emp.matricule} (${emp.name})`,
+      details: `CV supprimé : ${oldFileName}.`,
+      severity: 'INFO',
+    });
+
+    return res.json({
+      cv: undefined,
+      employee: emp,
+      ...(isAdminOrHr ? buildEmployeesOverview(actor) : {}),
+    });
+  });
+
   app.post('/api/employees/:userId/career-events', (req: Request, res: Response) => {
     const actor = requireEmployeeBusinessActor(req, res);
     if (!actor) return;
@@ -1452,7 +1738,7 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
       details?: string;
       newJobTitle?: string;
       newDepartment?: string;
-      newContractType?: 'CDI' | 'CDD' | 'STAGE' | 'PRESTATAIRE';
+      newContractType?: 'CDI' | 'CDD' | 'STAGE' | 'PRESTATAIRE' | 'BENEVOLE' | 'CONSULTANT';
       newContractEndDate?: string;
       salaryDeltaFcfa?: number;
       departureStatus?: 'PREAVIS' | 'SORTI';
@@ -1704,6 +1990,7 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
 
     const removed = employeesList[idx];
     employeesList.splice(idx, 1);
+    employeeCvBinaries.delete(req.params.userId);
 
     const { hrProfiles } = getCahierCollections();
     const hrIdx = hrProfiles.findIndex((p) => p.userId === req.params.userId);
@@ -1725,12 +2012,39 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
   registerModulePersistence('employees', {
     getState: () => ({
       employeesList,
+      cvFiles: Array.from(employeeCvBinaries.entries()).map(([userId, item]) => ({
+        userId,
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        sizeKb: item.sizeKb,
+        base64: item.buffer.toString('base64'),
+      })),
     }),
     restoreState: (data) => {
       if (Array.isArray(data.employeesList)) {
         employeesList.splice(0, employeesList.length, ...(data.employeesList as EmployeeRecord[]));
         for (const emp of employeesList) {
           pushEmployeeToHrProfile(emp);
+        }
+      }
+      employeeCvBinaries.clear();
+      if (Array.isArray(data.cvFiles)) {
+        for (const entry of data.cvFiles as Array<{
+          userId?: string;
+          fileName?: string;
+          mimeType?: string;
+          sizeKb?: number;
+          base64?: string;
+        }>) {
+          if (entry.userId && entry.fileName && entry.mimeType && entry.base64) {
+            const buffer = Buffer.from(entry.base64, 'base64');
+            employeeCvBinaries.set(entry.userId, {
+              fileName: entry.fileName,
+              mimeType: entry.mimeType,
+              sizeKb: entry.sizeKb || Math.max(1, Math.round(buffer.length / 1024)),
+              buffer,
+            });
+          }
         }
       }
     },

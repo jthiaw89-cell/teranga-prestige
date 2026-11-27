@@ -206,6 +206,14 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
   const [mealsCoveredByHost, setMealsCoveredByHost] = useState(false);
   const [advancePct, setAdvancePct] = useState<0 | 50 | 80 | 100>(80);
   const [submitting, setSubmitting] = useState(false);
+  const [ngoProjectId, setNgoProjectId] = useState('');
+  const [ngoDonorId, setNgoDonorId] = useState('');
+  const [ngoBudgetLineId, setNgoBudgetLineId] = useState('');
+  const [ngoMeta, setNgoMeta] = useState<{
+    projects: Array<{ id: string; code: string; title: string; donorIds: string[] }>;
+    donors: Array<{ id: string; name: string }>;
+    budgetLines: Array<{ id: string; projectId: string; code: string; label: string }>;
+  }>({ projects: [], donors: [], budgetLines: [] });
 
   // Reject note state
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -244,7 +252,32 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
 
   useEffect(() => {
     void loadMissions(false);
-  }, [loadMissions]);
+    if (session.ngoRole || session.organizationType === 'ONG_ASSOCIATION') {
+      fetch('/v1/ngo/overview', {
+        headers: buildAuthHeaders(session.space, false),
+        credentials: 'include',
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            d: {
+              projects?: Array<{ id: string; code: string; title: string; donorIds: string[] }>;
+              donors?: Array<{ id: string; name: string }>;
+              budgetLines?: Array<{ id: string; projectId: string; code: string; label: string }>;
+            } | null,
+          ) => {
+            if (d) {
+              setNgoMeta({
+                projects: d.projects || [],
+                donors: d.donors || [],
+                budgetLines: d.budgetLines || [],
+              });
+            }
+          },
+        )
+        .catch(() => {});
+    }
+  }, [loadMissions, session.ngoRole, session.organizationType, session.space]);
 
   const citiesByZone = useMemo(() => {
     const list = data?.destinationCities || [];
@@ -476,6 +509,9 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
           transportEstimateFcfa: simPreview.transportTotal,
           advanceRequestedPct: advancePct,
           submitNow,
+          projectId: ngoProjectId || undefined,
+          donorId: ngoDonorId || undefined,
+          budgetLineId: ngoBudgetLineId || undefined,
         }),
       });
       const payload = await res.json();
@@ -1653,6 +1689,51 @@ export const MissionsModule: React.FC<Props> = ({ session }) => {
                   ))}
                 </div>
               </div>
+              {ngoMeta.projects.length > 0 && (
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950">
+                  <select
+                    value={ngoProjectId}
+                    onChange={(e) => {
+                      setNgoProjectId(e.target.value);
+                      setNgoBudgetLineId('');
+                    }}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs"
+                  >
+                    <option value="">Projet ONG (imputation)</option>
+                    {ngoMeta.projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} — {p.title}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={ngoDonorId}
+                    onChange={(e) => setNgoDonorId(e.target.value)}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs"
+                  >
+                    <option value="">Bailleur</option>
+                    {ngoMeta.donors.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={ngoBudgetLineId}
+                    onChange={(e) => setNgoBudgetLineId(e.target.value)}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs"
+                  >
+                    <option value="">Ligne budgétaire</option>
+                    {ngoMeta.budgetLines
+                      .filter((b) => !ngoProjectId || b.projectId === ngoProjectId)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.code} — {b.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="pt-4 border-t border-gray-200 dark:border-gray-800 flex flex-wrap items-center justify-end gap-3">

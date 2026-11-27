@@ -3,7 +3,6 @@ import { Link, useLocation } from 'react-router-dom';
 import { motion, useScroll, useSpring } from 'motion/react';
 import {
   ArrowRight,
-  ChevronDown,
   Lock,
   Menu,
   MessageCircle,
@@ -19,17 +18,17 @@ interface VitrineLayoutProps {
   children: React.ReactNode;
 }
 
-const SOLUTIONS_LINKS = [
-  { to: '/bureau-numerique', label: 'Bureau Numérique', desc: 'Intranet, RH, congés & GED' },
-  { to: '/evenementiel', label: 'Événementiel', desc: 'Séminaires, QR badges & prestataires' },
-  { to: '/formation', label: 'Formation en ligne', desc: 'Catalogue, émargement & attestations' },
+const MAIN_NAV_LINKS = [
+  { to: '/bureau-numerique', label: 'Bureau numérique', matchPrefix: '/bureau-numerique' },
+  { to: '/evenementiel', label: 'Événementiel', matchPrefix: '/evenementiel' },
+  { to: '/formation', label: 'Formation', matchPrefix: '/formation' },
+  { to: '/a-propos', label: 'À propos', matchPrefix: '/a-propos' },
 ];
 
 export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children }) => {
   const { pathname } = useLocation();
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [solutionsOpen, setSolutionsOpen] = useState(false);
 
   const { scrollYProgress } = useScroll();
   const scaleX = useSpring(scrollYProgress, { stiffness: 160, damping: 28, restDelta: 0.001 });
@@ -37,7 +36,6 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
     setMobileOpen(false);
-    setSolutionsOpen(false);
   }, [pathname]);
 
   useEffect(() => {
@@ -83,61 +81,21 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
 
           {/* Desktop Navigation */}
           <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
-            <div
-              className="relative"
-              onMouseEnter={() => setSolutionsOpen(true)}
-              onMouseLeave={() => setSolutionsOpen(false)}
-            >
-              <button
-                type="button"
-                onClick={() => setSolutionsOpen((v) => !v)}
-                className="inline-flex items-center gap-1 text-slate-200 hover:text-white py-2 transition"
-              >
-                <span>Solutions</span>
-                <ChevronDown className="w-4 h-4 text-[#D9A441]" />
-              </button>
-              {solutionsOpen && (
-                <div className="absolute left-0 top-full pt-1 w-72 z-50">
-                  <div className="rounded-2xl bg-white text-[#0B1F3A] border border-slate-200 shadow-2xl p-2 space-y-1">
-                    {SOLUTIONS_LINKS.map((item) => (
-                      <Link
-                        key={item.to}
-                        to={item.to}
-                        className="block p-3 rounded-xl hover:bg-[#FAF7F2] transition"
-                      >
-                        <div className="text-sm font-bold text-[#0B1F3A]">{item.label}</div>
-                        <div className="text-xs text-slate-500 mt-0.5">{item.desc}</div>
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <Link
-              to="/securite"
-              className={`hover:text-[#D9A441] transition ${
-                pathname === '/securite' ? 'text-[#D9A441] font-semibold' : 'text-slate-200'
-              }`}
-            >
-              Sécurité &amp; Souveraineté
-            </Link>
-            <Link
-              to="/tarifs"
-              className={`hover:text-[#D9A441] transition ${
-                pathname === '/tarifs' ? 'text-[#D9A441] font-semibold' : 'text-slate-200'
-              }`}
-            >
-              Tarifs
-            </Link>
-            <Link
-              to="/a-propos"
-              className={`hover:text-[#D9A441] transition ${
-                pathname === '/a-propos' ? 'text-[#D9A441] font-semibold' : 'text-slate-200'
-              }`}
-            >
-              À propos
-            </Link>
+            {MAIN_NAV_LINKS.map((item) => {
+              const isActive =
+                pathname === item.to || pathname.startsWith(`${item.matchPrefix}/`);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className={`whitespace-nowrap hover:text-[#D9A441] transition ${
+                    isActive ? 'text-[#D9A441] font-semibold' : 'text-slate-200'
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
           </nav>
 
           {/* Header Actions (Connected directly to Platform) */}
@@ -174,9 +132,9 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
           <div className="lg:hidden border-t border-white/10 bg-[#071426] px-4 py-5 space-y-4">
             <div className="space-y-1">
               <div className="text-[11px] font-mono uppercase tracking-wider text-[#D9A441] px-2">
-                Nos 3 offres
+                Navigation
               </div>
-              {SOLUTIONS_LINKS.map((item) => (
+              {MAIN_NAV_LINKS.map((item) => (
                 <Link
                   key={item.to}
                   to={item.to}
@@ -185,17 +143,6 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
                   {item.label}
                 </Link>
               ))}
-            </div>
-            <div className="border-t border-white/10 pt-3 space-y-1">
-              <Link to="/securite" className="block px-3 py-2 text-sm text-slate-200">
-                Sécurité &amp; Souveraineté
-              </Link>
-              <Link to="/tarifs" className="block px-3 py-2 text-sm text-slate-200">
-                Offres et tarifs
-              </Link>
-              <Link to="/a-propos" className="block px-3 py-2 text-sm text-slate-200">
-                À propos &amp; Teranga Prestige
-              </Link>
             </div>
             <div className="pt-2 grid grid-cols-1 gap-2.5">
               <Link
@@ -251,17 +198,17 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
             <ul className="space-y-2 text-sm">
               <li>
                 <Link to="/bureau-numerique" className="hover:text-[#D9A441] transition">
-                  Bureau Numérique
+                  Bureau numérique
                 </Link>
               </li>
               <li>
                 <Link to="/evenementiel" className="hover:text-[#D9A441] transition">
-                  Pilotage Événementiel
+                  Événementiel
                 </Link>
               </li>
               <li>
                 <Link to="/formation" className="hover:text-[#D9A441] transition">
-                  Formation en ligne &amp; QR
+                  Formation
                 </Link>
               </li>
               <li>
@@ -277,12 +224,12 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
             <ul className="space-y-2 text-sm">
               <li>
                 <Link to="/tarifs" className="hover:text-[#D9A441] transition">
-                  Offres &amp; Tarifs
+                  Tarifs
                 </Link>
               </li>
               <li>
                 <Link to="/a-propos" className="hover:text-[#D9A441] transition">
-                  Vision &amp; Teranga Prestige
+                  À propos &amp; Teranga Prestige
                 </Link>
               </li>
               <li>

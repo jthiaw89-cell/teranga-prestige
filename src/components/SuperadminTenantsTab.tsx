@@ -17,6 +17,7 @@ import { processUploadedImage } from '../lib/imageUpload';
 import { CompanyLogo, CompactImageUploader } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
+  OrganizationType,
   SuperadminTenantsPayload,
   TenantInvoiceRecord,
   TenantPlanTier,
@@ -41,6 +42,7 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
   const [tName, setTName] = useState('');
   const [tSubdomain, setTSubdomain] = useState('');
   const [tPlan, setTPlan] = useState<TenantPlanTier>('STANDARD');
+  const [tOrgType, setTOrgType] = useState<OrganizationType>('ENTREPRISE');
   const [tAdminEmail, setTAdminEmail] = useState('');
   const [tFee, setTFee] = useState('150000');
   const [tLogoUrl, setTLogoUrl] = useState('');
@@ -81,6 +83,7 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
         name: tName,
         subdomain: tSubdomain,
         plan: tPlan,
+        organizationType: tOrgType,
         adminEmail: tAdminEmail,
         monthlyFeeFcfa: Number(tFee) || 150000,
         logoUrl: tLogoUrl || undefined,
@@ -564,6 +567,15 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
                 placeholder="E-mail administrateur initial"
                 className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
               />
+              <select
+                value={tOrgType}
+                onChange={(e) => setTOrgType(e.target.value as OrganizationType)}
+                className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
+              >
+                <option value="ENTREPRISE">Entreprise privée</option>
+                <option value="ADMINISTRATION">Administration publique</option>
+                <option value="ONG_ASSOCIATION">ONG / Association (Pack ONG auto-activé)</option>
+              </select>
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={tPlan}

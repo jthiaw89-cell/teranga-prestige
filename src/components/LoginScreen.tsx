@@ -1,16 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
   Calculator,
   GraduationCap,
   LogIn,
   Presentation,
+  RefreshCw,
+  Settings2,
   Shield,
   ShieldCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { signInWithPopup } from 'firebase/auth';
+import {
+  checkBackendHealth,
+  getApiBaseUrl,
+  readApiJson,
+  setApiBaseUrl,
+  type BackendHealthResult,
+} from '../lib/apiBase';
 import { clearAllSpaceTokens, setSpaceToken } from '../lib/authHeaders';
 import { auth, googleProvider } from '../lib/firebase';
 import { CompanyLogo, ProfileAvatar } from './ui/MediaAvatar';
@@ -189,6 +199,7 @@ export const LoginScreen: React.FC<Props> = ({
 }) => {
   const [loginMode, setLoginMode] = useState<AuthSpace>(initialSpace || 'intranet');
   const [authAction, setAuthAction] = useState<'login' | 'register'>('login');
+  const [intranetOrgFilter, setIntranetOrgFilter] = useState<'ALL' | 'corporate' | 'ong'>('ALL');
   const [accounts, setAccounts] = useState<AccountDirectoryEntry[]>(FALLBACK_ACCOUNTS);
 
   useEffect(() => {
@@ -209,23 +220,40 @@ export const LoginScreen: React.FC<Props> = ({
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [backendReason, setBackendReason] = useState<BackendHealthResult['reason'] | null>(null);
+  const [showApiConfig, setShowApiConfig] = useState(false);
+  const [apiUrlInput, setApiUrlInput] = useState(() => getApiBaseUrl());
 
-  useEffect(() => {
-    fetch('/api/auth/directory')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { accounts?: AccountDirectoryEntry[] } | null) => {
-        if (data?.accounts && data.accounts.length > 0) {
-          setAccounts(data.accounts);
-        }
-      })
-      .catch(() => {
-        // fallback already loaded
-      });
+  const refreshAuthBackend = useCallback(async () => {
+    setBackendStatus('checking');
+    const health = await checkBackendHealth();
+    if (!health.ok) {
+      setBackendStatus('offline');
+      setBackendReason(health.reason || 'network');
+      return;
+    }
+    setBackendStatus('online');
+    setBackendReason(null);
+    try {
+      const res = await fetch('/api/auth/directory', { credentials: 'include' });
+      const parsed = await readApiJson<{ accounts?: AccountDirectoryEntry[] }>(res);
+      if (res.ok && !parsed.isHtmlOrInvalid && parsed.data?.accounts && parsed.data.accounts.length > 0) {
+        setAccounts(parsed.data.accounts);
+      }
+    } catch {
+      // fallback directory remains loaded
+    }
   }, []);
 
-  async function logoutAllServerSessions() {
+  useEffect(() => {
+    void refreshAuthBackend();
+  }, [refreshAuthBackend]);
+
+  function clearSessionsBeforeLogin() {
     clearAllSpaceTokens();
-    await Promise.allSettled([
+    if (backendStatus === 'offline') return;
+    void Promise.allSettled([
       fetch('/api/intranet/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/accounting/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/learner/auth/logout', { method: 'POST', credentials: 'include' }),
@@ -233,6 +261,28 @@ export const LoginScreen: React.FC<Props> = ({
       fetch('/api/provider/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/superadmin/auth/logout', { method: 'POST', credentials: 'include' }),
     ]);
+  }
+
+  function handleBackendUnavailable(reason: BackendHealthResult['reason']) {
+    setBackendStatus('offline');
+    setBackendReason(reason || 'network');
+    if (reason === 'not_json') {
+      setError(
+        'Le serveur d’authentification (/api) ne répond pas sur ce domaine (seuls les fichiers statiques sont servis). Démarrez le serveur Node.js (npm start) ou configurez l’URL du serveur API.',
+      );
+    } else {
+      setError(
+        'Impossible de joindre le service d’authentification. Vérifiez que le backend Node.js est démarré (npm start) ou configurez l’URL du serveur API.',
+      );
+    }
+  }
+
+  async function handleSaveApiUrl(e: React.FormEvent) {
+    e.preventDefault();
+    const saved = setApiBaseUrl(apiUrlInput);
+    setApiUrlInput(saved);
+    setError('');
+    await refreshAuthBackend();
   }
 
   async function loginWithSpace(
@@ -252,7 +302,7 @@ export const LoginScreen: React.FC<Props> = ({
     setError('');
     setLoading(true);
     try {
-      await logoutAllServerSessions();
+      clearSessionsBeforeLogin();
       const endpoint = `/api/${space}/auth/login`;
       const payload = demoUserId
         ? { demoUserId }
@@ -266,12 +316,19 @@ export const LoginScreen: React.FC<Props> = ({
         credentials: 'include',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Identifiants invalides.');
+      const parsed = await readApiJson<{ error?: string; token?: string; user?: any }>(res);
+      if (parsed.isHtmlOrInvalid || res.status === 404 || res.status === 502 || res.status === 503) {
+        handleBackendUnavailable(parsed.isHtmlOrInvalid ? 'not_json' : 'http');
+        return;
+      }
+      const data = parsed.data;
+      if (!res.ok || !data?.token || !data?.user) {
+        setError(data?.error || 'Identifiants invalides.');
         return;
       }
 
+      setBackendStatus('online');
+      setBackendReason(null);
       setSpaceToken(space, data.token);
       const u = data.user;
       const summary: AuthSessionSummary = {
@@ -287,15 +344,20 @@ export const LoginScreen: React.FC<Props> = ({
             : space === 'provider'
             ? 'PROVIDER'
             : u.role,
+        ngoRole: u.ngoRole,
         organizationId: u.organizationId || u.companyName || u.city || 'teranga-personal',
         organizationName: u.organizationName || u.companyName || (u.city ? `Formateur · ${u.city}` : 'Espace Personnel'),
+        organizationType: u.organizationType,
+        assignedProjectIds: u.assignedProjectIds,
+        assignedDonorIds: u.assignedDonorIds,
+        assignedPartnerIds: u.assignedPartnerIds,
         subtitle: u.title || u.jobTitle || u.specialty || u.roleTitle,
         avatarUrl: u.avatarUrl,
         companyLogoUrl: u.companyLogoUrl,
       };
       onAuthenticated(summary, targetSection);
     } catch {
-      setError('Impossible de joindre le service d’authentification.');
+      handleBackendUnavailable('network');
     } finally {
       setLoading(false);
     }
@@ -307,7 +369,7 @@ export const LoginScreen: React.FC<Props> = ({
     setError('');
     setLoading(true);
     try {
-      await logoutAllServerSessions();
+      clearSessionsBeforeLogin();
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -322,13 +384,20 @@ export const LoginScreen: React.FC<Props> = ({
           city: regCity,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Inscription impossible.');
+      const parsed = await readApiJson<{ error?: string; token?: string; session?: AuthSessionSummary }>(res);
+      if (parsed.isHtmlOrInvalid || res.status === 404 || res.status === 502 || res.status === 503) {
+        handleBackendUnavailable(parsed.isHtmlOrInvalid ? 'not_json' : 'http');
         return;
       }
+      const data = parsed.data;
+      if (!res.ok || !data?.token || !data?.session) {
+        setError(data?.error || 'Inscription impossible.');
+        return;
+      }
+      setBackendStatus('online');
+      setBackendReason(null);
       setSpaceToken(loginMode, data.token);
-      onAuthenticated(data.session as AuthSessionSummary, 'dashboard');
+      onAuthenticated(data.session, 'dashboard');
     } catch {
       setError('Service d’inscription indisponible.');
     } finally {
@@ -340,7 +409,7 @@ export const LoginScreen: React.FC<Props> = ({
     setError('');
     setLoading(true);
     try {
-      await logoutAllServerSessions();
+      clearSessionsBeforeLogin();
       const credential = await signInWithPopup(auth, googleProvider);
       const user = credential.user;
       if (!user.email) {
@@ -359,13 +428,20 @@ export const LoginScreen: React.FC<Props> = ({
           firebaseUid: user.uid,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Connexion Google refusée.');
+      const parsed = await readApiJson<{ error?: string; token?: string; session?: AuthSessionSummary }>(res);
+      if (parsed.isHtmlOrInvalid || res.status === 404 || res.status === 502 || res.status === 503) {
+        handleBackendUnavailable(parsed.isHtmlOrInvalid ? 'not_json' : 'http');
         return;
       }
+      const data = parsed.data;
+      if (!res.ok || !data?.token || !data?.session) {
+        setError(data?.error || 'Connexion Google refusée.');
+        return;
+      }
+      setBackendStatus('online');
+      setBackendReason(null);
       setSpaceToken(loginMode, data.token);
-      onAuthenticated(data.session as AuthSessionSummary, 'dashboard');
+      onAuthenticated(data.session, 'dashboard');
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (!msg.includes('popup-closed-by-user')) {
@@ -385,7 +461,14 @@ export const LoginScreen: React.FC<Props> = ({
     }
   }
 
-  const spaceAccounts = accounts.filter((a) => a.space === loginMode);
+  const spaceAccounts = accounts.filter((a) => {
+    if (a.space !== loginMode) return false;
+    if (loginMode === 'intranet' && intranetOrgFilter !== 'ALL') {
+      const isOng = a.organizationId === 'ong-teranga-solidarite' || Boolean(a.ngoRole);
+      return intranetOrgFilter === 'ong' ? isOng : !isOng;
+    }
+    return true;
+  });
   const canRegister = loginMode === 'learner' || loginMode === 'instructor' || loginMode === 'provider';
 
   return (
@@ -486,6 +569,74 @@ export const LoginScreen: React.FC<Props> = ({
                   Créer un compte
                 </button>
               </div>
+            </div>
+          )}
+
+          {backendStatus === 'offline' && (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                  <div>
+                    <div className="font-semibold">
+                      {backendReason === 'not_json'
+                        ? 'Serveur API absent (hébergement statique détecté)'
+                        : 'Serveur API hors ligne'}
+                    </div>
+                    <div className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                      Lancez l’application Node.js (<code className="font-mono">npm start</code>) sur votre hébergeur ou indiquez l’URL du serveur API.
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void refreshAuthBackend()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-gray-900 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/60"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Tester
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowApiConfig((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-[11px] font-semibold text-white"
+                  >
+                    <Settings2 className="w-3 h-3" />
+                    URL API
+                  </button>
+                </div>
+              </div>
+              {showApiConfig && (
+                <form onSubmit={(e) => void handleSaveApiUrl(e)} className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="url"
+                    value={apiUrlInput}
+                    onChange={(e) => setApiUrlInput(e.target.value)}
+                    placeholder="https://api.votre-domaine.com"
+                    className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs bg-white dark:bg-gray-900 border border-amber-300 dark:border-amber-700 rounded-lg text-gray-900 dark:text-gray-100"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                  >
+                    Appliquer
+                  </button>
+                  {getApiBaseUrl() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiUrlInput('');
+                        setApiBaseUrl('');
+                        void refreshAuthBackend();
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-medium text-gray-700 dark:text-gray-300"
+                    >
+                      Effacer
+                    </button>
+                  )}
+                </form>
+              )}
             </div>
           )}
 
@@ -654,6 +805,32 @@ export const LoginScreen: React.FC<Props> = ({
               </div>
               {loginMode === 'intranet' && (
                 <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 p-0.5 text-[11px] font-semibold">
+                    {(
+                      [
+                        { id: 'ALL', label: 'Tous' },
+                        { id: 'corporate', label: 'Entreprise' },
+                        { id: 'ong', label: 'ONG Teranga Solidarité' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          setIntranetOrgFilter(f.id);
+                          if (f.id === 'ong') setOrganizationId('ong-teranga-solidarite');
+                          if (f.id === 'corporate') setOrganizationId('tpd-demo-intranet');
+                        }}
+                        className={`px-2 py-1 rounded-md transition ${
+                          intranetOrgFilter === f.id
+                            ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 shadow-xs'
+                            : 'text-gray-600 dark:text-gray-400'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     disabled={loading}

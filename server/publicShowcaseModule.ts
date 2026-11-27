@@ -36,6 +36,10 @@ export interface RegisterPublicShowcaseDeps {
     details: string;
     severity: 'INFO' | 'WARNING' | 'CRITICAL';
   }) => void;
+  broadcastTrainingEvent?: (event: {
+    eventType: 'training_request:created' | 'training_request:updated' | 'training_request:message';
+    request: TrainingRequestRecord;
+  }) => void;
 }
 
 const publicDemoRequests: PublicDemoRequest[] = [
@@ -79,13 +83,12 @@ const OFFER_LABELS: Record<PublicDemoOfferChoice, string> = {
 };
 
 export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicShowcaseDeps) {
-  const { getActiveActor, addAuditLog } = deps;
+  const { getActiveActor, addAuditLog, broadcastTrainingEvent } = deps;
 
   // --- Public Live Platform Snapshot (Zero PII) ---
   app.get('/api/public/showcase-overview', (_req: Request, res: Response) => {
-    const publishedCourses = store.instructorCourses.filter((c) => c.status === 'PUBLISHED');
     const activeCourses = store.instructorCourses
-      .filter((c) => c.status !== 'ARCHIVED')
+      .filter((c) => c.status === 'PUBLISHED')
       .map((c) => {
         const inst = store.instructorUsers.find((u) => u.id === c.instructorId);
         return {
@@ -153,13 +156,13 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
     const payload: PublicShowcaseOverviewPayload = {
       stats: {
         activeOrganizationsCount: orgIds.size,
-        publishedCoursesCount: publishedCourses.length,
+        publishedCoursesCount: activeCourses.length,
         activeEventsCount: store.platformEvents.length,
         publishedOffersCount: activeProviderOffers.length,
         certifiedInstructorsCount: store.instructorUsers.length,
         totalEventSeats,
       },
-      featuredCourses: publishedCourses.slice(0, 6).map((c) => ({
+      featuredCourses: activeCourses.slice(0, 6).map((c) => ({
         id: c.id,
         title: c.title,
         category: c.category,
@@ -458,7 +461,7 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
 
     const course =
       body.courseId && body.courseId !== 'CUSTOM'
-        ? store.instructorCourses.find((c) => c.id === body.courseId && c.status !== 'ARCHIVED')
+        ? store.instructorCourses.find((c) => c.id === body.courseId && c.status === 'PUBLISHED')
         : undefined;
     const instructor =
       store.instructorUsers.find((u) => u.id === (body.instructorId || course?.instructorId)) ||
@@ -481,7 +484,7 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
         : unitPrice * participantsCount;
 
     const seq = 50 + store.trainingRequests.length;
-    const reference = `FRM-VIT-2026-${String(seq).padStart(3, '0')}`;
+    const reference = `DEM-FRM-2026-${String(seq).padStart(3, '0')}`;
     const now = new Date().toISOString();
     const requestTitle = course
       ? `${audienceType === 'PARTICULIER' ? 'Inscription' : 'Cohorte'} · ${course.title}`
@@ -490,6 +493,7 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
     const created: TrainingRequestRecord = {
       id: `tr-req-${Date.now()}`,
       reference,
+      source: 'VITRINE_CLIENT',
       title: requestTitle,
       category: course?.category || 'Formations & Masterclasses',
       courseId: course?.id,
@@ -500,7 +504,8 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       requesterUserId: 'vitrine-training-client',
       requesterName,
       requesterEmail,
-      requesterSpace: audienceType === 'PARTICULIER' ? 'learner' : 'intranet',
+      requesterPhone,
+      requesterSpace: 'intranet',
       organizationName,
       modality,
       participantsCount,
@@ -510,7 +515,7 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       objectives: `${objectives} (Contact : ${requesterPhone})`,
       budgetEstimatedFcfa: estimatedBudget,
       priority: audienceType === 'ENTREPRISE' ? 'HAUTE' : 'NORMALE',
-      stage: 'NOUVELLE_DEMANDE',
+      stage: 'RECUE_RESPONSABLE_FORMATION',
       messages: [
         {
           id: `trm-${Date.now()}`,
@@ -528,8 +533,8 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
         {
           id: `trh-${Date.now()}`,
           actorName: requesterName,
-          action: `Demande vitrine (${audienceType === 'PARTICULIER' ? 'Particulier' : 'Entreprise'}) transmise`,
-          stage: 'NOUVELLE_DEMANDE',
+          action: `Demande vitrine (${audienceType === 'PARTICULIER' ? 'Particulier' : 'Entreprise'}) reçue par le Responsable Formation pour transmission au formateur`,
+          stage: 'RECUE_RESPONSABLE_FORMATION',
           timestamp: now,
         },
       ],
@@ -539,45 +544,147 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
 
     store.trainingRequests.unshift(created);
 
-    if (instructor) {
-      pushPlatformNotification({
-        userId: instructor.id,
-        organizationId: 'teranga-academy',
-        title: `Nouvelle mise en relation Formation (${created.reference})`,
-        message: `${requesterName} (${organizationName}) souhaite suivre « ${course?.title || requestTitle} » (${participantsCount} participant(s), ${modality}).`,
-        category: 'SYSTEME',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
-        targetSection: 'instructor',
-      });
-    }
-
+    // Le Responsable de Formation reçoit la demande en premier avant transmission au formateur
     pushPlatformNotification({
       userId: 'int-u-2',
       organizationId: 'tpd-demo-intranet',
-      title: `Demande Vitrine Formation (${created.reference})`,
-      message: `${requesterName} (${organizationName}) sollicite ${instructor?.name || 'un formateur'} pour « ${course?.title || requestTitle} ».`,
+      title: `Nouvelle demande de devis Formation (${created.reference})`,
+      message: `${requesterName} (${organizationName}) demande un devis pour « ${course?.title || requestTitle} » (${participantsCount} participant(s) · ${modality}). Transmettez cette demande au formateur ${instructor?.name || 'concerné'} depuis le Portail Formation.`,
       category: 'SYSTEME',
-      priority: 'NORMALE',
-      channelsSent: ['IN_APP'],
+      priority: 'HAUTE',
+      channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
       targetSection: 'training',
+    });
+
+    broadcastTrainingEvent?.({
+      eventType: 'training_request:created',
+      request: created,
     });
 
     addAuditLog({
       actorId: 'vitrine-training-client',
       actorName: requesterName,
-      actorSpace: 'instructor',
-      action: 'VITRINE_TRAINING_MATCH_CREATED',
+      actorSpace: 'intranet',
+      action: 'VITRINE_TRAINING_QUOTE_RECEIVED_BY_MANAGER',
       target: created.reference,
-      details: `Mise en relation Vitrine -> ${instructor?.name || 'Formateur'} (${organizationName}, ${participantsCount} participant(s), ${modality}).`,
+      details: `Demande client ${created.reference} reçue par le Responsable Formation pour « ${course?.title || requestTitle} » (${organizationName}, ${participantsCount} participant(s), ${modality}).`,
       severity: 'INFO',
     });
 
     return res.status(201).json({
       request: created,
+      reference,
+      managerName: 'Responsable de Formation Teranex',
       instructorName: instructor?.name || 'Formateur Teranex',
       courseTitle: course?.title || requestTitle,
-      message: `Votre demande ${created.reference} a été transmise directement à ${instructor?.name || 'notre équipe pédagogique'}.`,
+      message: `Votre demande (${created.reference}) a bien été reçue par le Responsable de Formation Teranex, qui la transmet au formateur ${instructor?.name || 'concerné'} pour l'établissement de votre devis détaillé.`,
+    });
+  });
+
+  // --- Public Training Quote Tracking (by Reference + Client Email, never exposing internal commission margins) ---
+  app.get('/api/public/training-requests/track', (req: Request, res: Response) => {
+    const refParam = String(req.query.ref || '').trim().toUpperCase();
+    const emailParam = String(req.query.email || '').trim().toLowerCase();
+
+    if (!refParam || !emailParam) {
+      return res.status(400).json({
+        error: 'Veuillez indiquer la référence du dossier et l’adresse e-mail utilisée lors de la demande.',
+      });
+    }
+
+    const match = store.trainingRequests.find((r) => {
+      const emailOk = r.requesterEmail.trim().toLowerCase() === emailParam;
+      if (!emailOk) return false;
+      const refs = [r.reference, r.finalQuoteNumber, r.id]
+        .filter(Boolean)
+        .map((s) => String(s).trim().toUpperCase());
+      return refs.includes(refParam);
+    });
+
+    if (!match) {
+      return res.status(404).json({
+        error: 'Aucun dossier de formation ne correspond à cette référence et cette adresse e-mail.',
+      });
+    }
+
+    const stageLabels: Record<string, string> = {
+      RECUE_RESPONSABLE_FORMATION: 'Reçue par le Responsable de Formation (en cours d’affectation)',
+      NOUVELLE_DEMANDE: 'Transmise au formateur pour étude',
+      ANALYSE_BESOIN: 'Chiffrage pédagogique en cours chez le formateur',
+      DEVIS_ENVOYE: 'Devis formateur reçu — finalisation par le Responsable de Formation',
+      DEVIS_FINAL_CLIENT: 'Devis final officiel disponible et envoyé',
+      VALIDEE_PLANIFIEE: 'Formation validée & planifiée',
+      EN_COURS: 'Session en cours',
+      TERMINEE: 'Formation terminée',
+      REFUSEE: 'Demande clôturée',
+    };
+
+    const isFinalQuoteReady = [
+      'DEVIS_FINAL_CLIENT',
+      'VALIDEE_PLANIFIEE',
+      'EN_COURS',
+      'TERMINEE',
+    ].includes(match.stage);
+
+    let clientQuoteItems: Array<{
+      id: string;
+      label: string;
+      details?: string;
+      quantity: number;
+      unitPriceFcfa: number;
+      totalFcfa: number;
+    }> = [];
+    let finalClientTotalFcfa: number | null = null;
+
+    if (isFinalQuoteReady) {
+      finalClientTotalFcfa = match.finalClientTotalFcfa || match.quotedAmountFcfa || null;
+      if (finalClientTotalFcfa && finalClientTotalFcfa > 0) {
+        const baseItems = Array.isArray(match.quoteItems) ? match.quoteItems : [];
+        const baseSum = baseItems.reduce((s, i) => s + Number(i.totalFcfa || 0), 0);
+        if (baseItems.length > 0 && baseSum > 0) {
+          const ratio = finalClientTotalFcfa / baseSum;
+          let running = 0;
+          clientQuoteItems = baseItems.map((item, idx) => {
+            const isLast = idx === baseItems.length - 1;
+            const totalFcfa = isLast
+              ? Math.max(0, finalClientTotalFcfa! - running)
+              : Math.round(item.totalFcfa * ratio);
+            running += totalFcfa;
+            const qty = Math.max(1, item.quantity || 1);
+            return {
+              id: item.id,
+              label: item.label,
+              details: item.details,
+              quantity: qty,
+              unitPriceFcfa: Math.round(totalFcfa / qty),
+              totalFcfa,
+            };
+          });
+        }
+      }
+    }
+
+    return res.json({
+      tracking: {
+        reference: match.reference,
+        stage: match.stage,
+        stageLabel: stageLabels[match.stage] || match.stage,
+        courseTitle: match.courseTitle || match.title,
+        category: match.category,
+        instructorName: match.instructorName || 'Formateur certifié Teranex',
+        requesterName: match.requesterName,
+        organizationName: match.organizationName,
+        modality: match.modality,
+        desiredStartDate: match.desiredStartDate,
+        locationOrCity: match.locationOrCity,
+        participantsCount: match.participantsCount,
+        isFinalQuoteReady,
+        finalQuoteNumber: isFinalQuoteReady ? match.finalQuoteNumber || match.quoteNumber : null,
+        finalQuoteSentAt: isFinalQuoteReady ? match.finalQuoteSentAt || match.updatedAt : null,
+        finalQuoteNotes: isFinalQuoteReady ? match.finalQuoteNotes || null : null,
+        finalClientTotalFcfa,
+        clientQuoteItems,
+      },
     });
   });
 

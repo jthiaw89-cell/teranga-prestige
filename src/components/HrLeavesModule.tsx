@@ -9,7 +9,9 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Eye,
   FileCheck2,
+  FileText,
   MapPin,
   Plus,
   Power,
@@ -19,11 +21,19 @@ import {
   RotateCw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
+  Upload,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import {
+  CV_FILE_INPUT_ACCEPT,
+  fetchEmployeeCvBlob,
+  isPreviewableCvMime,
+  readCvFileAsDataUrl,
+} from '../lib/cvUpload';
 import { processUploadedImage } from '../lib/imageUpload';
 import { CompactImageUploader, ProfileAvatar } from './ui/MediaAvatar';
 import { buildAttendanceQrPortalUrl, VerifiableQrCode } from './ui/VerifiableQrCode';
@@ -69,6 +79,13 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
   const [tab, setTab] = useState<HrTab>('leaves');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [uploadingMemberId, setUploadingMemberId] = useState<string | null>(null);
+  const [uploadingCvUserId, setUploadingCvUserId] = useState<string | null>(null);
+  const [cvPreview, setCvPreview] = useState<{
+    employeeName: string;
+    fileName: string;
+    mimeType: string;
+    objectUrl: string;
+  } | null>(null);
 
   // Leave request modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -176,6 +193,102 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
       setError(err instanceof Error ? err.message : 'Format de photo invalide.');
     } finally {
       setUploadingMemberId(null);
+    }
+  }
+
+  function closeCvPreview() {
+    setCvPreview((prev) => {
+      if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+      return null;
+    });
+  }
+
+  async function handleUploadProfileCv(userId: string, file: File | undefined) {
+    if (!file) return;
+    setError('');
+    setNotice('');
+    setUploadingCvUserId(userId);
+    try {
+      const prepared = await readCvFileAsDataUrl(file);
+      const res = await fetch(`/api/employees/${userId}/cv`, {
+        method: 'PUT',
+        headers: buildAuthHeaders(session.space, true),
+        credentials: 'include',
+        body: JSON.stringify({
+          fileName: prepared.fileName,
+          mimeType: prepared.mimeType,
+          fileDataUrl: prepared.fileDataUrl,
+        }),
+      });
+      const payload = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(payload.error || 'Téléversement du CV impossible.');
+        return;
+      }
+      await loadHr(true);
+      setNotice(`CV « ${prepared.fileName} » enregistré.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur lors du téléversement du CV.');
+    } finally {
+      setUploadingCvUserId(null);
+    }
+  }
+
+  async function handleDownloadProfileCv(userId: string, fileName?: string) {
+    setError('');
+    try {
+      const { objectUrl } = await fetchEmployeeCvBlob(userId, session.space, true);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = fileName || 'cv_employe.pdf';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Téléchargement du CV impossible.');
+    }
+  }
+
+  async function handlePreviewProfileCv(
+    employeeName: string,
+    userId: string,
+    fileName: string,
+    mimeType: string,
+  ) {
+    setError('');
+    try {
+      const { objectUrl } = await fetchEmployeeCvBlob(userId, session.space, false);
+      setCvPreview((prev) => {
+        if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+        return { employeeName, fileName, mimeType, objectUrl };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Aperçu du CV impossible.');
+    }
+  }
+
+  async function handleDeleteProfileCv(userId: string) {
+    setError('');
+    setNotice('');
+    setUploadingCvUserId(userId);
+    try {
+      const res = await fetch(`/api/employees/${userId}/cv`, {
+        method: 'DELETE',
+        headers: buildAuthHeaders(session.space, false),
+        credentials: 'include',
+      });
+      const payload = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setError(payload.error || 'Suppression du CV impossible.');
+        return;
+      }
+      await loadHr(true);
+      setNotice('CV retiré de votre dossier.');
+    } catch {
+      setError('Erreur réseau lors de la suppression du CV.');
+    } finally {
+      setUploadingCvUserId(null);
     }
   }
 
@@ -1098,6 +1211,93 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
                 </div>
               </dl>
             )}
+
+            <div className="p-3.5 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/60 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/70 flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-gray-900 dark:text-gray-100">
+                    Mon Curriculum Vitae (CV)
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-gray-500 dark:text-gray-400 truncate">
+                    {data?.ownProfile?.cv
+                      ? `${data.ownProfile.cv.fileName} · ${data.ownProfile.cv.sizeKb} Ko · ${data.ownProfile.cv.uploadedAt}`
+                      : 'PDF, DOC, DOCX, ODT ou Image ≤ 8 Mo'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {data?.ownProfile?.cv && (
+                  <>
+                    {isPreviewableCvMime(data.ownProfile.cv.mimeType) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handlePreviewProfileCv(
+                            data.ownProfile?.name || session.name,
+                            session.userId,
+                            data.ownProfile!.cv!.fileName,
+                            data.ownProfile!.cv!.mimeType,
+                          )
+                        }
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 font-semibold inline-flex items-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Aperçu</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDownloadProfileCv(session.userId, data.ownProfile?.cv?.fileName)
+                      }
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 font-semibold inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Télécharger</span>
+                    </button>
+                  </>
+                )}
+                <label
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                    uploadingCvUserId === session.userId ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>
+                    {uploadingCvUserId === session.userId
+                      ? 'Envoi...'
+                      : data?.ownProfile?.cv
+                        ? 'Remplacer'
+                        : 'Téléverser CV'}
+                  </span>
+                  <input
+                    type="file"
+                    accept={CV_FILE_INPUT_ACCEPT}
+                    disabled={uploadingCvUserId === session.userId}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleUploadProfileCv(session.userId, f);
+                    }}
+                  />
+                </label>
+                {data?.ownProfile?.cv && (
+                  <button
+                    type="button"
+                    disabled={uploadingCvUserId === session.userId}
+                    onClick={() => void handleDeleteProfileCv(session.userId)}
+                    className="min-h-[32px] px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800/70 text-rose-700 dark:text-rose-300 font-semibold"
+                    title="Supprimer le CV"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-4">
@@ -1214,6 +1414,35 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
                         <span className="font-mono tabular-nums text-gray-600 dark:text-gray-300 hidden sm:inline">
                           {p.contractType} · {p.seniorityYears} an(s)
                         </span>
+                        {p.cv && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadProfileCv(p.userId, p.cv?.fileName)}
+                            className="px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1"
+                            title={`Télécharger le CV : ${p.cv.fileName}`}
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>CV</span>
+                          </button>
+                        )}
+                        <label
+                          className="cursor-pointer px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-[11px] font-semibold text-gray-700 dark:text-gray-200 inline-flex items-center gap-1"
+                          title="Importer ou modifier le CV de cet employé"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>{uploadingCvUserId === p.userId ? '...' : 'CV'}</span>
+                          <input
+                            type="file"
+                            accept={CV_FILE_INPUT_ACCEPT}
+                            disabled={uploadingCvUserId === p.userId}
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleUploadProfileCv(p.userId, f);
+                            }}
+                          />
+                        </label>
                         <label
                           className="cursor-pointer px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-[11px] font-semibold text-gray-700 dark:text-gray-200 inline-flex items-center gap-1"
                           title="Importer ou modifier la photo de cet employé"
@@ -1349,6 +1578,56 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {cvPreview && (
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+          <div className="w-full max-w-4xl rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-2xl overflow-hidden flex flex-col">
+            <div className="px-5 py-3.5 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100 truncate">
+                  CV — {cvPreview.employeeName}
+                </h3>
+                <p className="text-xs font-mono text-gray-500 dark:text-gray-400 truncate">
+                  {cvPreview.fileName}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={cvPreview.objectUrl}
+                  download={cvPreview.fileName}
+                  className="min-h-[34px] px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-800 inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Télécharger</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={closeCvPreview}
+                  aria-label="Fermer l’aperçu"
+                  className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 bg-gray-100 dark:bg-gray-950 flex-1 flex items-center justify-center">
+              {cvPreview.mimeType === 'application/pdf' ? (
+                <iframe
+                  src={cvPreview.objectUrl}
+                  title={`CV ${cvPreview.fileName}`}
+                  className="w-full h-[72vh] rounded-lg border border-gray-200 dark:border-gray-800 bg-white"
+                />
+              ) : (
+                <img
+                  src={cvPreview.objectUrl}
+                  alt={`CV ${cvPreview.employeeName}`}
+                  className="max-h-[72vh] w-auto object-contain rounded-lg border border-gray-200 dark:border-gray-800"
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

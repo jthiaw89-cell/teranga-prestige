@@ -451,12 +451,20 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
       })
       .sort((a, b) => (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9));
 
-    const providerRequests = store.providerRequests.filter(
-      (r) =>
-        r.requesterUserId === actor.id ||
-        r.requesterOrgId === actor.organizationId ||
-        r.source === 'VITRINE_CLIENT',
-    );
+    const providerRequests = store.providerRequests
+      .filter(
+        (r) =>
+          r.requesterUserId === actor.id ||
+          r.requesterOrgId === actor.organizationId ||
+          r.source === 'VITRINE_CLIENT',
+      )
+      .slice()
+      .sort((a, b) => {
+        const aTime = new Date(a.updatedAt || a.createdAt).getTime();
+        const bTime = new Date(b.updatedAt || b.createdAt).getTime();
+        if (bTime !== aTime) return bTime - aTime;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
 
     const totalChecklistItems = enrichedEvents.reduce((s, e) => s + e.checklistTotalCount, 0);
     const totalChecklistDone = enrichedEvents.reduce((s, e) => s + e.checklistDoneCount, 0);

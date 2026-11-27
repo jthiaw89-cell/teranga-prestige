@@ -49,6 +49,9 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
   const [memoBody, setMemoBody] = useState('');
   const [memoImportance, setMemoImportance] = useState<OfficialMemoImportance>('IMPORTANT');
   const [memoAudience, setMemoAudience] = useState('Toute l’organisation');
+  const [memoTargetProjectId, setMemoTargetProjectId] = useState('');
+  const [memoTargetOffice, setMemoTargetOffice] = useState('');
+  const [ngoProjects, setNgoProjects] = useState<Array<{ id: string; code: string; title: string }>>([]);
   const [memoRequireAck, setMemoRequireAck] = useState(true);
   const [memoPinned, setMemoPinned] = useState(false);
 
@@ -80,7 +83,18 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
 
   useEffect(() => {
     void loadComms(false);
-  }, [loadComms]);
+    if (session.ngoRole || session.organizationType === 'ONG_ASSOCIATION') {
+      fetch('/v1/ngo/overview', {
+        headers: buildAuthHeaders(session.space, false),
+        credentials: 'include',
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { projects?: Array<{ id: string; code: string; title: string }> } | null) => {
+          if (d?.projects) setNgoProjects(d.projects);
+        })
+        .catch(() => {});
+    }
+  }, [loadComms, session.ngoRole, session.organizationType, session.space]);
 
   const filteredDirectory = useMemo(() => {
     const q = dirSearch.trim().toLowerCase();
@@ -136,6 +150,8 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
         body: memoBody,
         importance: memoImportance,
         audienceLabel: memoAudience,
+        targetProjectId: memoTargetProjectId || undefined,
+        targetCountryOffice: memoTargetOffice || undefined,
         requiresAck: memoRequireAck,
         pinned: memoPinned,
       }),
@@ -149,6 +165,8 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
     setMemoOpen(false);
     setMemoTitle('');
     setMemoBody('');
+    setMemoTargetProjectId('');
+    setMemoTargetOffice('');
     setNotice('Note de service numérotée publiée.');
   }
 
@@ -534,6 +552,29 @@ export const CommsDirectoryModule: React.FC<Props> = ({ session }) => {
                   className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
                 />
               </div>
+              {ngoProjects.length > 0 && (
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={memoTargetProjectId}
+                    onChange={(e) => setMemoTargetProjectId(e.target.value)}
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
+                  >
+                    <option value="">Projet cible (tous)</option>
+                    {ngoProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={memoTargetOffice}
+                    onChange={(e) => setMemoTargetOffice(e.target.value)}
+                    placeholder="Bureau pays / Antenne"
+                    className="min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
+                  />
+                </div>
+              )}
               <textarea
                 rows={4}
                 required

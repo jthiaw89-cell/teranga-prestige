@@ -17,14 +17,22 @@ import {
   CalendarClock,
   CalendarDays,
   CheckSquare,
+  Eye,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
+  FolderKanban,
   FolderOpen,
+  Gavel,
   GitBranch,
   GraduationCap,
+  Handshake,
+  HeartHandshake,
   Home,
   Inbox,
+  Landmark,
   Library,
+  MapPin,
   Megaphone,
   Plane,
   Presentation,
@@ -62,6 +70,12 @@ import { SuperadminTenantsTab } from './components/SuperadminTenantsTab';
 import { TasksKanbanModule } from './components/TasksKanbanModule';
 import { TrainingManagerPortalModule } from './components/TrainingManagerPortalModule';
 import { WorkflowsModule } from './components/WorkflowsModule';
+import { NgoProjectsModule } from './components/ngo/NgoProjectsModule';
+import { NgoFieldBeneficiariesModule } from './components/ngo/NgoFieldBeneficiariesModule';
+import { NgoPartnersFundraisingModule } from './components/ngo/NgoPartnersFundraisingModule';
+import { NgoGovernanceCommsModule } from './components/ngo/NgoGovernanceCommsModule';
+import { NgoDonorAuditorPortal } from './components/ngo/NgoDonorAuditorPortal';
+import { PublicDonationPage } from './vitrine/PublicDonationPage';
 import {
   PlatformShell,
   type SidebarNavItem,
@@ -116,10 +130,26 @@ const ORGANIZATIONS: OrganizationOption[] = [
     city: 'Dakar Plateau, Sénégal',
     logoUrl: '/src/assets/images/logo_org_academy_1795100810596.jpg',
   },
+  {
+    id: 'ong-teranga-solidarite',
+    name: 'ONG Teranga Solidarité',
+    sector: 'Action Humanitaire, Eau, Éducation & Santé',
+    ninea: 'ONG-SN-2026-014',
+    city: 'Dakar · Matam · Kolda · Ziguinchor',
+    logoUrl: '/src/assets/images/logo_org_teranga_1795100810532.jpg',
+  },
 ];
 
 export type ActiveSection =
   | 'dashboard'
+  | 'ngo_projects'
+  | 'ngo_finance'
+  | 'ngo_reports'
+  | 'ngo_field'
+  | 'ngo_partners'
+  | 'ngo_fundraising'
+  | 'ngo_governance'
+  | 'ngo_portal'
   | 'employees'
   | 'hr'
   | 'workflows'
@@ -147,6 +177,14 @@ export type ActiveSection =
 
 const ALL_NAV_ITEMS: SidebarNavItem[] = [
   { id: 'dashboard', title: 'Mon Tableau de bord', icon: Home },
+  { id: 'ngo_projects', title: 'Projets & Cadre logique', icon: FolderKanban, group: 'Projets & Bailleurs' },
+  { id: 'ngo_finance', title: 'Dépenses, Achats & Devises', icon: Landmark, group: 'Projets & Bailleurs' },
+  { id: 'ngo_reports', title: 'Rapports & Échéances', icon: FileSpreadsheet, group: 'Projets & Bailleurs' },
+  { id: 'ngo_field', title: 'Terrain, Bénéficiaires & QR', icon: MapPin, group: 'Projets & Bailleurs' },
+  { id: 'ngo_partners', title: 'Partenaires & Conventions', icon: Handshake, group: 'Projets & Bailleurs' },
+  { id: 'ngo_fundraising', title: 'Collecte de fonds & Dons', icon: HeartHandshake, group: 'Projets & Bailleurs' },
+  { id: 'ngo_governance', title: 'Gouvernance, Plaintes & Audit', icon: Gavel, group: 'Projets & Bailleurs' },
+  { id: 'ngo_portal', title: 'Portail Bailleur / Auditeur', icon: Eye, group: 'Projets & Bailleurs' },
   { id: 'employees', title: 'Gestion des Employés', icon: UserCog },
   { id: 'hr', title: 'RH, Congés & Pointage', icon: Users },
   { id: 'missions', title: 'Ordres de Mission', icon: Plane },
@@ -175,6 +213,14 @@ const ALL_NAV_ITEMS: SidebarNavItem[] = [
 
 const SECTION_META: Record<ActiveSection, { title: string }> = {
   dashboard: { title: 'Mon Tableau de bord personnel' },
+  ngo_projects: { title: 'Projets, Cadre logique & Équipe projet' },
+  ngo_finance: { title: 'Dépenses, Achats, Devises & Budgets' },
+  ngo_reports: { title: 'Rapports Bailleurs & Échéancier' },
+  ngo_field: { title: 'Terrain, Bénéficiaires, Distributions QR & Carte' },
+  ngo_partners: { title: 'Partenaires, Sous-bénéficiaires & Conventions' },
+  ngo_fundraising: { title: 'Collecte de fonds, Bailleurs & Dons publics' },
+  ngo_governance: { title: 'Gouvernance, Chartes, Plaintes, Risques & Audit' },
+  ngo_portal: { title: 'Portail Lecture Seule — Bailleur & Auditeur' },
   employees: { title: 'Gestion Complète des Employés (SIRH)' },
   hr: { title: 'RH, Congés & Pointage Sénégal' },
   workflows: { title: 'Demandes & Circuits de Validation' },
@@ -201,7 +247,115 @@ const SECTION_META: Record<ActiveSection, { title: string }> = {
   planning: { title: 'Planning & Agenda Unifié' },
 };
 
-function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
+function getAllowedSections(
+  session: AuthSessionSummary,
+  enabledModules?: string[],
+): ActiveSection[] {
+  const isNgoActive =
+    session.organizationType === 'ONG_ASSOCIATION' ||
+    Boolean(session.ngoRole) ||
+    Boolean(enabledModules?.includes('pack_ngo'));
+  const packNgoExplicitlyDisabled =
+    enabledModules !== undefined && !enabledModules.includes('pack_ngo');
+
+  if (session.ngoRole) {
+    if (packNgoExplicitlyDisabled && session.ngoRole !== 'NGO_COUNTRY_DIRECTOR') {
+      return ['dashboard', 'notifications'];
+    }
+    switch (session.ngoRole) {
+      case 'NGO_COUNTRY_DIRECTOR':
+        return [
+          'dashboard',
+          'ngo_projects',
+          'ngo_finance',
+          'ngo_reports',
+          'ngo_field',
+          'ngo_partners',
+          'ngo_fundraising',
+          'ngo_governance',
+          'employees',
+          'hr',
+          'missions',
+          'reports',
+          'workflows',
+          'ged',
+          'comms',
+          'operations',
+          'tasks',
+          'planning',
+          'org_admin',
+          'notifications',
+        ];
+      case 'NGO_PROJECT_MANAGER':
+        return [
+          'dashboard',
+          'ngo_projects',
+          'ngo_finance',
+          'ngo_reports',
+          'ngo_field',
+          'ngo_partners',
+          'missions',
+          'reports',
+          'workflows',
+          'ged',
+          'comms',
+          'tasks',
+          'planning',
+          'notifications',
+        ];
+      case 'NGO_FINANCE_ADMIN':
+        return [
+          'dashboard',
+          'ngo_finance',
+          'ngo_projects',
+          'ngo_reports',
+          'accounting',
+          'missions',
+          'workflows',
+          'ged',
+          'employees',
+          'hr',
+          'operations',
+          'comms',
+          'notifications',
+        ];
+      case 'NGO_MEAL':
+        return [
+          'dashboard',
+          'ngo_projects',
+          'ngo_field',
+          'ngo_reports',
+          'ngo_governance',
+          'ged',
+          'reports',
+          'tasks',
+          'planning',
+          'notifications',
+        ];
+      case 'NGO_FIELD_AGENT':
+        return ['dashboard', 'ngo_field', 'missions', 'ged', 'comms', 'tasks', 'planning', 'notifications'];
+      case 'NGO_DONOR':
+        return ['dashboard', 'ngo_portal', 'notifications'];
+      case 'NGO_PARTNER':
+        return ['dashboard', 'ngo_partners', 'comms', 'notifications'];
+      case 'NGO_BOARD':
+        return ['dashboard', 'ngo_governance', 'comms', 'notifications'];
+      case 'NGO_AUDITOR':
+        return ['dashboard', 'ngo_portal', 'ngo_governance', 'notifications'];
+      case 'NGO_VOLUNTEER':
+        return [
+          'dashboard',
+          'ngo_projects',
+          'ngo_governance',
+          'missions',
+          'comms',
+          'tasks',
+          'planning',
+          'notifications',
+        ];
+    }
+  }
+
   if (session.space === 'superadmin') {
     return ['dashboard', 'superadmin', 'tenants'];
   }
@@ -236,9 +390,21 @@ function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
       'notifications',
     ];
   }
+  const ngoOwnerExtras: ActiveSection[] = isNgoActive
+    ? [
+        'ngo_projects',
+        'ngo_finance',
+        'ngo_reports',
+        'ngo_field',
+        'ngo_partners',
+        'ngo_fundraising',
+        'ngo_governance',
+      ]
+    : [];
   if (session.role === 'OWNER') {
     return [
       'dashboard',
+      ...ngoOwnerExtras,
       'employees',
       'hr',
       'missions',
@@ -263,6 +429,7 @@ function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
   if (session.role === 'DIRECTION') {
     return [
       'dashboard',
+      ...ngoOwnerExtras,
       'employees',
       'hr',
       'missions',
@@ -286,6 +453,7 @@ function getAllowedSections(session: AuthSessionSummary): ActiveSection[] {
   if (session.role === 'MANAGER') {
     return [
       'dashboard',
+      ...ngoOwnerExtras,
       'employees',
       'hr',
       'missions',
@@ -382,6 +550,7 @@ function AppRouterContent() {
   const [brandAccentColor, setBrandAccentColor] = useState<string | undefined>(undefined);
   const [brandCustomName, setBrandCustomName] = useState<string | undefined>(undefined);
   const [brandLogoUrl, setBrandLogoUrl] = useState<string | undefined>(undefined);
+  const [orgEnabledModules, setOrgEnabledModules] = useState<string[] | undefined>(undefined);
 
   const [showcaseOverview, setShowcaseOverview] = useState<PublicShowcaseOverviewPayload | null>(
     null,
@@ -456,6 +625,9 @@ function AppRouterContent() {
         }
         if (orgData.theme?.displayName && session.space === 'intranet') {
           setBrandCustomName(orgData.theme.displayName);
+        }
+        if (Array.isArray(orgData.theme?.enabledModules)) {
+          setOrgEnabledModules(orgData.theme.enabledModules);
         }
         setBrandLogoUrl(orgData.theme?.logoUrl);
       }
@@ -532,8 +704,8 @@ function AppRouterContent() {
   );
 
   const allowedSections = useMemo(
-    () => (session ? getAllowedSections(session) : []),
-    [session],
+    () => (session ? getAllowedSections(session, orgEnabledModules) : []),
+    [session, orgEnabledModules],
   );
 
   const visibleNavItems = useMemo(
@@ -612,6 +784,7 @@ function AppRouterContent() {
     setBrandAccentColor(undefined);
     setBrandCustomName(undefined);
     setBrandLogoUrl(undefined);
+    setOrgEnabledModules(undefined);
     navigate('/connexion');
   }
 
@@ -682,6 +855,38 @@ function AppRouterContent() {
               }
             }}
           />
+        )}
+        {safeSection === 'ngo_projects' && (
+          <NgoProjectsModule key={`ngo-prj-${session.userId}`} session={session} initialTab="projects" />
+        )}
+        {safeSection === 'ngo_finance' && (
+          <NgoProjectsModule key={`ngo-fin-${session.userId}`} session={session} initialTab="finance" />
+        )}
+        {safeSection === 'ngo_reports' && (
+          <NgoProjectsModule key={`ngo-rpt-${session.userId}`} session={session} initialTab="reports" />
+        )}
+        {safeSection === 'ngo_field' && (
+          <NgoFieldBeneficiariesModule key={`ngo-fld-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'ngo_partners' && (
+          <NgoPartnersFundraisingModule
+            key={`ngo-prt-${session.userId}`}
+            session={session}
+            initialTab="partners"
+          />
+        )}
+        {safeSection === 'ngo_fundraising' && (
+          <NgoPartnersFundraisingModule
+            key={`ngo-fnd-${session.userId}`}
+            session={session}
+            initialTab="fundraising"
+          />
+        )}
+        {safeSection === 'ngo_governance' && (
+          <NgoGovernanceCommsModule key={`ngo-gov-${session.userId}`} session={session} />
+        )}
+        {safeSection === 'ngo_portal' && (
+          <NgoDonorAuditorPortal key={`ngo-ptl-${session.userId}`} session={session} />
         )}
         {safeSection === 'employees' && (
           <EmployeesModule
@@ -913,6 +1118,14 @@ function AppRouterContent() {
             onAuthenticated={handleAuthenticated}
             onSignOut={handleSignOut}
           />
+        }
+      />
+      <Route
+        path="/dons"
+        element={
+          <VitrineLayout session={session}>
+            <PublicDonationPage />
+          </VitrineLayout>
         }
       />
       <Route

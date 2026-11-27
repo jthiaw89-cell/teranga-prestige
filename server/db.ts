@@ -90,6 +90,10 @@ export interface IntranetUser {
   email: string;
   name: string;
   role: 'OWNER' | 'DIRECTION' | 'MANAGER' | 'EMPLOYEE';
+  ngoRole?: import('../src/types.js').NgoRoleCode;
+  assignedProjectIds?: string[];
+  assignedDonorIds?: string[];
+  assignedPartnerIds?: string[];
   title: string;
   passwordHash: string;
   avatarUrl?: string;
@@ -218,7 +222,12 @@ export interface LearnerUser {
 
 export type CourseLessonType = 'VIDEO' | 'PDF' | 'WORD' | 'AUDIO' | 'TEXTE' | 'ATELIER';
 export type CoursePricingModel = 'ONE_TIME' | 'SUBSCRIPTION' | 'B2B_LICENSE' | 'FREE';
-export type CourseStatus = 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
+export type CourseStatus =
+  | 'PUBLISHED'
+  | 'PENDING_VALIDATION'
+  | 'DRAFT'
+  | 'REJECTED'
+  | 'ARCHIVED';
 export type CourseLevel = 'TOUS_NIVEAUX' | 'DEBUTANT' | 'INTERMEDIAIRE' | 'AVANCE';
 
 export interface InstructorLesson {
@@ -261,6 +270,10 @@ export interface InstructorCourse {
   images: string[];
   promoBadge?: string;
   status: CourseStatus;
+  submittedAt?: string;
+  validatedAt?: string;
+  validatedByName?: string;
+  rejectionReason?: string;
   enrolledCount: number;
   completionRate: number;
   rating: number;
@@ -438,7 +451,18 @@ export interface PlatformAuditLog {
   actorName: string;
   actorSpace: 'intranet' | 'accounting' | 'learner' | 'instructor' | 'provider' | 'superadmin';
   action: string;
-  targetType: 'USER' | 'SESSION' | 'SYSTEM' | 'AUTH' | 'COMMISSION';
+  targetType:
+    | 'USER'
+    | 'SESSION'
+    | 'SYSTEM'
+    | 'AUTH'
+    | 'COMMISSION'
+    | 'NGO_PROJECT'
+    | 'NGO_EXPENSE'
+    | 'NGO_BENEFICIARY_PII'
+    | 'NGO_COMPLAINT'
+    | 'NGO_POLICY'
+    | 'NGO_FX';
   targetId?: string;
   targetLabel?: string;
   details: string;
@@ -1404,12 +1428,13 @@ export const store: InMemoryStore = {
       locationOrPlatform: 'CICAD Diamniadio — Salle Prestige B2',
       nextSessionDate: '2026-12-15',
       images: ['/src/assets/images/course_events_protocol_1794940323026.jpg'],
-      status: 'DRAFT',
+      status: 'PENDING_VALIDATION',
+      submittedAt: '2026-11-18T11:30:00Z',
       enrolledCount: 16,
       completionRate: 0,
       rating: 5.0,
       createdAt: '2026-11-10T16:00:00Z',
-      updatedAt: '2026-11-17T07:10:00Z',
+      updatedAt: '2026-11-18T11:30:00Z',
       chapters: [
         {
           id: 'ch-301',
@@ -1789,7 +1814,34 @@ export const store: InMemoryStore = {
       objectives: 'Préparer les équipes protocolaires avant les sommets institutionnels du T1 2027.',
       budgetEstimatedFcfa: 2100000,
       quotedAmountFcfa: 1980000,
+      trainerTotalFcfa: 1980000,
       quoteNumber: 'DEV-FRM-2026-039',
+      quoteItems: [
+        {
+          id: 'tqi-3-1',
+          label: 'Animation & Ingénierie Pédagogique (21h)',
+          details: '3 journées intensives protocole & cérémonial officiel',
+          quantity: 3,
+          unitPriceFcfa: 450000,
+          totalFcfa: 1350000,
+        },
+        {
+          id: 'tqi-3-2',
+          label: 'Manuels Protocole & Kits Délégués',
+          details: 'Supports imprimés, checklists jour J & accès plateforme',
+          quantity: 16,
+          unitPriceFcfa: 25000,
+          totalFcfa: 400000,
+        },
+        {
+          id: 'tqi-3-3',
+          label: 'Visite technique & simulation CICAD Diamniadio',
+          details: 'Repérage et coordination régie sur site',
+          quantity: 1,
+          unitPriceFcfa: 230000,
+          totalFcfa: 230000,
+        },
+      ],
       priority: 'HAUTE',
       stage: 'DEVIS_ENVOYE',
       messages: [
@@ -1909,6 +1961,55 @@ export const store: InMemoryStore = {
       ],
       createdAt: '2026-11-10T08:00:00Z',
       updatedAt: '2026-11-16T08:30:00Z',
+    },
+    {
+      id: 'tr-req-6',
+      reference: 'DEM-FRM-2026-042',
+      source: 'VITRINE_CLIENT',
+      title: 'Cohorte · Cybersécurité Opérationnelle & Conformité CDP Sénégal',
+      category: 'Cybersécurité & Conformité',
+      courseId: 'ic-4',
+      courseTitle: 'Cybersécurité Opérationnelle & Conformité CDP Sénégal',
+      instructorId: 'inst-2',
+      instructorName: 'Ndeye Fatou Mbaye',
+      requesterUserId: 'vitrine-training-client',
+      requesterName: 'Mme Marième Sène',
+      requesterEmail: 'm.sene@consortium-uemoa.sn',
+      requesterPhone: '+221 77 330 88 12',
+      requesterSpace: 'intranet',
+      organizationName: 'Consortium Bancaire UEMOA',
+      modality: 'HYBRIDE',
+      participantsCount: 15,
+      desiredStartDate: '2026-12-22',
+      durationHours: 12,
+      locationOrCity: 'Dakar Plateau + Visio',
+      objectives:
+        'Mise à niveau des équipes risques et conformité bancaire sur les audits CDP et la gestion des incidents.',
+      budgetEstimatedFcfa: 2250000,
+      priority: 'HAUTE',
+      stage: 'RECUE_RESPONSABLE_FORMATION',
+      messages: [
+        {
+          id: 'trm-6',
+          senderId: 'vitrine-training-client',
+          senderName: 'Mme Marième Sène',
+          senderRole: 'Consortium Bancaire UEMOA · Site Vitrine',
+          content:
+            'Demande de devis soumise depuis le site vitrine pour 15 collaborateurs en format hybride (Tél : +221 77 330 88 12).',
+          createdAt: '2026-11-19T14:20:00Z',
+        },
+      ],
+      history: [
+        {
+          id: 'trh-6',
+          actorName: 'Mme Marième Sène',
+          action: 'Demande vitrine reçue par le Responsable Formation pour transmission au formateur',
+          stage: 'RECUE_RESPONSABLE_FORMATION',
+          timestamp: '2026-11-19T14:20:00Z',
+        },
+      ],
+      createdAt: '2026-11-19T14:20:00Z',
+      updatedAt: '2026-11-19T14:20:00Z',
     },
   ],
   providerUsers: [

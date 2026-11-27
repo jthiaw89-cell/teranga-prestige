@@ -16,6 +16,8 @@ import { buildAuthHeaders } from '../lib/authHeaders';
 import { CompactImageUploader } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
+  NgoTerminologyConfig,
+  OrganizationType,
   OrgAdminOverviewPayload,
   OrgUnitNode,
 } from '../types';
@@ -40,7 +42,18 @@ const MODULE_CATALOG = [
   { id: 'accounting', label: 'Comptabilité SYSCOHADA' },
   { id: 'events', label: 'Événementiel' },
   { id: 'training', label: 'Formation Pro' },
+  { id: 'pack_ngo', label: 'Pack ONG (Projets, Bailleurs, Terrain)' },
 ];
+
+const DEFAULT_NGO_TERMINOLOGY: NgoTerminologyConfig = {
+  projectLabel: 'Projet',
+  donorLabel: 'Bailleur',
+  conventionLabel: 'Convention',
+  beneficiaryLabel: 'Bénéficiaire',
+  partnerLabel: 'Partenaire',
+  countryOfficeLabel: 'Bureau pays',
+  interventionZoneLabel: "Zone d'intervention",
+};
 
 export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => {
   const [data, setData] = useState<OrgAdminOverviewPayload | null>(null);
@@ -53,6 +66,8 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
   const [displayName, setDisplayName] = useState('');
   const [logoUrl, setLogoUrl] = useState<string | undefined>(undefined);
   const [primaryColor, setPrimaryColor] = useState('#2563eb');
+  const [organizationType, setOrganizationType] = useState<OrganizationType>('ENTREPRISE');
+  const [ngoTerminology, setNgoTerminology] = useState<NgoTerminologyConfig>(DEFAULT_NGO_TERMINOLOGY);
   const [memberLabel, setMemberLabel] = useState<'Collaborateur' | 'Agent'>('Collaborateur');
   const [unitLabel, setUnitLabel] = useState<'Direction' | 'Département'>('Direction');
   const [onboardingStep, setOnboardingStep] = useState(6);
@@ -83,6 +98,10 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
       setDisplayName(typed.theme.displayName);
       setLogoUrl(typed.theme.logoUrl);
       setPrimaryColor(typed.theme.primaryColor);
+      setOrganizationType(typed.theme.organizationType || 'ENTREPRISE');
+      if (typed.theme.ngoTerminology) {
+        setNgoTerminology(typed.theme.ngoTerminology);
+      }
       setMemberLabel(typed.theme.memberLabel);
       setUnitLabel(typed.theme.unitLabel);
       setOnboardingStep(typed.theme.onboardingStep);
@@ -105,10 +124,12 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
       credentials: 'include',
       body: JSON.stringify({
         displayName,
+        organizationType,
         logoUrl: logoUrl || '',
         primaryColor,
         memberLabel,
         unitLabel,
+        ngoTerminology: organizationType === 'ONG_ASSOCIATION' ? ngoTerminology : undefined,
         onboardingStep,
         onboardingCompleted: onboardingStep >= 6,
       }),
@@ -117,6 +138,7 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
       const updated = (await res.json()) as OrgAdminOverviewPayload;
       setData(updated);
       setLogoUrl(updated.theme.logoUrl);
+      setOrganizationType(updated.theme.organizationType || organizationType);
       onThemeUpdated?.(updated.theme.primaryColor, updated.theme.displayName, updated.theme.logoUrl);
       setNotice('Identité visuelle et marque blanche enregistrées.');
     }
@@ -353,7 +375,19 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
                   </div>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Type d’organisation</label>
+                  <select
+                    value={organizationType}
+                    onChange={(e) => setOrganizationType(e.target.value as OrganizationType)}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
+                  >
+                    <option value="ENTREPRISE">Entreprise privée</option>
+                    <option value="ADMINISTRATION">Administration / Institution</option>
+                    <option value="ONG_ASSOCIATION">ONG / Association (active Pack ONG)</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Libellé utilisateurs</label>
                   <select
@@ -377,6 +411,33 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
                   </select>
                 </div>
               </div>
+              {organizationType === 'ONG_ASSOCIATION' && (
+                <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 space-y-2">
+                  <div className="font-semibold text-gray-900 dark:text-gray-100">Terminologie ONG</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        ['projectLabel', 'Projet'],
+                        ['donorLabel', 'Bailleur'],
+                        ['conventionLabel', 'Convention'],
+                        ['beneficiaryLabel', 'Bénéficiaire'],
+                        ['partnerLabel', 'Partenaire'],
+                        ['countryOfficeLabel', 'Bureau pays'],
+                        ['interventionZoneLabel', "Zone d'intervention"],
+                      ] as const
+                    ).map(([key, fallback]) => (
+                      <input
+                        key={key}
+                        type="text"
+                        value={ngoTerminology[key]}
+                        onChange={(e) => setNgoTerminology((prev) => ({ ...prev, [key]: e.target.value }))}
+                        placeholder={fallback}
+                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
               <button
                 type="submit"
                 className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
