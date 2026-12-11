@@ -9,51 +9,51 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  Shield,
   Webhook,
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
-import { CompactImageUploader } from './ui/MediaAvatar';
+import { SaasRbacSubscriptionTab } from './SaasRbacSubscriptionTab';
+import { WhiteLabelEditor } from './WhiteLabelEditor';
 import type {
   AuthSessionSummary,
-  NgoTerminologyConfig,
-  OrganizationType,
   OrgAdminOverviewPayload,
+  OrgThemeConfig,
   OrgUnitNode,
 } from '../types';
 
 interface Props {
   session: AuthSessionSummary;
-  onThemeUpdated?: (primaryColor: string, displayName: string, logoUrl?: string) => void;
+  onThemeUpdated?: (theme: OrgThemeConfig) => void;
 }
 
-type AdminTab = 'onboarding_theme' | 'structure' | 'modules' | 'api_backups';
+type AdminTab = 'onboarding_theme' | 'structure' | 'modules' | 'rbac_billing' | 'api_backups';
 
 const MODULE_CATALOG = [
   { id: 'hr', label: 'RH, Congés & Pointage' },
+  { id: 'doc_templates', label: 'Modèles & Factures (Entreprise)' },
   { id: 'missions', label: 'Ordres de Mission & Frais' },
+  { id: 'reports', label: 'Rapports Mission & Travail' },
+  { id: 'pv', label: 'Rédacteur de PV' },
+  { id: 'contracts', label: 'Rédacteur de Contrat' },
   { id: 'workflows', label: 'Demandes & Validations' },
   { id: 'ged', label: 'Gestion Documentaire (GED)' },
+  { id: 'learning', label: 'Documentation & Apprentissage' },
   { id: 'comms', label: 'Notes de Service & Annuaire' },
   { id: 'operations', label: 'Courrier, Visiteurs & Ressources' },
   { id: 'tasks', label: 'Tâches & Kanban' },
   { id: 'planning', label: 'Planning Unifié' },
   { id: 'crm', label: 'CRM & Campagnes' },
+  { id: 'marketing', label: 'Marketing & Retargeting' },
   { id: 'accounting', label: 'Comptabilité SYSCOHADA' },
   { id: 'events', label: 'Événementiel' },
   { id: 'training', label: 'Formation Pro' },
   { id: 'pack_ngo', label: 'Pack ONG (Projets, Bailleurs, Terrain)' },
 ];
 
-const DEFAULT_NGO_TERMINOLOGY: NgoTerminologyConfig = {
-  projectLabel: 'Projet',
-  donorLabel: 'Bailleur',
-  conventionLabel: 'Convention',
-  beneficiaryLabel: 'Bénéficiaire',
-  partnerLabel: 'Partenaire',
-  countryOfficeLabel: 'Bureau pays',
-  interventionZoneLabel: "Zone d'intervention",
-};
+const OrgAdminModuleBase = null; // keep section clean
+void OrgAdminModuleBase;
 
 export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => {
   const [data, setData] = useState<OrgAdminOverviewPayload | null>(null);
@@ -62,14 +62,6 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState<AdminTab>('onboarding_theme');
 
-  // Theme state
-  const [displayName, setDisplayName] = useState('');
-  const [logoUrl, setLogoUrl] = useState<string | undefined>(undefined);
-  const [primaryColor, setPrimaryColor] = useState('#2563eb');
-  const [organizationType, setOrganizationType] = useState<OrganizationType>('ENTREPRISE');
-  const [ngoTerminology, setNgoTerminology] = useState<NgoTerminologyConfig>(DEFAULT_NGO_TERMINOLOGY);
-  const [memberLabel, setMemberLabel] = useState<'Collaborateur' | 'Agent'>('Collaborateur');
-  const [unitLabel, setUnitLabel] = useState<'Direction' | 'Département'>('Direction');
   const [onboardingStep, setOnboardingStep] = useState(6);
 
   // New unit / token / webhook
@@ -79,6 +71,7 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
   const [unitSite, setUnitSite] = useState('Dakar Plateau');
   const [tokenLabel, setTokenLabel] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   const loadAdmin = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -95,15 +88,6 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
       }
       const typed = payload as OrgAdminOverviewPayload;
       setData(typed);
-      setDisplayName(typed.theme.displayName);
-      setLogoUrl(typed.theme.logoUrl);
-      setPrimaryColor(typed.theme.primaryColor);
-      setOrganizationType(typed.theme.organizationType || 'ENTREPRISE');
-      if (typed.theme.ngoTerminology) {
-        setNgoTerminology(typed.theme.ngoTerminology);
-      }
-      setMemberLabel(typed.theme.memberLabel);
-      setUnitLabel(typed.theme.unitLabel);
       setOnboardingStep(typed.theme.onboardingStep);
     } catch {
       setError('Erreur réseau.');
@@ -116,31 +100,21 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
     void loadAdmin(false);
   }, [loadAdmin]);
 
-  async function saveTheme(e: React.FormEvent) {
-    e.preventDefault();
+  async function saveOnboardingStep(nextStep: number) {
+    setOnboardingStep(nextStep);
     const res = await fetch('/api/org-admin/theme', {
       method: 'PUT',
       headers: buildAuthHeaders(session.space, true),
       credentials: 'include',
       body: JSON.stringify({
-        displayName,
-        organizationType,
-        logoUrl: logoUrl || '',
-        primaryColor,
-        memberLabel,
-        unitLabel,
-        ngoTerminology: organizationType === 'ONG_ASSOCIATION' ? ngoTerminology : undefined,
-        onboardingStep,
-        onboardingCompleted: onboardingStep >= 6,
+        onboardingStep: nextStep,
+        onboardingCompleted: nextStep >= 6,
       }),
     });
     if (res.ok) {
       const updated = (await res.json()) as OrgAdminOverviewPayload;
       setData(updated);
-      setLogoUrl(updated.theme.logoUrl);
-      setOrganizationType(updated.theme.organizationType || organizationType);
-      onThemeUpdated?.(updated.theme.primaryColor, updated.theme.displayName, updated.theme.logoUrl);
-      setNotice('Identité visuelle et marque blanche enregistrées.');
+      setNotice(`Étape d’onboarding ${nextStep}/6 enregistrée.`);
     }
   }
 
@@ -244,6 +218,34 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
     setNotice('Export complet de portabilité (JSON) téléchargé.');
   }
 
+  async function loadDemoData() {
+    setSeedingDemo(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await fetch('/api/demo/seed', {
+        method: 'POST',
+        headers: buildAuthHeaders(session.space, true),
+        credentials: 'include',
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        setError(payload.error || 'Impossible de charger les données de démonstration.');
+        return;
+      }
+      await loadAdmin(true);
+      setNotice(
+        payload.addedTotal > 0
+          ? `Données de démonstration complétées sur toute la plateforme (+${payload.addedTotal} éléments ajoutés).`
+          : 'Toutes les données de démonstration sont déjà complètes et à jour sur l’ensemble de la plateforme.',
+      );
+    } catch {
+      setError('Erreur réseau lors du chargement des données de démonstration.');
+    } finally {
+      setSeedingDemo(false);
+    }
+  }
+
   if (loading && !data) {
     return (
       <div className="h-72 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 animate-pulse" />
@@ -284,6 +286,7 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
               { id: 'onboarding_theme', label: 'Onboarding & Thème Marque Blanche', icon: Palette },
               { id: 'structure', label: 'Organigramme & Sites', icon: Building },
               { id: 'modules', label: 'Modules Activables', icon: Layers },
+              { id: 'rbac_billing', label: 'Rôles, Invitations & Abonnement', icon: Shield },
               { id: 'api_backups', label: 'API, Webhooks & Sauvegardes', icon: Key },
             ] as const
           ).map((t) => {
@@ -304,7 +307,16 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={seedingDemo}
+            onClick={() => void loadDemoData()}
+            className="min-h-[40px] px-3 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <DatabaseBackup className={`w-4 h-4 ${seedingDemo ? 'animate-pulse' : ''}`} />
+            <span>{seedingDemo ? 'Chargement démo...' : 'Données démo complètes'}</span>
+          </button>
           <button
             type="button"
             onClick={exportAllOrgJson}
@@ -324,128 +336,24 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
         </div>
       </div>
 
-      {/* TAB 1: ONBOARDING 6 STEPS + WHITE-LABEL THEME */}
-      {tab === 'onboarding_theme' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <form
-            onSubmit={(e) => void saveTheme(e)}
-            className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-4"
-          >
-            <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
-              Identité visuelle & vocabulaire métier
-            </h3>
-            <div className="space-y-3 text-xs">
-              <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/60">
-                <CompactImageUploader
-                  label="Logo entreprise"
-                  variant="logo"
-                  name={displayName || session.organizationName}
-                  currentUrl={logoUrl}
-                  onUpload={(dataUrl) => setLogoUrl(dataUrl)}
-                  onRemove={() => setLogoUrl(undefined)}
-                  onError={(msg) => setError(msg)}
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Nom de l’espace client</label>
-                <input
-                  type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Couleur primaire</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="color"
-                      value={primaryColor}
-                      onChange={(e) => setPrimaryColor(e.target.value)}
-                      className="h-10 w-14 rounded border border-gray-200 dark:border-gray-700"
-                    />
-                    <span className="font-mono text-gray-700 dark:text-gray-300">{primaryColor}</span>
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Contrôle contraste WCAG</label>
-                  <div className="min-h-[40px] flex items-center text-emerald-700 dark:text-emerald-300 font-semibold">
-                    AA Vérifié (≥ 4.5:1)
-                  </div>
-                </div>
-              </div>
-                <div>
-                  <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Type d’organisation</label>
-                  <select
-                    value={organizationType}
-                    onChange={(e) => setOrganizationType(e.target.value as OrganizationType)}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
-                  >
-                    <option value="ENTREPRISE">Entreprise privée</option>
-                    <option value="ADMINISTRATION">Administration / Institution</option>
-                    <option value="ONG_ASSOCIATION">ONG / Association (active Pack ONG)</option>
-                  </select>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Libellé utilisateurs</label>
-                  <select
-                    value={memberLabel}
-                    onChange={(e) => setMemberLabel(e.target.value as 'Collaborateur' | 'Agent')}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
-                  >
-                    <option value="Collaborateur">Collaborateur (Entreprise)</option>
-                    <option value="Agent">Agent (Administration)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-gray-700 dark:text-gray-300 mb-1">Libellé entité</label>
-                  <select
-                    value={unitLabel}
-                    onChange={(e) => setUnitLabel(e.target.value as 'Direction' | 'Département')}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100"
-                  >
-                    <option value="Direction">Direction</option>
-                    <option value="Département">Département</option>
-                  </select>
-                </div>
-              </div>
-              {organizationType === 'ONG_ASSOCIATION' && (
-                <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 space-y-2">
-                  <div className="font-semibold text-gray-900 dark:text-gray-100">Terminologie ONG</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        ['projectLabel', 'Projet'],
-                        ['donorLabel', 'Bailleur'],
-                        ['conventionLabel', 'Convention'],
-                        ['beneficiaryLabel', 'Bénéficiaire'],
-                        ['partnerLabel', 'Partenaire'],
-                        ['countryOfficeLabel', 'Bureau pays'],
-                        ['interventionZoneLabel', "Zone d'intervention"],
-                      ] as const
-                    ).map(([key, fallback]) => (
-                      <input
-                        key={key}
-                        type="text"
-                        value={ngoTerminology[key]}
-                        onChange={(e) => setNgoTerminology((prev) => ({ ...prev, [key]: e.target.value }))}
-                        placeholder={fallback}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-              <button
-                type="submit"
-                className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
-              >
-                Appliquer la marque blanche
-              </button>
-            </div>
-          </form>
+      {/* TAB 1: WHITE-LABEL EDITOR + ONBOARDING 6 STEPS */}
+      {tab === 'onboarding_theme' && data && (
+        <div className="space-y-6">
+          <WhiteLabelEditor
+            space={session.space}
+            initialTheme={data.theme}
+            canEdit={data.canEditAdmin}
+            onNotice={(msg) => setNotice(msg)}
+            onError={(msg) => setError(msg)}
+            onThemeSaved={(savedTheme, fullOverview) => {
+              if (fullOverview) {
+                setData(fullOverview);
+              } else {
+                setData((prev) => (prev ? { ...prev, theme: savedTheme } : prev));
+              }
+              onThemeUpdated?.(savedTheme);
+            }}
+          />
 
           <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-4">
             <div className="flex items-center justify-between">
@@ -456,14 +364,14 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
                 {onboardingStep}/6 complétées
               </span>
             </div>
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {ONBOARDING_STEPS.map((st, idx) => {
                 const done = idx + 1 <= onboardingStep;
                 return (
                   <button
                     key={st}
                     type="button"
-                    onClick={() => setOnboardingStep(idx + 1)}
+                    onClick={() => void saveOnboardingStep(idx + 1)}
                     className={`w-full text-left px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between ${
                       done
                         ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 text-gray-900 dark:text-gray-100'
@@ -471,7 +379,7 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
                     }`}
                   >
                     <span className="font-medium">{st}</span>
-                    {done && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+                    {done && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
                   </button>
                 );
               })}
@@ -593,7 +501,16 @@ export const OrgAdminModule: React.FC<Props> = ({ session, onThemeUpdated }) => 
         </div>
       )}
 
-      {/* TAB 4: API TOKENS, WEBHOOKS & BACKUPS */}
+      {/* TAB 4: RBAC ROLES, INVITATIONS & SUBSCRIPTION */}
+      {tab === 'rbac_billing' && (
+        <SaasRbacSubscriptionTab
+          session={session}
+          onNotice={(msg) => setNotice(msg)}
+          onError={(msg) => setError(msg)}
+        />
+      )}
+
+      {/* TAB 5: API TOKENS, WEBHOOKS & BACKUPS */}
       {tab === 'api_backups' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-3">

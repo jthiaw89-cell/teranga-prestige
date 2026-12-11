@@ -1,37 +1,42 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
+  Archive,
+  ArchiveRestore,
   Briefcase,
   Calendar,
   Check,
   CheckCircle2,
-  CheckSquare,
-  ClipboardList,
   Clock,
+  CreditCard,
   Download,
   Edit3,
   Eye,
   FileCheck2,
+  KeyRound,
   LayoutGrid,
+  Link2,
   List,
   Loader2,
+  Lock,
+  Mail,
   MapPin,
   MessageSquare,
+  MessageSquareReply,
   Percent,
+  Play,
   Plus,
-  Printer,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   ShieldCheck,
   SlidersHorizontal,
-  Square,
   Trash2,
   TrendingUp,
   UserCheck,
   UserPlus,
   Users,
-  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -50,17 +55,31 @@ import {
 import { buildAuthHeaders, getSpaceToken } from '../lib/authHeaders';
 import { CalendarView, type CalendarItem } from './CalendarView';
 import {
+  ClientPortalAccessModal,
+  ManualClientAccessModal,
+  RecordClientDepositModal,
+  type ManualClientAccessTarget,
+  type RecordClientDepositTarget,
+} from './ClientPortalAccessModal';
+import {
+  PreDepositMailModal,
+  type PreDepositMailTarget,
+} from './PreDepositMailModal';
+import {
   ProviderChatPanel,
   type ProviderChatInitialTarget,
 } from './ProviderChatPanel';
+import { TriPartyChannelPanel } from './TriPartyChannelPanel';
+import { CommercialDocumentSheet } from './ui/CommercialDocumentSheet';
 import { CompanyLogo, ProfileAvatar } from './ui/MediaAvatar';
+import type { CommercialDocumentPdfInput } from '../lib/commercialDocumentPdf';
 import type {
   AuthSessionSummary,
+  ClientPortalAccessDispatch,
   OrganizationOption,
   OrganizerEventWorkspaceItem,
   OrganizerGuestRole,
   OrganizerPortalOverviewPayload,
-  OrganizerProgramSlotStatus,
   ProviderOfferStatus,
   ProviderRequestStage,
   ProviderServiceOffer,
@@ -76,20 +95,30 @@ type OrganizerTab =
   | 'overview'
   | 'events'
   | 'guests'
-  | 'operations'
   | 'providers'
-  | 'chat';
+  | 'chat'
+  | 'triparty';
 
-const EVENT_STATUS_LABELS: Record<'PLANIFIE' | 'EN_COURS' | 'TERMINE', string> = {
+const EVENT_STATUS_LABELS: Record<
+  'PLANIFIE' | 'EN_COURS' | 'TERMINE' | 'CLOTURE' | 'ARCHIVE',
+  string
+> = {
   PLANIFIE: 'Planifié',
   EN_COURS: 'En cours',
   TERMINE: 'Terminé',
+  CLOTURE: 'Clôturé',
+  ARCHIVE: 'Archivé',
 };
 
-const EVENT_STATUS_CLASSES: Record<'PLANIFIE' | 'EN_COURS' | 'TERMINE', string> = {
+const EVENT_STATUS_CLASSES: Record<
+  'PLANIFIE' | 'EN_COURS' | 'TERMINE' | 'CLOTURE' | 'ARCHIVE',
+  string
+> = {
   PLANIFIE: 'text-blue-700 dark:text-blue-300',
   EN_COURS: 'text-amber-700 dark:text-amber-300',
   TERMINE: 'text-emerald-700 dark:text-emerald-300',
+  CLOTURE: 'text-purple-700 dark:text-purple-300',
+  ARCHIVE: 'text-gray-500 dark:text-gray-400',
 };
 
 const OFFER_VALIDATION_META: Record<ProviderOfferStatus, { label: string; className: string }> = {
@@ -122,18 +151,10 @@ const REQUEST_STAGE_LABELS: Record<ProviderRequestStage, string> = {
   DEVIS_ENVOYE: 'Devis prestataire reçu',
   DEVIS_FINAL_CLIENT: 'Devis final envoyé au client',
   COMMANDE_CONFIRMEE: 'Commande confirmée',
+  EN_COURS: 'Prestation en cours',
   FACTURE_EMISE: 'Facture reçue',
   PAYEE: 'Payée',
   REFUSEE: 'Refusée',
-};
-
-const SLOT_STATUS_META: Record<
-  OrganizerProgramSlotStatus,
-  { label: string; textClass: string }
-> = {
-  A_VENIR: { label: 'À venir', textClass: 'text-gray-600 dark:text-gray-400' },
-  EN_COURS: { label: 'En cours', textClass: 'text-amber-700 dark:text-amber-300 font-semibold' },
-  TERMINE: { label: 'Terminé', textClass: 'text-emerald-700 dark:text-emerald-300 font-semibold' },
 };
 
 function formatFcfa(n: number): string {
@@ -190,11 +211,14 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
   const [selectedEventId, setSelectedEventId] = useState<string>('');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [chatTarget, setChatTarget] = useState<ProviderChatInitialTarget | null>(null);
+  const [showOverviewChart, setShowOverviewChart] = useState(false);
 
   // Sub-view filters
   const [eventsLayout, setEventsLayout] = useState<'list' | 'calendar'>('list');
   const [eventSearch, setEventSearch] = useState('');
-  const [eventStatusFilter, setEventStatusFilter] = useState<'ALL' | 'PLANIFIE' | 'EN_COURS' | 'TERMINE'>('ALL');
+  const [eventStatusFilter, setEventStatusFilter] = useState<
+    'ALL' | 'PLANIFIE' | 'EN_COURS' | 'TERMINE' | 'CLOTURE' | 'ARCHIVE'
+  >('ALL');
   const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(null);
 
   const [guestSearch, setGuestSearch] = useState('');
@@ -206,7 +230,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
 
   // Quotes (Devis) advanced filters & arrival-order sort
   const [quoteSearch, setQuoteSearch] = useState('');
-  const [quoteStageFilter, setQuoteStageFilter] = useState<'ALL' | ProviderRequestStage>('ALL');
+  const [quoteStageFilter, setQuoteStageFilter] = useState<'ALL' | 'ARCHIVED' | ProviderRequestStage>('ALL');
   const [quoteSourceFilter, setQuoteSourceFilter] = useState<
     'ALL' | 'VITRINE_CLIENT' | 'ORGANIZER_INTERNAL'
   >('ALL');
@@ -241,24 +265,6 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
   const [gRole, setGRole] = useState<OrganizerGuestRole>('PARTICIPANT');
   const [gTable, setGTable] = useState('');
 
-  // Operations inline forms
-  const [newTaskLabel, setNewTaskLabel] = useState('');
-  const [newTaskCategory, setNewTaskCategory] = useState('Logistique');
-  const [newTaskAssignee, setNewTaskAssignee] = useState(session?.name || 'Équipe Événementiel');
-  const [newTaskDueDate, setNewTaskDueDate] = useState('2026-12-15');
-
-  const [newBudgetLabel, setNewBudgetLabel] = useState('');
-  const [newBudgetCategory, setNewBudgetCategory] = useState('Audiovisuel');
-  const [newBudgetVendor, setNewBudgetVendor] = useState('');
-  const [newBudgetEstimated, setNewBudgetEstimated] = useState(1500000);
-  const [newBudgetCommitted, setNewBudgetCommitted] = useState(1500000);
-  const [newBudgetPaid, setNewBudgetPaid] = useState(0);
-
-  const [newSlotTime, setNewSlotTime] = useState('14:30 - 16:00');
-  const [newSlotTitle, setNewSlotTitle] = useState('');
-  const [newSlotOwner, setNewSlotOwner] = useState(session?.name || 'Régie');
-  const [newSlotZone, setNewSlotZone] = useState('Salle Plénière');
-
   // Solicit Provider Modal
   const [solicitOffer, setSolicitOffer] = useState<ProviderServiceOffer | null>(null);
   const [solEventId, setSolEventId] = useState('');
@@ -272,20 +278,40 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
   const [rejectOfferTarget, setRejectOfferTarget] = useState<ProviderServiceOffer | null>(null);
   const [rejectOfferReason, setRejectOfferReason] = useState('');
 
+  // Send Confirmation Email + Deposit Payment Link Modal (pre-deposit)
+  const [preDepositMailTarget, setPreDepositMailTarget] =
+    useState<PreDepositMailTarget | null>(null);
+
   // Forward Client Request to Provider Modal
   const [forwardReqTarget, setForwardReqTarget] = useState<ProviderServiceRequest | null>(null);
   const [forwardInstruction, setForwardInstruction] = useState('');
   const [forwardEventId, setForwardEventId] = useState('');
 
-  // Commission & Final Client Quote Modal
+  // Commission, Taxes (optionnel) & Extra Fees (optionnel) & Final Client Quote Modal
   const [finalizeReqTarget, setFinalizeReqTarget] = useState<ProviderServiceRequest | null>(null);
   const [commissionRatePercent, setCommissionRatePercent] = useState<number>(10);
+  const [taxRatePercent, setTaxRatePercent] = useState<number>(0);
+  const [extraFeesFcfa, setExtraFeesFcfa] = useState<number>(0);
+  const [extraFeesLabel, setExtraFeesLabel] = useState<string>('');
   const [finalQuoteNotes, setFinalQuoteNotes] = useState('');
 
   // Final Client Quote Preview Modal
   const [finalQuotePreviewReq, setFinalQuotePreviewReq] = useState<ProviderServiceRequest | null>(
     null,
   );
+  const [dispatchedClientAccess, setDispatchedClientAccess] =
+    useState<ClientPortalAccessDispatch | null>(null);
+  const [manualAccessTarget, setManualAccessTarget] =
+    useState<ManualClientAccessTarget | null>(null);
+  const [depositTarget, setDepositTarget] =
+    useState<RecordClientDepositTarget | null>(null);
+  const [triPartyModalChannelId, setTriPartyModalChannelId] = useState<string | null>(null);
+  const [closeArchiveTarget, setCloseArchiveTarget] = useState<
+    | { kind: 'EVENT'; item: OrganizerEventWorkspaceItem }
+    | { kind: 'REQUEST'; item: ProviderServiceRequest }
+    | null
+  >(null);
+  const [closureNotesInput, setClosureNotesInput] = useState('');
 
   const notify = useCallback((kind: 'ok' | 'err', text: string) => {
     setFeedback({ kind, text });
@@ -324,7 +350,11 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
 
   const events = useMemo(() => overview?.events || [], [overview?.events]);
   const selectedEvent = useMemo(
-    () => events.find((e) => e.id === selectedEventId) || events[0] || null,
+    () =>
+      events.find((e) => e.id === selectedEventId) ||
+      events.find((e) => e.status !== 'ARCHIVE') ||
+      events[0] ||
+      null,
     [events, selectedEventId],
   );
 
@@ -345,6 +375,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
       const data = (await res.json().catch(() => ({}))) as OrganizerPortalOverviewPayload & {
         error?: string;
         eventId?: string;
+        clientPortalAccess?: ClientPortalAccessDispatch | null;
       };
       if (!res.ok) {
         notify('err', data.error || 'Action impossible.');
@@ -352,6 +383,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
       }
       setOverview(data);
       if (data.eventId) setSelectedEventId(data.eventId);
+      if (data.clientPortalAccess) setDispatchedClientAccess(data.clientPortalAccess);
       if (successMsg) notify('ok', successMsg);
       return data;
     } catch {
@@ -360,6 +392,51 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const handleCreateTriPartyChannel = async (reqItem: ProviderServiceRequest) => {
+    setBusyAction(true);
+    try {
+      const res = await fetch('/api/tri-party-channels', {
+        method: 'POST',
+        headers: buildAuthHeaders(activeSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({
+          sourceKind: 'EVENT',
+          sourceId: reqItem.id,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        channel?: { id: string };
+        alreadyExists?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.channel) {
+        notify('err', json.error || 'Impossible de créer le canal tripartite.');
+        return;
+      }
+      await loadOverview();
+      setTriPartyModalChannelId(json.channel.id);
+      notify(
+        'ok',
+        json.alreadyExists
+          ? 'Canal tripartite ouvert.'
+          : 'Canal Client · Responsable · Prestataire créé avec succès.',
+      );
+    } catch {
+      notify('err', 'Erreur réseau lors de la création du canal tripartite.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleStartProviderRequest = async (reqItem: ProviderServiceRequest) => {
+    await mutateOverview(
+      `/api/organizer/provider-requests/${reqItem.id}/start`,
+      'PATCH',
+      {},
+      `Prestation « ${reqItem.offerTitle} » démarrée (En cours).`,
+    );
   };
 
   // --- Modal helpers ---
@@ -434,10 +511,15 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
   };
 
   const handleAdvanceEventStatus = async (ev: OrganizerEventWorkspaceItem) => {
-    const next: Record<'PLANIFIE' | 'EN_COURS' | 'TERMINE', 'PLANIFIE' | 'EN_COURS' | 'TERMINE'> = {
+    const next: Record<
+      OrganizerEventWorkspaceItem['status'],
+      'PLANIFIE' | 'EN_COURS' | 'TERMINE'
+    > = {
       PLANIFIE: 'EN_COURS',
       EN_COURS: 'TERMINE',
       TERMINE: 'PLANIFIE',
+      CLOTURE: 'PLANIFIE',
+      ARCHIVE: 'TERMINE',
     };
     const nextStatus = next[ev.status];
     await mutateOverview(
@@ -446,6 +528,44 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
       { status: nextStatus },
       `Statut de « ${ev.title} » passé à : ${EVENT_STATUS_LABELS[nextStatus]}.`,
     );
+  };
+
+  const openCloseArchiveEvent = (ev: OrganizerEventWorkspaceItem) => {
+    setCloseArchiveTarget({ kind: 'EVENT', item: ev });
+    setClosureNotesInput(ev.closureNotes || '');
+  };
+
+  const openCloseArchiveRequest = (reqItem: ProviderServiceRequest) => {
+    setCloseArchiveTarget({ kind: 'REQUEST', item: reqItem });
+    setClosureNotesInput(reqItem.closureNotes || '');
+  };
+
+  const handleCloseArchiveAction = async (
+    action: 'CLOSE' | 'ARCHIVE' | 'CLOSE_AND_ARCHIVE' | 'UNARCHIVE',
+    targetOverride?:
+      | { kind: 'EVENT'; item: OrganizerEventWorkspaceItem }
+      | { kind: 'REQUEST'; item: ProviderServiceRequest },
+    notesOverride?: string,
+  ) => {
+    const target = targetOverride || closeArchiveTarget;
+    if (!target) return;
+    const notes = notesOverride !== undefined ? notesOverride : closureNotesInput;
+    const url =
+      target.kind === 'EVENT'
+        ? `/api/organizer/events/${target.item.id}/close-archive`
+        : `/api/organizer/provider-requests/${target.item.id}/close-archive`;
+    const label = target.kind === 'EVENT' ? target.item.title : target.item.offerTitle;
+    const actionLabel =
+      action === 'CLOSE'
+        ? `« ${label} » clôturé.`
+        : action === 'UNARCHIVE'
+          ? `« ${label} » désarchivé.`
+          : `« ${label} » clôturé et archivé.`;
+    const ok = await mutateOverview(url, 'POST', { action, closureNotes: notes }, actionLabel);
+    if (ok) {
+      setCloseArchiveTarget(null);
+      setClosureNotesInput('');
+    }
   };
 
   const handleCalendarReschedule = async (
@@ -516,6 +636,32 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
     if (ok) setSolicitOffer(null);
   };
 
+  const openConfirmClientModal = (reqItem: ProviderServiceRequest) => {
+    const refLabel = reqItem.requestReference || reqItem.id;
+    const totalAmount = reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0;
+    const depRequired =
+      reqItem.depositRequiredFcfa ?? (totalAmount > 0 ? Math.round(totalAmount * 0.5) : 0);
+    setPreDepositMailTarget({
+      sourceType: 'EVENT',
+      sourceId: reqItem.id,
+      reference: refLabel,
+      title: `${reqItem.eventType} — ${reqItem.offerTitle}`,
+      clientName: reqItem.clientName,
+      companyName: reqItem.clientCompany || reqItem.clientName,
+      clientEmail: reqItem.clientEmail,
+      clientPhone: reqItem.clientPhone,
+      eventDateLabel: `${reqItem.eventDate} · ${reqItem.eventLocation} · ${reqItem.guestCount} invités`,
+      totalAmountFcfa: totalAmount,
+      depositRequiredFcfa: depRequired,
+      depositPaidFcfa: reqItem.depositPaidFcfa,
+      depositPaymentToken: reqItem.depositPaymentToken,
+      existingMessage: reqItem.clientConfirmationMessage,
+      confirmationEmailsSent: reqItem.confirmationEmailsSent,
+      clientConfirmationReply: reqItem.clientConfirmationReply,
+      clientReplyAt: reqItem.clientReplyAt,
+    });
+  };
+
   const openForwardModal = (reqItem: ProviderServiceRequest) => {
     setForwardReqTarget(reqItem);
     setForwardInstruction('');
@@ -542,6 +688,9 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
     setCommissionRatePercent(
       typeof reqItem.commissionRatePercent === 'number' ? reqItem.commissionRatePercent : 10,
     );
+    setTaxRatePercent(typeof reqItem.taxRatePercent === 'number' ? reqItem.taxRatePercent : 0);
+    setExtraFeesFcfa(typeof reqItem.extraFeesFcfa === 'number' ? reqItem.extraFeesFcfa : 0);
+    setExtraFeesLabel(reqItem.extraFeesLabel || '');
     setFinalQuoteNotes(
       reqItem.finalQuoteNotes ||
         'Devis final valable 15 jours — Coordination complète assurée par le Responsable Événementiel Teranex.',
@@ -552,14 +701,19 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
     e.preventDefault();
     if (!finalizeReqTarget) return;
     const rate = Math.max(0, Math.min(100, Number(commissionRatePercent) || 0));
+    const safeTaxRate = Math.max(0, Math.min(100, Number(taxRatePercent) || 0));
+    const safeExtraFees = Math.max(0, Math.round(Number(extraFeesFcfa) || 0));
     const ok = await mutateOverview(
       `/api/organizer/provider-requests/${finalizeReqTarget.id}/finalize-quote`,
       'POST',
       {
         commissionRatePercent: rate,
+        taxRatePercent: safeTaxRate,
+        extraFeesFcfa: safeExtraFees,
+        extraFeesLabel: extraFeesLabel.trim() || undefined,
         finalQuoteNotes: finalQuoteNotes.trim(),
       },
-      `Commission (${rate}%) appliquée et devis final envoyé à ${finalizeReqTarget.clientName}.`,
+      `Devis final validé pour ${finalizeReqTarget.clientName} (Commission ${rate}%${safeTaxRate > 0 ? `, Taxes ${safeTaxRate}%` : ''}${safeExtraFees > 0 ? `, Frais +${formatFcfa(safeExtraFees)}` : ''}). Les accès Portail Client pourront être créés manuellement après règlement de l’acompte.`,
     );
     if (ok) setFinalizeReqTarget(null);
   };
@@ -600,6 +754,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
   const filteredEvents = useMemo(() => {
     const q = eventSearch.trim().toLowerCase();
     return events.filter((ev) => {
+      if (eventStatusFilter === 'ALL' && ev.status === 'ARCHIVE') return false;
       if (eventStatusFilter !== 'ALL' && ev.status !== eventStatusFilter) return false;
       if (!q) return true;
       return [ev.title, ev.client, ev.venue, ev.category].join(' ').toLowerCase().includes(q);
@@ -690,18 +845,23 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
 
   const quoteStageCounts = useMemo(() => {
     const reqs = overview?.providerRequests || [];
+    const activeReqs = reqs.filter((r) => !r.isArchived);
     return {
-      all: reqs.length,
-      toForward: reqs.filter((r) => r.stage === 'RECUE_ORGANISATEUR').length,
-      waitingProvider: reqs.filter(
+      all: activeReqs.length,
+      toForward: activeReqs.filter((r) => r.stage === 'RECUE_ORGANISATEUR').length,
+      waitingProvider: activeReqs.filter(
         (r) => r.stage === 'NOUVELLE_DEMANDE' || r.stage === 'EN_ETUDE',
       ).length,
-      receivedQuote: reqs.filter((r) => r.stage === 'DEVIS_ENVOYE').length,
-      finalClientQuote: reqs.filter((r) => r.stage === 'DEVIS_FINAL_CLIENT').length,
-      confirmedOrPaid: reqs.filter(
+      receivedQuote: activeReqs.filter((r) => r.stage === 'DEVIS_ENVOYE').length,
+      finalClientQuote: activeReqs.filter((r) => r.stage === 'DEVIS_FINAL_CLIENT').length,
+      confirmedOrPaid: activeReqs.filter(
         (r) =>
-          r.stage === 'COMMANDE_CONFIRMEE' || r.stage === 'FACTURE_EMISE' || r.stage === 'PAYEE',
+          r.stage === 'COMMANDE_CONFIRMEE' ||
+          r.stage === 'EN_COURS' ||
+          r.stage === 'FACTURE_EMISE' ||
+          r.stage === 'PAYEE',
       ).length,
+      archived: reqs.filter((r) => Boolean(r.isArchived)).length,
     };
   }, [overview?.providerRequests]);
 
@@ -745,7 +905,12 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
     const maxVal = quoteMaxAmount.trim() ? Number(quoteMaxAmount) : null;
 
     const list = (overview?.providerRequests || []).filter((r) => {
-      if (quoteStageFilter !== 'ALL' && r.stage !== quoteStageFilter) return false;
+      if (quoteStageFilter === 'ARCHIVED') {
+        if (!r.isArchived) return false;
+      } else {
+        if (r.isArchived) return false;
+        if (quoteStageFilter !== 'ALL' && r.stage !== quoteStageFilter) return false;
+      }
       if (quoteSourceFilter === 'VITRINE_CLIENT' && r.source !== 'VITRINE_CLIENT') return false;
       if (quoteSourceFilter === 'ORGANIZER_INTERNAL' && r.source === 'VITRINE_CLIENT') return false;
       if (quoteCategoryFilter !== 'ALL' && r.category !== quoteCategoryFilter) return false;
@@ -913,7 +1078,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
             <span className="font-mono tabular-nums">{kpis.activeEventsCount} événement(s) actif(s)</span>
           </div>
           <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">
-            Pilotage Événementiel, Logistique & Prestataires
+            Pilotage Événementiel &amp; Prestataires
           </h2>
         </div>
 
@@ -991,133 +1156,169 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
         </div>
       )}
 
-      {/* Segmented Tabs Navigation */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 no-print">
-        {(
-          [
-            { id: 'overview', label: 'Tableau de bord', icon: TrendingUp },
-            { id: 'events', label: `Événements (${events.length})`, icon: Calendar },
-            {
-              id: 'guests',
-              label: `Participants & Check-in (${selectedEvent?.guests.length || 0})`,
-              icon: UserCheck,
-            },
-            {
-              id: 'operations',
-              label: 'Budget, Checklist & Conducteur',
-              icon: ClipboardList,
-            },
-            {
-              id: 'providers',
-              label: 'Prestataires & Devis',
-              icon: Briefcase,
-              badge:
-                (kpis.pendingQuotesCount || 0) +
-                (kpis.pendingValidationOffersCount || 0) +
-                (kpis.vitrineRequestsToDispatchCount || 0),
-            },
-            {
-              id: 'chat',
-              label: 'Messagerie directe',
-              icon: MessageSquare,
-              badge: chatUnreadCount,
-            },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
+      {/* Simplified 6-Tab Navigation + Messages Sub-switch */}
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-2.5 space-y-2 no-print">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'overview', label: 'Tableau de bord', icon: TrendingUp },
+              { id: 'events', label: `Événements (${events.length})`, icon: Calendar },
+              {
+                id: 'guests',
+                label: `Participants (${selectedEvent?.guests.length || 0})`,
+                icon: UserCheck,
+              },
+              {
+                id: 'providers',
+                label: 'Prestataires & Devis',
+                icon: Briefcase,
+                badge:
+                  (kpis.pendingQuotesCount || 0) +
+                  (kpis.pendingValidationOffersCount || 0) +
+                  (kpis.vitrineRequestsToDispatchCount || 0),
+              },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  active
+                    ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950'
+                    : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+                {'badge' in tab && typeof tab.badge === 'number' && tab.badge > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full font-mono tabular-nums text-[10px] font-bold ${
+                      active
+                        ? 'bg-amber-400 dark:bg-gray-950 text-gray-950 dark:text-amber-300'
+                        : 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activeTab !== 'chat' && activeTab !== 'triparty') setActiveTab('chat');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              activeTab === 'chat' || activeTab === 'triparty'
+                ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950'
+                : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Messages</span>
+            {chatUnreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-gray-950 font-mono tabular-nums text-[10px] font-bold">
+                {chatUnreadCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {(activeTab === 'chat' || activeTab === 'triparty') && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-800 px-1">
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
-                active
-                  ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950'
-                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100'
+              onClick={() => setActiveTab('chat')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'chat'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {tab.label}
-              {'badge' in tab && typeof tab.badge === 'number' && tab.badge > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] font-bold ${
-                    active
-                      ? 'bg-amber-400 dark:bg-gray-950 text-gray-950 dark:text-amber-300'
-                      : 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300'
-                  }`}
-                >
-                  {tab.badge}
-                </span>
-              )}
+              Messagerie directe{chatUnreadCount > 0 ? ` (${chatUnreadCount})` : ''}
             </button>
-          );
-        })}
+            <button
+              type="button"
+              onClick={() => setActiveTab('triparty')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'triparty'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Canaux tripartites (
+              {(overview?.providerRequests || []).filter((r) => Boolean(r.triPartyChannelId)).length}
+              )
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* TAB 1: TABLEAU DE BORD COMPLET */}
+      {/* TAB 1: TABLEAU DE BORD ESSENTIEL */}
       {activeTab === 'overview' && (
-        <div className="space-y-6">
-          {/* 4-Column KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-2">
+        <div className="space-y-5">
+          {/* Clean 3-Column Metric Strip */}
+          <div className="border border-white bg-white dark:bg-gray-900 rounded-2xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setActiveTab('events')}
+              className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+            >
               <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
                 <span>Événements pilotés</span>
                 <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               </div>
-              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
                 {kpis.totalEvents}
               </div>
-              <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-                {kpis.activeEventsCount} en cours ou planifiés · {kpis.checklistProgressPct}% checklist
+              <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-1">
+                {kpis.activeEventsCount} événement(s) actif(s)
               </div>
-            </div>
+            </button>
 
-            <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('guests')}
+              className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+            >
               <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                <span>Accréditations & Check-in</span>
+                <span>Accréditations &amp; Check-in</span>
                 <Users className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               </div>
-              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
                 {kpis.totalRegistered} / {kpis.totalCapacity}
               </div>
-              <div className="text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
+              <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-1">
                 {kpis.totalCapacity > 0
                   ? `${Math.round((kpis.totalRegistered / kpis.totalCapacity) * 100)}% remplissage`
                   : '0%'}
                 {' · '}
-                {kpis.checkedInGuestsCount} check-in validés
+                {kpis.checkedInGuestsCount} check-in
               </div>
-            </div>
+            </button>
 
-            <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('providers')}
+              className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+            >
               <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                <span>Budget engagé / alloué</span>
-                <Wallet className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              </div>
-              <div className="font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100 truncate">
-                {formatFcfa(kpis.committedBudgetFcfa)}
-              </div>
-              <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-                Alloué : {formatFcfa(kpis.totalBudgetFcfa)} · Payé : {formatFcfa(kpis.paidBudgetFcfa)}
-              </div>
-            </div>
-
-            <div className="p-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-2">
-              <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                <span>Devis, Offres & Commandes</span>
+                <span>Devis &amp; Commandes</span>
                 <FileCheck2 className="w-4 h-4 text-purple-600 dark:text-purple-400" />
               </div>
-              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
                 {kpis.confirmedOrdersCount} confirmée(s)
               </div>
-              <div className="text-xs text-amber-700 dark:text-amber-400 tabular-nums">
-                {kpis.pendingQuotesCount} dossier(s) actif(s)
-                {(kpis.pendingValidationOffersCount || 0) > 0
-                  ? ` · ${kpis.pendingValidationOffersCount} offre(s) à publier`
-                  : ''}
+              <div className="text-xs text-gray-500 dark:text-gray-400 tabular-nums mt-1">
+                {kpis.pendingQuotesCount} dossier(s) en attente
               </div>
-            </div>
+            </button>
           </div>
 
           {/* Actionable Alerts for Offer Validation & Vitrine Quote Dispatch */}
@@ -1156,7 +1357,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
 
           {/* Active Event Operational Cockpit + Quick Actions */}
           {selectedEvent ? (
-            <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-6 space-y-5">
+            <div className="border border-white bg-white dark:bg-gray-900 rounded-xl p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1.5 max-w-2xl">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
@@ -1181,17 +1382,24 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                   <p className="text-xs text-gray-600 dark:text-gray-400 leading-relaxed">
                     {selectedEvent.description}
                   </p>
+                  {selectedEvent.closureNotes && (
+                    <p className="text-[11px] text-purple-700 dark:text-purple-300">
+                      Bilan clôture : {selectedEvent.closureNotes}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleAdvanceEventStatus(selectedEvent)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-800 dark:text-gray-200 whitespace-nowrap"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-500" />
-                    Passer statut suivant
-                  </button>
+                  {selectedEvent.status !== 'ARCHIVE' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAdvanceEventStatus(selectedEvent)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-800 dark:text-gray-200 whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-amber-500" />
+                      Passer statut suivant
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openEditEventModal(selectedEvent)}
@@ -1200,6 +1408,32 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                     <Edit3 className="w-3.5 h-3.5" />
                     Modifier événement
                   </button>
+                  {selectedEvent.status === 'ARCHIVE' ? (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() =>
+                        void handleCloseArchiveAction('UNARCHIVE', {
+                          kind: 'EVENT',
+                          item: selectedEvent,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
+                    >
+                      <ArchiveRestore className="w-3.5 h-3.5" />
+                      Désarchiver
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => openCloseArchiveEvent(selectedEvent)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 hover:bg-purple-100 text-xs font-semibold text-purple-800 dark:text-purple-200 whitespace-nowrap"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      Clôturer / Archiver
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setGuestModalOpen(true)}
@@ -1211,40 +1445,8 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                 </div>
               </div>
 
-              {/* 4 Operational Progress Bars + Quick Jump Buttons */}
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-3 border-t border-gray-100 dark:border-gray-800">
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-500 dark:text-gray-400">Checklist logistique</span>
-                    <span className="font-mono tabular-nums font-semibold">
-                      {selectedEvent.checklistDoneCount}/{selectedEvent.checklistTotalCount}
-                    </span>
-                  </div>
-                  <div className="h-2 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-600 rounded-full"
-                      style={{
-                        width: `${
-                          selectedEvent.checklistTotalCount > 0
-                            ? Math.round(
-                                (selectedEvent.checklistDoneCount /
-                                  selectedEvent.checklistTotalCount) *
-                                  100,
-                              )
-                            : 0
-                        }%`,
-                      }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('operations')}
-                    className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline"
-                  >
-                    Gérer la checklist →
-                  </button>
-                </div>
-
+              {/* Operational Progress & Quick Jump Actions */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-gray-100 dark:border-gray-800">
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-xs">
                     <span className="text-gray-500 dark:text-gray-400">Check-in invités</span>
@@ -1275,63 +1477,15 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                   </button>
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-500 dark:text-gray-400">Budget engagé</span>
-                    <span className="font-mono tabular-nums font-semibold">
-                      {selectedEvent.budgetFcfa > 0
-                        ? `${Math.min(
-                            100,
-                            Math.round(
-                              (selectedEvent.committedBudgetFcfa / selectedEvent.budgetFcfa) * 100,
-                            ),
-                          )}%`
-                        : '0%'}
-                    </span>
-                  </div>
-                  <div className="h-2 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-amber-500 rounded-full"
-                      style={{
-                        width: `${
-                          selectedEvent.budgetFcfa > 0
-                            ? Math.min(
-                                100,
-                                Math.round(
-                                  (selectedEvent.committedBudgetFcfa / selectedEvent.budgetFcfa) *
-                                    100,
-                                ),
-                              )
-                            : 0
-                        }%`,
-                      }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('operations')}
-                    className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline"
-                  >
-                    Détail des postes FCFA →
-                  </button>
-                </div>
-
                 <div className="flex flex-col justify-between gap-2">
                   <div className="text-xs text-gray-500 dark:text-gray-400">
-                    Conducteur & Prestataires
+                    Prestataires &amp; Devis
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => setActiveTab('operations')}
-                      className="px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800"
-                    >
-                      Conducteur ({selectedEvent.runOfShow.length})
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setActiveTab('providers')}
-                      className="px-2.5 py-1.5 rounded-lg bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 text-xs font-semibold"
+                      className="px-3 py-1.5 rounded-lg bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 text-xs font-semibold"
                     >
                       Solliciter prestataire
                     </button>
@@ -1355,20 +1509,31 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
             </div>
           )}
 
-          {/* Analytics Row (Recharts) + Live Quotes Awaiting Decision */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
-                    Budget alloué vs engagé & payé (Millions FCFA)
-                  </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Comparatif en temps réel de l’exécution financière par événement
-                  </p>
-                </div>
+          {/* Actionable Pending Quotes + Optional Financial Chart Toggle */}
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setShowOverviewChart((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition"
+            >
+              <TrendingUp className="w-3.5 h-3.5 text-amber-600" />
+              {showOverviewChart
+                ? 'Masquer le graphique budgétaire'
+                : 'Afficher l’analyse budgétaire par événement'}
+            </button>
+          </div>
+
+          {showOverviewChart && (
+            <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-5 space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
+                  Budget alloué vs engagé &amp; payé (Millions FCFA)
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Comparatif en temps réel de l’exécution financière par événement
+                </p>
               </div>
-              <div className="h-64 w-full">
+              <div className="h-60 w-full">
                 {budgetChartData.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-xs text-gray-400">
                     Aucune donnée budgétaire disponible.
@@ -1395,8 +1560,9 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                 )}
               </div>
             </div>
+          )}
 
-            <div className="lg:col-span-5 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 space-y-4">
+          <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">
@@ -1459,13 +1625,39 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                               <span className="font-mono tabular-nums font-semibold text-gray-800 dark:text-gray-200">
                                 {formatFcfa(displayAmount)}
                               </span>
-                              {reqItem.stage === 'DEVIS_FINAL_CLIENT' &&
-                                typeof reqItem.commissionRatePercent === 'number' && (
-                                  <span className="ml-1 text-purple-700 dark:text-purple-300">
-                                    (dont +{reqItem.commissionRatePercent}% comm. sur {formatFcfa(providerBase)})
-                                  </span>
-                                )}
+                                {reqItem.stage === 'DEVIS_FINAL_CLIENT' &&
+                                  typeof reqItem.commissionRatePercent === 'number' && (
+                                    <span className="ml-1 text-purple-700 dark:text-purple-300">
+                                      (comm. {reqItem.commissionRatePercent}%
+                                      {reqItem.extraFeesFcfa ? ` + frais ${formatFcfa(reqItem.extraFeesFcfa)}` : ''}
+                                      {reqItem.taxRatePercent ? ` + taxes ${reqItem.taxRatePercent}%` : ''} sur {formatFcfa(providerBase)})
+                                    </span>
+                                  )}
                             </div>
+                            {reqItem.clientConfirmedAt && (
+                              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <Mail className="w-3 h-3 shrink-0" />
+                                <span>
+                                  Mail + lien acompte envoyé le {formatArrivalDateTime(reqItem.clientConfirmedAt)}
+                                </span>
+                                {reqItem.depositPaymentToken && (
+                                  <Link
+                                    to={`/paiement-acompte?token=${encodeURIComponent(reqItem.depositPaymentToken)}`}
+                                    className="underline font-semibold text-blue-700 dark:text-blue-300"
+                                  >
+                                    Lien acompte
+                                  </Link>
+                                )}
+                              </div>
+                            )}
+                            {reqItem.clientReplyAt && reqItem.clientConfirmationReply && (
+                              <div className="text-[11px] text-blue-700 dark:text-blue-300 mt-0.5 flex items-center gap-1">
+                                <MessageSquareReply className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
+                                  Réponse client : « {reqItem.clientConfirmationReply} »
+                                </span>
+                              </div>
+                            )}
                           </div>
                           {(reqItem.finalQuoteNumber || reqItem.quoteNumber || reqItem.requestReference) && (
                             <span className="font-mono text-[10px] text-gray-500 shrink-0">
@@ -1475,6 +1667,20 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {reqItem.stage !== 'REFUSEE' && (
+                            <button
+                              type="button"
+                              onClick={() => openConfirmClientModal(reqItem)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold border ${
+                                reqItem.clientConfirmedAt
+                                  ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
+                              }`}
+                            >
+                              <Mail className="w-3 h-3" />
+                              {reqItem.clientConfirmedAt ? 'Mail envoyé ✓ · Renvoyer' : 'Envoyer mail'}
+                            </button>
+                          )}
                           {reqItem.stage === 'RECUE_ORGANISATEUR' && (
                             <button
                               type="button"
@@ -1551,6 +1757,68 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                               </button>
                             </>
                           )}
+                        {reqItem.stage === 'COMMANDE_CONFIRMEE' && (() => {
+                          const reqDep =
+                            reqItem.depositRequiredFcfa ??
+                            Math.round((reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0) * 0.5);
+                          const paidDep = reqItem.depositPaidFcfa || 0;
+                          const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                          return (
+                            <button
+                              type="button"
+                              disabled={busyAction || !isDepPaid}
+                              title={
+                                isDepPaid
+                                  ? 'Démarrer la prestation'
+                                  : `Bloqué : acompte 50% (${formatFcfa(reqDep)}) non réglé`
+                              }
+                              onClick={() => void handleStartProviderRequest(reqItem)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold ${
+                                isDepPaid
+                                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                  : 'bg-gray-100 dark:bg-gray-800 text-gray-400 cursor-not-allowed'
+                              }`}
+                            >
+                              {isDepPaid ? <Play className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                              Démarrer
+                            </button>
+                          );
+                        })()}
+                        {['COMMANDE_CONFIRMEE', 'EN_COURS', 'FACTURE_EMISE', 'PAYEE'].includes(
+                          reqItem.stage,
+                        ) &&
+                          (reqItem.triPartyChannelId ? (
+                            <button
+                              type="button"
+                              onClick={() => setTriPartyModalChannelId(reqItem.triPartyChannelId!)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold"
+                            >
+                              <Users className="w-3 h-3" />
+                              Canal tripartite ✓
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={
+                                busyAction ||
+                                ((reqItem.depositRequiredFcfa ??
+                                  Math.round(
+                                    (reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0) * 0.5,
+                                  )) > 0 &&
+                                  (reqItem.depositPaidFcfa || 0) <
+                                    (reqItem.depositRequiredFcfa ??
+                                      Math.round(
+                                        (reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0) *
+                                          0.5,
+                                      )))
+                              }
+                              onClick={() => void handleCreateTriPartyChannel(reqItem)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold disabled:opacity-50"
+                            >
+                              <Users className="w-3 h-3" />
+                              Créer canal tripartite
+                            </button>
+                          ))}
                         {reqItem.stage === 'FACTURE_EMISE' && (
                           <button
                             type="button"
@@ -1589,7 +1857,6 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                 </div>
               )}
             </div>
-          </div>
         </div>
       )}
 
@@ -1609,13 +1876,15 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                 />
               </div>
 
-              <div className="flex items-center gap-1 p-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+              <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
                 {(
                   [
-                    { id: 'ALL', label: 'Tous' },
+                    { id: 'ALL', label: 'Actifs' },
                     { id: 'PLANIFIE', label: 'Planifiés' },
                     { id: 'EN_COURS', label: 'En cours' },
                     { id: 'TERMINE', label: 'Terminés' },
+                    { id: 'CLOTURE', label: `Clôturés (${events.filter((e) => e.status === 'CLOTURE').length})` },
+                    { id: 'ARCHIVE', label: `Archives (${events.filter((e) => e.status === 'ARCHIVE').length})` },
                   ] as const
                 ).map((st) => (
                   <button
@@ -1664,7 +1933,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
 
           {eventsLayout === 'calendar' ? (
             <CalendarView
-              events={events}
+              events={events.filter((e) => e.status !== 'ARCHIVE')}
               programs={[]}
               defaultFilter="events"
               canRescheduleEvent={true}
@@ -1765,13 +2034,41 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                           <Edit3 className="w-3 h-3" />
                           Modifier
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleAdvanceEventStatus(ev)}
-                          className="px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800"
-                        >
-                          Statut suivant
-                        </button>
+                        {ev.status !== 'ARCHIVE' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleAdvanceEventStatus(ev)}
+                            className="px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800"
+                          >
+                            Statut suivant
+                          </button>
+                        )}
+                        {ev.status === 'ARCHIVE' ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() =>
+                              void handleCloseArchiveAction('UNARCHIVE', {
+                                kind: 'EVENT',
+                                item: ev,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"
+                          >
+                            <ArchiveRestore className="w-3 h-3" />
+                            Désarchiver
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => openCloseArchiveEvent(ev)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/30 text-purple-800 dark:text-purple-200 text-xs font-semibold"
+                          >
+                            <Archive className="w-3 h-3" />
+                            Clôturer / Archiver
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -2020,399 +2317,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
         </div>
       )}
 
-      {/* TAB 4: BUDGET, CHECKLIST & CONDUCTEUR JOUR-J */}
-      {activeTab === 'operations' && (
-        <div className="space-y-6">
-          {!selectedEvent ? (
-            <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-10 text-center text-xs text-gray-500">
-              Sélectionnez ou créez un événement pour gérer son budget, sa checklist et son conducteur.
-            </div>
-          ) : (
-            <>
-              {/* 1. Budget Panel */}
-              <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
-                      Suivi Budgétaire — {selectedEvent.title}
-                    </h3>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 font-mono tabular-nums mt-0.5">
-                      Enveloppe : {formatFcfa(selectedEvent.budgetFcfa)} · Engagé :{' '}
-                      {formatFcfa(selectedEvent.committedBudgetFcfa)} · Payé :{' '}
-                      {formatFcfa(selectedEvent.paidBudgetFcfa)}
-                    </p>
-                  </div>
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!newBudgetLabel.trim()) return;
-                    void mutateOverview(
-                      `/api/organizer/events/${selectedEvent.id}/budget`,
-                      'POST',
-                      {
-                        label: newBudgetLabel.trim(),
-                        category: newBudgetCategory,
-                        vendorName: newBudgetVendor.trim(),
-                        estimatedFcfa: Number(newBudgetEstimated) || 0,
-                        committedFcfa: Number(newBudgetCommitted) || 0,
-                        paidFcfa: Number(newBudgetPaid) || 0,
-                      },
-                      'Poste budgétaire ajouté.',
-                    ).then((ok) => {
-                      if (ok) {
-                        setNewBudgetLabel('');
-                        setNewBudgetVendor('');
-                      }
-                    });
-                  }}
-                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 p-3.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/60"
-                >
-                  <input
-                    type="text"
-                    required
-                    value={newBudgetLabel}
-                    onChange={(e) => setNewBudgetLabel(e.target.value)}
-                    placeholder="Intitulé du poste (ex. Sonorisation)"
-                    className="lg:col-span-2 px-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-lg"
-                  />
-                  <input
-                    type="text"
-                    value={newBudgetVendor}
-                    onChange={(e) => setNewBudgetVendor(e.target.value)}
-                    placeholder="Prestataire / Fournisseur"
-                    className="px-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-lg"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={newBudgetCommitted}
-                    onChange={(e) => setNewBudgetCommitted(Number(e.target.value))}
-                    placeholder="Engagé FCFA"
-                    className="px-3 py-2 text-xs font-mono border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-lg"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={newBudgetPaid}
-                    onChange={(e) => setNewBudgetPaid(Number(e.target.value))}
-                    placeholder="Payé FCFA"
-                    className="px-3 py-2 text-xs font-mono border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-lg"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold inline-flex items-center justify-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Ajouter poste
-                  </button>
-                </form>
-
-                <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-xl">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800 text-gray-500 dark:text-gray-400">
-                      <tr>
-                        <th className="py-2.5 px-4 font-semibold">Poste de dépense</th>
-                        <th className="py-2.5 px-4 font-semibold">Prestataire</th>
-                        <th className="py-2.5 px-4 font-semibold text-right">Prévu</th>
-                        <th className="py-2.5 px-4 font-semibold text-right">Engagé</th>
-                        <th className="py-2.5 px-4 font-semibold text-right">Payé</th>
-                        <th className="py-2.5 px-4 font-semibold text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                      {selectedEvent.budgetLines.map((line) => (
-                        <tr key={line.id}>
-                          <td className="py-2.5 px-4">
-                            <div className="font-semibold text-gray-900 dark:text-gray-100">
-                              {line.label}
-                            </div>
-                            <div className="text-[11px] text-gray-500">{line.category}</div>
-                          </td>
-                          <td className="py-2.5 px-4 text-gray-600 dark:text-gray-400">
-                            {line.vendorName || 'Interne'}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                            {formatFcfa(line.estimatedFcfa)}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold">
-                            {formatFcfa(line.committedFcfa)}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
-                            {formatFcfa(line.paidFcfa)}
-                          </td>
-                          <td className="py-2.5 px-4 text-right">
-                            <div className="inline-flex items-center gap-1.5">
-                              {line.paidFcfa < line.committedFcfa && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void mutateOverview(
-                                      `/api/organizer/events/${selectedEvent.id}/budget/${line.id}`,
-                                      'PATCH',
-                                      { paidFcfa: line.committedFcfa },
-                                      `Poste « ${line.label} » soldé.`,
-                                    )
-                                  }
-                                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
-                                >
-                                  Solder 100%
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void mutateOverview(
-                                    `/api/organizer/events/${selectedEvent.id}/budget/${line.id}`,
-                                    'DELETE',
-                                    undefined,
-                                    'Ligne budgétaire supprimée.',
-                                  )
-                                }
-                                className="p-1.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* 2. Checklist + Run-of-Show Split */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Checklist */}
-                <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-6 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
-                      Checklist Logistique ({selectedEvent.checklistDoneCount}/
-                      {selectedEvent.checklistTotalCount})
-                    </h3>
-                  </div>
-
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!newTaskLabel.trim()) return;
-                      void mutateOverview(
-                        `/api/organizer/events/${selectedEvent.id}/checklist`,
-                        'POST',
-                        {
-                          label: newTaskLabel.trim(),
-                          category: newTaskCategory,
-                          assignee: newTaskAssignee,
-                          dueDate: newTaskDueDate,
-                        },
-                        'Tâche logistique ajoutée.',
-                      ).then((ok) => {
-                        if (ok) setNewTaskLabel('');
-                      });
-                    }}
-                    className="flex flex-wrap gap-2"
-                  >
-                    <input
-                      type="text"
-                      required
-                      value={newTaskLabel}
-                      onChange={(e) => setNewTaskLabel(e.target.value)}
-                      placeholder="Nouvelle tâche préparatoire…"
-                      className="flex-1 min-w-[180px] px-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded-lg"
-                    />
-                    <input
-                      type="text"
-                      value={newTaskCategory}
-                      onChange={(e) => setNewTaskCategory(e.target.value)}
-                      placeholder="Pôle"
-                      className="w-28 px-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded-lg"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3.5 py-2 rounded-lg bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 text-xs font-bold inline-flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Ajouter
-                    </button>
-                  </form>
-
-                  <div className="divide-y divide-gray-100 dark:divide-gray-800 border border-gray-200 dark:border-gray-800 rounded-xl">
-                    {selectedEvent.checklist.map((item) => (
-                      <div
-                        key={item.id}
-                        className="p-3 flex items-start justify-between gap-3 hover:bg-gray-50/70 dark:hover:bg-gray-950/60"
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void mutateOverview(
-                              `/api/organizer/events/${selectedEvent.id}/checklist/${item.id}`,
-                              'PATCH',
-                            )
-                          }
-                          className="flex items-start gap-2.5 text-left flex-1 min-w-0"
-                        >
-                          {item.done ? (
-                            <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                          ) : (
-                            <Square className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" />
-                          )}
-                          <div className="min-w-0">
-                            <div
-                              className={`text-xs font-medium ${
-                                item.done
-                                  ? 'line-through text-gray-400'
-                                  : 'text-gray-900 dark:text-gray-100'
-                              }`}
-                            >
-                              {item.label}
-                            </div>
-                            <div className="text-[11px] text-gray-500 dark:text-gray-400 font-mono mt-0.5">
-                              {item.category} · {item.assignee} · {item.dueDate}
-                            </div>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void mutateOverview(
-                              `/api/organizer/events/${selectedEvent.id}/checklist/${item.id}`,
-                              'DELETE',
-                            )
-                          }
-                          className="p-1 text-gray-400 hover:text-rose-600 shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Run of Show */}
-                <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-6 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
-                      Conducteur Jour-J ({selectedEvent.runOfShow.length} séquences)
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800 no-print"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      Imprimer
-                    </button>
-                  </div>
-
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!newSlotTitle.trim()) return;
-                      void mutateOverview(
-                        `/api/organizer/events/${selectedEvent.id}/program`,
-                        'POST',
-                        {
-                          timeSlot: newSlotTime.trim(),
-                          title: newSlotTitle.trim(),
-                          owner: newSlotOwner.trim(),
-                          locationZone: newSlotZone.trim(),
-                        },
-                        'Séquence ajoutée au conducteur.',
-                      ).then((ok) => {
-                        if (ok) setNewSlotTitle('');
-                      });
-                    }}
-                    className="grid grid-cols-1 sm:grid-cols-4 gap-2 no-print"
-                  >
-                    <input
-                      type="text"
-                      value={newSlotTime}
-                      onChange={(e) => setNewSlotTime(e.target.value)}
-                      placeholder="14:30 - 16:00"
-                      className="px-3 py-2 text-xs font-mono border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded-lg"
-                    />
-                    <input
-                      type="text"
-                      required
-                      value={newSlotTitle}
-                      onChange={(e) => setNewSlotTitle(e.target.value)}
-                      placeholder="Titre de la séquence…"
-                      className="sm:col-span-2 px-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded-lg"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold inline-flex items-center justify-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Ajouter
-                    </button>
-                  </form>
-
-                  <div className="divide-y divide-gray-100 dark:divide-gray-800 border border-gray-200 dark:border-gray-800 rounded-xl">
-                    {selectedEvent.runOfShow.map((slot) => {
-                      const sm = SLOT_STATUS_META[slot.status];
-                      return (
-                        <div
-                          key={slot.id}
-                          className="p-3 flex flex-wrap items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 text-xs">
-                              <span className="font-mono tabular-nums font-bold text-gray-900 dark:text-gray-100">
-                                {slot.timeSlot}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span className={sm.textClass}>{sm.label}</span>
-                            </div>
-                            <div className="text-xs font-semibold text-gray-800 dark:text-gray-200 mt-0.5">
-                              {slot.title}
-                            </div>
-                            <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                              {slot.owner} · {slot.locationZone}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 no-print">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void mutateOverview(
-                                  `/api/organizer/events/${selectedEvent.id}/program/${slot.id}`,
-                                  'PATCH',
-                                )
-                              }
-                              className="px-2.5 py-1 rounded border border-gray-200 dark:border-gray-700 text-[11px] font-semibold hover:bg-gray-50 dark:hover:bg-gray-800"
-                            >
-                              Avancer statut
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void mutateOverview(
-                                  `/api/organizer/events/${selectedEvent.id}/program/${slot.id}`,
-                                  'DELETE',
-                                )
-                              }
-                              className="p-1 text-gray-400 hover:text-rose-600"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* TAB 5: PRESTATAIRES, DEVIS & VALIDATION VITRINE */}
+      {/* TAB 4: PRESTATAIRES, DEVIS & VALIDATION VITRINE */}
       {activeTab === 'providers' && (
         <div className="space-y-6">
           {/* 1. PREMIÈRE POSITION : Demandes Clients, Devis Prestataires & Commission (triés par ordre d'arrivée) */}
@@ -2465,7 +2370,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
             <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
               {(
                 [
-                  { id: 'ALL', label: `Tous (${quoteStageCounts.all})` },
+                  { id: 'ALL', label: `Actifs (${quoteStageCounts.all})` },
                   {
                     id: 'RECUE_ORGANISATEUR',
                     label: `À transmettre (${quoteStageCounts.toForward})`,
@@ -2485,6 +2390,10 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                   {
                     id: 'COMMANDE_CONFIRMEE',
                     label: `Confirmées (${quoteStageCounts.confirmedOrPaid})`,
+                  },
+                  {
+                    id: 'ARCHIVED',
+                    label: `Archives (${quoteStageCounts.archived})`,
                   },
                 ] as const
               ).map((tab) => (
@@ -2530,7 +2439,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                     <select
                       value={quoteStageFilter}
                       onChange={(e) =>
-                        setQuoteStageFilter(e.target.value as 'ALL' | ProviderRequestStage)
+                        setQuoteStageFilter(e.target.value as 'ALL' | 'ARCHIVED' | ProviderRequestStage)
                       }
                       className="w-full px-3 py-2 text-xs font-semibold border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-lg"
                     >
@@ -2692,7 +2601,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                   return (
                     <div
                       key={reqItem.id}
-                      className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-4 ${
+                      className={`p-4 rounded-xl border space-y-3 ${
                         reqItem.stage === 'RECUE_ORGANISATEUR'
                           ? 'border-blue-300 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/20'
                           : reqItem.stage === 'DEVIS_ENVOYE'
@@ -2700,6 +2609,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                           : 'border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-950/60'
                       }`}
                     >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="space-y-1.5 min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                           <span className="font-semibold text-gray-900 dark:text-gray-100">
@@ -2761,6 +2671,38 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                           {reqItem.clientPhone ? ` · ${reqItem.clientPhone}` : ''} · {reqItem.eventLocation} ·{' '}
                           <span className="font-mono tabular-nums">{reqItem.guestCount} invités</span>
                         </div>
+                        {reqItem.clientConfirmedAt && (
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 flex flex-wrap items-center gap-2">
+                            <Mail className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Mail de confirmation + lien acompte envoyé le {formatArrivalDateTime(reqItem.clientConfirmedAt)}
+                              {reqItem.clientConfirmedByName ? ` par ${reqItem.clientConfirmedByName}` : ''}
+                            </span>
+                            {reqItem.depositPaymentToken && (
+                              <Link
+                                to={`/paiement-acompte?token=${encodeURIComponent(reqItem.depositPaymentToken)}`}
+                                className="inline-flex items-center gap-1 font-semibold text-blue-700 dark:text-blue-300 hover:underline"
+                              >
+                                <Link2 className="w-3 h-3" />
+                                Ouvrir lien acompte
+                              </Link>
+                            )}
+                          </div>
+                        )}
+                        {reqItem.clientReplyAt && reqItem.clientConfirmationReply && (
+                          <div className="p-2.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/25 text-[11px] text-blue-900 dark:text-blue-200 space-y-0.5">
+                            <div className="font-bold flex items-center gap-1.5">
+                              <MessageSquareReply className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                              <span>
+                                Réponse client reçue le {formatArrivalDateTime(reqItem.clientReplyAt)}
+                                {reqItem.clientReplyEmail ? ` (${reqItem.clientReplyEmail})` : ''}
+                              </span>
+                            </div>
+                            <div className="italic text-blue-800 dark:text-blue-300">
+                              « {reqItem.clientConfirmationReply} »
+                            </div>
+                          </div>
+                        )}
                         {reqItem.quoteItems && reqItem.quoteItems.length > 0 && (
                           <div className="text-[11px] text-gray-500 dark:text-gray-400 font-mono tabular-nums">
                             {reqItem.quoteItems.length} poste(s) chiffré(s) par le prestataire · Total prestataire :{' '}
@@ -2769,7 +2711,10 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                               <>
                                 {' '}
                                 · Commission {reqItem.commissionRatePercent}% (+
-                                {formatFcfa(reqItem.commissionAmountFcfa || 0)}) · Total client :{' '}
+                                {formatFcfa(reqItem.commissionAmountFcfa || 0)})
+                                {reqItem.extraFeesFcfa ? ` · Frais (+${formatFcfa(reqItem.extraFeesFcfa)})` : ''}
+                                {reqItem.taxRatePercent ? ` · Taxes ${reqItem.taxRatePercent}% (+${formatFcfa(reqItem.taxAmountFcfa || 0)})` : ''}
+                                {' '}· Total client :{' '}
                                 <strong className="text-purple-700 dark:text-purple-300">
                                   {formatFcfa(reqItem.finalClientTotalFcfa || reqItem.amountFcfa)}
                                 </strong>
@@ -2777,19 +2722,89 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                             )}
                           </div>
                         )}
+                        {(() => {
+                          const totalClient = reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0;
+                          const reqDep = reqItem.depositRequiredFcfa ?? Math.round(totalClient * 0.5);
+                          const paidDep = reqItem.depositPaidFcfa || 0;
+                          const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                          const showDepositFlow =
+                            [
+                              'DEVIS_FINAL_CLIENT',
+                              'COMMANDE_CONFIRMEE',
+                              'EN_COURS',
+                              'FACTURE_EMISE',
+                              'PAYEE',
+                            ].includes(reqItem.stage) ||
+                            Boolean(reqItem.confirmationEmailsSent?.length) ||
+                            paidDep > 0;
+                          if (!showDepositFlow || reqDep <= 0) {
+                            return null;
+                          }
+                          return (
+                            <div className="space-y-1">
+                              <div
+                                className={`text-[11px] flex flex-wrap items-center gap-2 font-medium ${
+                                  isDepPaid
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                {isDepPaid ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {isDepPaid
+                                    ? `Acompte réglé (${formatFcfa(paidDep)}) — Création des accès portail, démarrage & canal tripartite débloqués`
+                                    : `Acompte en attente : ${formatFcfa(reqDep)} requis (reçu : ${formatFcfa(paidDep)}) avant création des accès portail & démarrage`}
+                                </span>
+                              </div>
+                              {reqItem.clientAccessSentAt && (
+                                <div className="text-[11px] text-indigo-700 dark:text-indigo-300 flex flex-wrap items-center gap-1.5 font-medium">
+                                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    Accès Portail Client créés ({reqItem.clientPortalLogin || reqItem.clientEmail}) le {formatArrivalDateTime(reqItem.clientAccessSentAt)}
+                                    {reqItem.clientAccessSentByName ? ` par ${reqItem.clientAccessSentByName}` : ''}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <div className="text-right mr-2">
+                        <div className="shrink-0 text-left sm:text-right">
                           <div className="font-mono tabular-nums text-sm font-bold text-gray-900 dark:text-gray-100">
                             {formatFcfa(reqItem.finalClientTotalFcfa || reqItem.amountFcfa)}
                           </div>
                           {hasCommission && (
                             <div className="text-[11px] font-mono tabular-nums text-purple-700 dark:text-purple-300">
-                              +{reqItem.commissionRatePercent}% commission incl.
+                              +{reqItem.commissionRatePercent}% comm.
+                              {reqItem.taxRatePercent ? ` · TVA ${reqItem.taxRatePercent}%` : ''}
+                              {reqItem.extraFeesFcfa ? ` · Frais incl.` : ''}
                             </div>
                           )}
                         </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-gray-200/70 dark:border-gray-800">
+
+                        {reqItem.stage !== 'REFUSEE' && (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => openConfirmClientModal(reqItem)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                              reqItem.clientConfirmedAt
+                                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                                : 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
+                            }`}
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            {reqItem.clientConfirmedAt ? 'Mail envoyé ✓ · Renvoyer' : 'Envoyer mail'}
+                          </button>
+                        )}
 
                         {reqItem.stage === 'RECUE_ORGANISATEUR' && (
                           <button
@@ -2812,7 +2827,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold"
                             >
                               <Percent className="w-3.5 h-3.5" />
-                              Appliquer commission (%) &amp; Devis final client
+                              Commission, Taxes &amp; Devis final
                             </button>
                             <button
                               type="button"
@@ -2852,6 +2867,15 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                           <>
                             <button
                               type="button"
+                              disabled={busyAction}
+                              onClick={() => openFinalizeModal(reqItem)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-semibold hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                            >
+                              <Percent className="w-3.5 h-3.5" />
+                              Ajuster devis
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setFinalQuotePreviewReq(reqItem)}
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 text-xs font-semibold hover:bg-purple-50 dark:hover:bg-purple-950/30"
                             >
@@ -2885,6 +2909,164 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                           </>
                         )}
 
+                        {reqItem.stage === 'COMMANDE_CONFIRMEE' && (() => {
+                          const totalClient = reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0;
+                          const reqDep = reqItem.depositRequiredFcfa ?? Math.round(totalClient * 0.5);
+                          const paidDep = reqItem.depositPaidFcfa || 0;
+                          const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                          return (
+                            <button
+                              type="button"
+                              disabled={busyAction || !isDepPaid}
+                              title={
+                                isDepPaid
+                                  ? 'Démarrer la prestation'
+                                  : `Bloqué : acompte de 50% (${formatFcfa(reqDep)}) requis avant démarrage`
+                              }
+                              onClick={() => void handleStartProviderRequest(reqItem)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                                isDepPaid
+                                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                  : 'bg-gray-100 dark:bg-gray-800 text-gray-500 border border-gray-200 dark:border-gray-700 cursor-not-allowed'
+                              }`}
+                            >
+                              {isDepPaid ? (
+                                <Play className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                              {isDepPaid ? 'Démarrer la prestation' : 'Démarrer (acompte 50% requis)'}
+                            </button>
+                          );
+                        })()}
+
+                        {['COMMANDE_CONFIRMEE', 'EN_COURS', 'FACTURE_EMISE', 'PAYEE'].includes(
+                          reqItem.stage,
+                        ) && (() => {
+                          const totalClient = reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0;
+                          const reqDep = reqItem.depositRequiredFcfa ?? Math.round(totalClient * 0.5);
+                          const paidDep = reqItem.depositPaidFcfa || 0;
+                          const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                          if (reqItem.triPartyChannelId) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setTriPartyModalChannelId(reqItem.triPartyChannelId!)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100"
+                              >
+                                <Users className="w-3.5 h-3.5" />
+                                Canal tripartite ouvert ✓
+                              </button>
+                            );
+                          }
+                          return (
+                            <button
+                              type="button"
+                              disabled={busyAction || !isDepPaid}
+                              title={
+                                isDepPaid
+                                  ? 'Créer le canal Client · Responsable · Prestataire'
+                                  : 'Disponible après paiement de l’acompte 50% par le client'
+                              }
+                              onClick={() => void handleCreateTriPartyChannel(reqItem)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                                isDepPaid
+                                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  : 'border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-500 cursor-not-allowed'
+                              }`}
+                            >
+                              {isDepPaid ? (
+                                <Users className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                              Créer canal Client · Resp. · Prestataire
+                            </button>
+                          );
+                        })()}
+
+                        {(
+                          [
+                            'DEVIS_FINAL_CLIENT',
+                            'COMMANDE_CONFIRMEE',
+                            'EN_COURS',
+                            'FACTURE_EMISE',
+                            'PAYEE',
+                          ].includes(reqItem.stage) ||
+                          Boolean(reqItem.confirmationEmailsSent?.length) ||
+                          (reqItem.depositPaidFcfa || 0) > 0
+                        ) && (() => {
+                          const totalClient = reqItem.finalClientTotalFcfa || reqItem.amountFcfa || 0;
+                          const reqDep = reqItem.depositRequiredFcfa ?? Math.round(totalClient * 0.5);
+                          const paidDep = reqItem.depositPaidFcfa || 0;
+                          const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                          return (
+                            <>
+                              {!isDepPaid && reqDep > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={busyAction}
+                                  onClick={() =>
+                                    setDepositTarget({
+                                      sourceKind: 'EVENT',
+                                      sourceId: reqItem.id,
+                                      reference: reqItem.finalQuoteNumber || reqItem.requestReference || reqItem.id,
+                                      title: reqItem.offerTitle,
+                                      clientName: reqItem.clientName,
+                                      companyName: reqItem.clientCompany || reqItem.clientName,
+                                      totalClientTtcFcfa: totalClient,
+                                      depositRequiredFcfa: reqDep,
+                                      depositPaidFcfa: paidDep,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-gray-950 text-xs font-bold"
+                                >
+                                  <CreditCard className="w-3.5 h-3.5" />
+                                  Enregistrer acompte 50%
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busyAction || !isDepPaid}
+                                title={
+                                  isDepPaid
+                                    ? 'Créer manuellement et envoyer les accès Portail Client'
+                                    : `Bloqué : enregistrez d’abord le paiement de l’acompte (${formatFcfa(reqDep)})`
+                                }
+                                onClick={() =>
+                                  setManualAccessTarget({
+                                    sourceType: 'EVENT',
+                                    sourceId: reqItem.id,
+                                    clientName: reqItem.clientName,
+                                    companyName: reqItem.clientCompany || reqItem.clientName,
+                                    defaultEmail: reqItem.clientPortalLogin || reqItem.clientEmail,
+                                    phone: reqItem.clientPhone,
+                                    quoteNumber: reqItem.finalQuoteNumber || reqItem.quoteNumber || reqItem.requestReference || reqItem.id,
+                                    requestRef: reqItem.requestReference || reqItem.id,
+                                    offerTitle: reqItem.offerTitle,
+                                    amountFcfa: totalClient,
+                                    depositPaidFcfa: paidDep,
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                                  !isDepPaid
+                                    ? 'border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-500 cursor-not-allowed'
+                                    : reqItem.clientAccessSentAt
+                                      ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100'
+                                      : 'border-indigo-600 bg-indigo-600 hover:bg-indigo-700 text-white'
+                                }`}
+                              >
+                                {isDepPaid ? <KeyRound className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                                {!isDepPaid
+                                  ? 'Accès Portail (acompte requis)'
+                                  : reqItem.clientAccessSentAt
+                                    ? 'Accès envoyés ✓ · Renvoyer'
+                                    : 'Créer & envoyer accès Portail'}
+                              </button>
+                            </>
+                          );
+                        })()}
+
                         {reqItem.stage === 'FACTURE_EMISE' && (
                           <button
                             type="button"
@@ -2903,6 +3085,35 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                             Marquer payée
                           </button>
                         )}
+
+                        {reqItem.isArchived ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() =>
+                              void handleCloseArchiveAction('UNARCHIVE', {
+                                kind: 'REQUEST',
+                                item: reqItem,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"
+                          >
+                            <ArchiveRestore className="w-3.5 h-3.5" />
+                            Désarchiver
+                          </button>
+                        ) : ['COMMANDE_CONFIRMEE', 'EN_COURS', 'FACTURE_EMISE', 'PAYEE'].includes(
+                            reqItem.stage,
+                          ) ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => openCloseArchiveRequest(reqItem)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 text-purple-800 dark:text-purple-200 text-xs font-semibold"
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                            {reqItem.closedAt ? 'Archiver' : 'Clôturer / Archiver'}
+                          </button>
+                        ) : null}
 
                         <button
                           type="button"
@@ -2979,9 +3190,9 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                             {offer.title}
                           </div>
                           <div className="text-xs text-gray-600 dark:text-gray-400">
-                            {offer.companyName} ({offer.providerName}) · Tarif indicatif{' '}
-                            <span className="font-mono tabular-nums font-semibold text-gray-900 dark:text-gray-200">
-                              {formatFcfa(offer.priceFcfa)}
+                            {offer.companyName} ({offer.providerName}) · Tarification{' '}
+                            <span className="font-semibold text-gray-900 dark:text-gray-200">
+                              Sur devis
                             </span>{' '}
                             · max {offer.capacityGuests} convives
                           </div>
@@ -2993,7 +3204,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         {offer.status !== 'PUBLISHED' && (
                           <button
                             type="button"
@@ -3093,8 +3304,8 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                       <span className="font-semibold text-amber-700 dark:text-amber-300">
                         {offer.category}
                       </span>
-                      <span className="font-mono tabular-nums font-bold text-gray-900 dark:text-gray-100">
-                        À partir de {formatFcfa(offer.priceFcfa)}
+                      <span className="font-bold text-gray-900 dark:text-gray-100">
+                        Sur devis
                       </span>
                     </div>
                     <h4 className="font-bold text-sm text-gray-900 dark:text-gray-100">
@@ -3162,6 +3373,16 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
           initialTarget={chatTarget}
           onTargetConsumed={() => setChatTarget(null)}
           onUnreadChange={setChatUnreadCount}
+        />
+      )}
+
+      {/* TAB 7: CANAUX TRIPARTITES CLIENT · RESPONSABLE · PRESTATAIRE */}
+      {activeTab === 'triparty' && (
+        <TriPartyChannelPanel
+          authSpace="intranet"
+          defaultSourceKind="EVENT"
+          canManage={true}
+          onChannelsChanged={() => void loadOverview()}
         />
       )}
 
@@ -3621,6 +3842,20 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
         </div>
       )}
 
+      {/* MODAL: ENVOI MAIL DE CONFIRMATION & LIEN DE PAIEMENT ACOMPTE AU CLIENT */}
+      <PreDepositMailModal
+        target={preDepositMailTarget}
+        activeSpace="intranet"
+        onClose={() => setPreDepositMailTarget(null)}
+        onSent={(sentEmail) => {
+          notify(
+            'ok',
+            `Mail de confirmation + lien acompte envoyé à ${sentEmail.toEmail}.`,
+          );
+          void loadOverview();
+        }}
+      />
+
       {/* MODAL: TRANSMETTRE LA DEMANDE CLIENT AU PRESTATAIRE CONCERNÉ */}
       {forwardReqTarget && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
@@ -3657,6 +3892,11 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
               {forwardReqTarget.notes && (
                 <div className="text-gray-500 dark:text-gray-400 italic pt-1">
                   « {forwardReqTarget.notes} »
+                </div>
+              )}
+              {forwardReqTarget.clientConfirmedAt && (
+                <div className="text-emerald-700 dark:text-emerald-400 pt-1 font-medium">
+                  ✓ Client confirmé le {formatArrivalDateTime(forwardReqTarget.clientConfirmedAt)}
                 </div>
               )}
             </div>
@@ -3715,7 +3955,7 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
         </div>
       )}
 
-      {/* MODAL: APPLIQUER COMMISSION (%) & ENVOYER LE DEVIS FINAL AU CLIENT */}
+      {/* MODAL: APPLIQUER COMMISSION (%), TAXES & FRAIS SUPPLÉMENTAIRES ET ENVOYER LE DEVIS FINAL */}
       {finalizeReqTarget && (() => {
         const providerBase =
           typeof finalizeReqTarget.providerTotalFcfa === 'number' && finalizeReqTarget.providerTotalFcfa > 0
@@ -3727,22 +3967,26 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
               )
             : finalizeReqTarget.amountFcfa;
         const safeRate = Math.max(0, Math.min(100, Number(commissionRatePercent) || 0));
+        const safeTaxRate = Math.max(0, Math.min(100, Number(taxRatePercent) || 0));
+        const safeExtraFees = Math.max(0, Math.round(Number(extraFeesFcfa) || 0));
         const liveCommission = Math.round((providerBase * safeRate) / 100);
-        const liveFinalTotal = providerBase + liveCommission;
+        const liveSubTotalHt = providerBase + liveCommission + safeExtraFees;
+        const liveTaxAmount = Math.round((liveSubTotalHt * safeTaxRate) / 100);
+        const liveFinalTotal = liveSubTotalHt + liveTaxAmount;
 
         return (
           <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
             <form
               onSubmit={(e) => void handleSubmitFinalizeQuote(e)}
-              className="max-w-2xl w-full rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto"
+              className="max-w-3xl w-full rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-xs font-semibold text-amber-600">
-                    Marge &amp; Devis Final Client · {finalizeReqTarget.requestReference || finalizeReqTarget.id}
+                    Marge, Taxes &amp; Devis Final Client · {finalizeReqTarget.requestReference || finalizeReqTarget.id}
                   </div>
                   <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                    Appliquer la commission et envoyer le devis final au client
+                    Configurer commission, taxes &amp; frais puis envoyer le devis final
                   </h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
                     Client : <strong>{finalizeReqTarget.clientName}</strong> ({finalizeReqTarget.clientCompany}) ·{' '}
@@ -3804,44 +4048,109 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                 )}
               </div>
 
-              {/* Calculateur de commission */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/20">
-                <div className="space-y-2.5">
-                  <label className="block text-xs font-bold text-gray-800 dark:text-gray-200">
-                    Taux de commission Teranex (%)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      required
-                      value={commissionRatePercent}
-                      onChange={(e) => setCommissionRatePercent(Number(e.target.value))}
-                      className="w-28 px-3 py-2 text-sm font-mono font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 rounded-lg"
-                    />
-                    <span className="text-sm font-bold text-gray-700 dark:text-gray-300">%</span>
+              {/* Calculateur Commission + Taxes (optionnel) + Frais supplémentaires (optionnel) */}
+              <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/20 space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {/* Commission (%) */}
+                  <div className="space-y-2 p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                    <label className="block text-xs font-bold text-gray-800 dark:text-gray-200">
+                      Commission Teranex (%)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        required
+                        value={commissionRatePercent}
+                        onChange={(e) => setCommissionRatePercent(Number(e.target.value))}
+                        className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 rounded-lg"
+                      />
+                      <span className="text-xs font-bold text-gray-600 dark:text-gray-400">%</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[5, 10, 12, 15, 20].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setCommissionRatePercent(preset)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border transition ${
+                            safeRate === preset
+                              ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 border-transparent'
+                              : 'bg-gray-50 dark:bg-gray-950 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {preset}%
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {[5, 10, 12, 15, 20].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCommissionRatePercent(preset)}
-                        className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold border transition ${
-                          safeRate === preset
-                            ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 border-transparent'
-                            : 'bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300'
-                        }`}
-                      >
-                        {preset}%
-                      </button>
-                    ))}
+
+                  {/* Taxes (optionnel) */}
+                  <div className="space-y-2 p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                    <label className="block text-xs font-bold text-gray-800 dark:text-gray-200">
+                      Taxes / TVA (%) <span className="font-normal text-gray-400">(optionnel)</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={taxRatePercent}
+                        onChange={(e) => setTaxRatePercent(Number(e.target.value))}
+                        className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 rounded-lg"
+                      />
+                      <span className="text-xs font-bold text-gray-600 dark:text-gray-400">%</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[0, 10, 18].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setTaxRatePercent(preset)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border transition ${
+                            safeTaxRate === preset
+                              ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 border-transparent'
+                              : 'bg-gray-50 dark:bg-gray-950 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {preset === 0 ? 'Exonéré (0%)' : `${preset}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Frais supplémentaires (optionnel) */}
+                  <div className="space-y-2 p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                    <label className="block text-xs font-bold text-gray-800 dark:text-gray-200">
+                      Frais supplémentaires <span className="font-normal text-gray-400">(optionnel)</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={extraFeesFcfa}
+                        onChange={(e) => setExtraFeesFcfa(Number(e.target.value))}
+                        placeholder="0"
+                        className="w-full px-2.5 py-1.5 text-sm font-mono font-bold border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 rounded-lg"
+                      />
+                      <span className="text-[11px] font-bold text-gray-500 shrink-0">FCFA</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={extraFeesLabel}
+                      onChange={(e) => setExtraFeesLabel(e.target.value)}
+                      placeholder="Libellé (ex. Frais logistiques / dossier)"
+                      className="w-full px-2.5 py-1 text-xs border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 rounded-lg"
+                    />
                   </div>
                 </div>
 
-                <div className="space-y-2 text-xs bg-white dark:bg-gray-900 rounded-xl p-3.5 border border-gray-200 dark:border-gray-800">
+                {/* Récapitulatif chiffré en temps réel */}
+                <div className="space-y-1.5 text-xs bg-white dark:bg-gray-900 rounded-xl p-3.5 border border-gray-200 dark:border-gray-800">
                   <div className="flex justify-between text-gray-600 dark:text-gray-400">
                     <span>Prix total devis prestataire :</span>
                     <span className="font-mono tabular-nums font-semibold">{formatFcfa(providerBase)}</span>
@@ -3852,8 +4161,28 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
                       + {formatFcfa(liveCommission)}
                     </span>
                   </div>
+                  {safeExtraFees > 0 && (
+                    <div className="flex justify-between text-indigo-700 dark:text-indigo-300">
+                      <span>{extraFeesLabel.trim() || 'Frais supplémentaires'} (optionnel) :</span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        + {formatFcfa(safeExtraFees)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-gray-700 dark:text-gray-300 pt-1 border-t border-dashed border-gray-200 dark:border-gray-800">
+                    <span>Sous-total HT :</span>
+                    <span className="font-mono tabular-nums font-semibold">{formatFcfa(liveSubTotalHt)}</span>
+                  </div>
+                  {safeTaxRate > 0 && (
+                    <div className="flex justify-between text-blue-700 dark:text-blue-300">
+                      <span>Taxes / TVA ({safeTaxRate}%) :</span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        + {formatFcfa(liveTaxAmount)}
+                      </span>
+                    </div>
+                  )}
                   <div className="pt-2 border-t border-gray-200 dark:border-gray-800 flex justify-between text-sm font-extrabold text-gray-900 dark:text-gray-100">
-                    <span>Prix total Devis Final Client :</span>
+                    <span>Prix total Devis Final Client TTC :</span>
                     <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
                       {formatFcfa(liveFinalTotal)}
                     </span>
@@ -3895,18 +4224,22 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
         );
       })()}
 
-      {/* MODAL: APERÇU DU DEVIS FINAL CLIENT */}
+      {/* MODAL: APERÇU DU DEVIS FINAL CLIENT (MODÈLE OFFICIEL TERANGA PRESTIGE) */}
       {finalQuotePreviewReq && (() => {
         const finalTotal =
           finalQuotePreviewReq.finalClientTotalFcfa || finalQuotePreviewReq.amountFcfa;
+        const taxAmount = Math.max(0, Math.round(finalQuotePreviewReq.taxAmountFcfa || 0));
+        const extraFees = Math.max(0, Math.round(finalQuotePreviewReq.extraFeesFcfa || 0));
+        const totalHt = Math.max(0, finalTotal - taxAmount);
+        const servicesHt = Math.max(0, totalHt - extraFees);
         const baseItems = finalQuotePreviewReq.quoteItems || [];
         const baseSum = baseItems.reduce((s, i) => s + Number(i.totalFcfa || 0), 0);
-        const ratio = baseSum > 0 ? finalTotal / baseSum : 1;
+        const ratio = baseSum > 0 ? servicesHt / baseSum : 1;
         let running = 0;
         const clientLines = baseItems.map((it, idx) => {
           const isLast = idx === baseItems.length - 1;
           const totalFcfa = isLast
-            ? Math.max(0, finalTotal - running)
+            ? Math.max(0, servicesHt - running)
             : Math.round(it.totalFcfa * ratio);
           running += totalFcfa;
           const qty = Math.max(1, it.quantity || 1);
@@ -3917,109 +4250,223 @@ export const EventOrganizerPortalModule: React.FC<Props> = ({ organization, sess
           };
         });
 
+        const docLines =
+          clientLines.length > 0
+            ? clientLines.map((line) => ({
+                label: line.label,
+                details: line.details,
+                quantity: line.quantity,
+                unitPriceHt: line.clientUnitFcfa,
+                totalHt: line.clientTotalFcfa,
+              }))
+            : [
+                {
+                  label: finalQuotePreviewReq.offerTitle,
+                  details: finalQuotePreviewReq.eventType,
+                  quantity: 1,
+                  unitPriceHt: servicesHt,
+                  totalHt: servicesHt,
+                },
+              ];
+        if (extraFees > 0) {
+          docLines.push({
+            label: finalQuotePreviewReq.extraFeesLabel || 'Frais supplémentaires & coordination',
+            details: 'Frais annexes optionnels',
+            quantity: 1,
+            unitPriceHt: extraFees,
+            totalHt: extraFees,
+          });
+        }
+
+        const officialQuoteDoc: CommercialDocumentPdfInput = {
+          docType: 'DEVIS',
+          docNumber:
+            finalQuotePreviewReq.finalQuoteNumber ||
+            finalQuotePreviewReq.quoteNumber ||
+            finalQuotePreviewReq.requestReference ||
+            finalQuotePreviewReq.id,
+          date:
+            finalQuotePreviewReq.finalQuoteSentAt ||
+            finalQuotePreviewReq.createdAt ||
+            new Date().toISOString().slice(0, 10),
+          dueLabel: 'Validité :',
+          dueDateOrValidity: '15 jours',
+          reference: finalQuotePreviewReq.requestReference,
+          subject: `${finalQuotePreviewReq.offerTitle} — ${finalQuotePreviewReq.eventType}`,
+          client: {
+            name: finalQuotePreviewReq.clientName,
+            company: finalQuotePreviewReq.clientCompany,
+            address: finalQuotePreviewReq.clientEmail,
+            city: finalQuotePreviewReq.eventLocation || 'Dakar, Sénégal',
+            email: finalQuotePreviewReq.clientEmail,
+          },
+          lines: docLines,
+          totals: {
+            ht: totalHt,
+            tva: taxAmount,
+            ttc: finalTotal,
+            vatRatePercent: finalQuotePreviewReq.taxRatePercent ?? (taxAmount > 0 ? 18 : 0),
+          },
+          paymentTerms:
+            'Acompte de 50 % à la commande avant démarrage · Solde à réception (Wave, Orange Money, Virement bancaire).',
+          notes:
+            finalQuotePreviewReq.finalQuoteNotes ||
+            'Coordination & garantie qualité incluses.',
+        };
+
         return (
           <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-            <div className="max-w-2xl w-full rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-              <div className="flex items-start justify-between gap-3 border-b border-gray-200 dark:border-gray-800 pb-4">
+            <div className="max-w-3xl w-full rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 sm:p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3 no-print">
                 <div>
                   <div className="text-xs font-bold text-purple-700 dark:text-purple-300 font-mono">
-                    {finalQuotePreviewReq.finalQuoteNumber || finalQuotePreviewReq.quoteNumber}
+                    {officialQuoteDoc.docNumber}
                     {finalQuotePreviewReq.requestReference
                       ? ` · Dossier ${finalQuotePreviewReq.requestReference}`
                       : ''}
                   </div>
-                  <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mt-0.5">
+                  <h3 className="text-base font-bold text-gray-900 dark:text-gray-100 mt-0.5">
                     Devis Final Client — {finalQuotePreviewReq.offerTitle}
                   </h3>
-                  <div className="text-xs text-gray-500 mt-1">
-                    Émis par {finalQuotePreviewReq.finalQuoteSentByName || 'Responsable Événementiel Teranex'} à destination de{' '}
-                    <strong>{finalQuotePreviewReq.clientName}</strong> ({finalQuotePreviewReq.clientCompany})
-                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setFinalQuotePreviewReq(null)}
-                  className="p-1 text-gray-400 hover:text-gray-700 no-print"
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-gray-50 dark:bg-gray-950 text-gray-500 border-b border-gray-200 dark:border-gray-800">
-                    <tr>
-                      <th className="py-2.5 px-4">Prestation</th>
-                      <th className="py-2.5 px-3 text-right">Qté</th>
-                      <th className="py-2.5 px-3 text-right">P.U. Client</th>
-                      <th className="py-2.5 px-4 text-right">Total Client</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                    {clientLines.length > 0 ? (
-                      clientLines.map((line) => (
-                        <tr key={line.id}>
-                          <td className="py-2.5 px-4">
-                            <div className="font-semibold text-gray-900 dark:text-gray-100">{line.label}</div>
-                            {line.details && <div className="text-[11px] text-gray-500">{line.details}</div>}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">{line.quantity}</td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                            {formatFcfa(line.clientUnitFcfa)}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">
-                            {formatFcfa(line.clientTotalFcfa)}
-                          </td>
-                        </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td className="py-2.5 px-4 font-semibold">{finalQuotePreviewReq.offerTitle}</td>
-                        <td className="py-2.5 px-3 text-right font-mono">1</td>
-                        <td className="py-2.5 px-3 text-right font-mono">{formatFcfa(finalTotal)}</td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold">
-                          {formatFcfa(finalTotal)}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800">
-                <div className="text-xs text-gray-600 dark:text-gray-400">
-                  {finalQuotePreviewReq.finalQuoteNotes ||
-                    'Coordination & garantie qualité Teranex incluses.'}
-                </div>
-                <div className="text-right">
-                  <div className="text-[11px] text-gray-500">Montant Total Devis Final Client</div>
-                  <div className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {formatFcfa(finalTotal)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 no-print">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  Imprimer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFinalQuotePreviewReq(null)}
-                  className="px-4 py-2 rounded-lg bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 text-xs font-bold"
-                >
-                  Fermer
-                </button>
-              </div>
+              <CommercialDocumentSheet
+                document={officialQuoteDoc}
+                extraActions={
+                  <button
+                    type="button"
+                    onClick={() => setFinalQuotePreviewReq(null)}
+                    className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold"
+                  >
+                    Fermer
+                  </button>
+                }
+              />
             </div>
           </div>
         );
       })()}
+
+      <ClientPortalAccessModal
+        access={dispatchedClientAccess}
+        onClose={() => setDispatchedClientAccess(null)}
+      />
+      <ManualClientAccessModal
+        target={manualAccessTarget}
+        activeSpace={activeSpace}
+        onClose={() => setManualAccessTarget(null)}
+        onCreated={(dispatch) => {
+          setManualAccessTarget(null);
+          setDispatchedClientAccess(dispatch);
+          void loadOverview();
+          notify('ok', `Accès Portail Client créés pour ${dispatch.clientName} (${dispatch.email}).`);
+        }}
+      />
+      <RecordClientDepositModal
+        target={depositTarget}
+        activeSpace={activeSpace}
+        onClose={() => setDepositTarget(null)}
+        onRecorded={() => {
+          setDepositTarget(null);
+          void loadOverview();
+          notify('ok', 'Acompte client enregistré. Vous pouvez maintenant créer et envoyer les accès Portail Client.');
+        }}
+      />
+
+      {triPartyModalChannelId && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
+          <div className="max-w-3xl w-full max-h-[90vh] overflow-y-auto">
+            <TriPartyChannelPanel
+              authSpace="intranet"
+              initialChannelId={triPartyModalChannelId}
+              defaultSourceKind="EVENT"
+              canManage={true}
+              onChannelsChanged={() => void loadOverview()}
+              onCloseModal={() => setTriPartyModalChannelId(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CLÔTURER / ARCHIVER UN ÉVÉNEMENT OU DOSSIER */}
+      {closeArchiveTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
+          <div className="max-w-lg w-full rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-purple-600" />
+                  Clôturer &amp; Archiver{' '}
+                  {closeArchiveTarget.kind === 'EVENT' ? 'l’événement' : 'le dossier prestation'}
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                  {closeArchiveTarget.kind === 'EVENT'
+                    ? closeArchiveTarget.item.title
+                    : `${closeArchiveTarget.item.eventType} — ${closeArchiveTarget.item.offerTitle}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloseArchiveTarget(null)}
+                className="p-1 text-gray-400 hover:text-gray-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
+                Bilan / Notes de clôture (optionnel)
+              </label>
+              <textarea
+                rows={3}
+                value={closureNotesInput}
+                onChange={(e) => setClosureNotesInput(e.target.value)}
+                placeholder="Ex. Événement livré avec succès, retours client positifs, facturation soldée…"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950"
+              />
+              <p className="text-[11px] text-gray-500">
+                Les canaux tripartites liés seront automatiquement clôturés ou archivés en lecture seule.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => setCloseArchiveTarget(null)}
+                className="px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-300"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleCloseArchiveAction('CLOSE')}
+                className="px-3.5 py-2 rounded-xl border border-purple-300 dark:border-purple-700 bg-purple-50 dark:bg-purple-950/30 text-purple-800 dark:text-purple-200 text-xs font-bold disabled:opacity-50"
+              >
+                Clôturer uniquement
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleCloseArchiveAction('CLOSE_AND_ARCHIVE')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 text-xs font-bold disabled:opacity-50"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                Clôturer &amp; Archiver
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

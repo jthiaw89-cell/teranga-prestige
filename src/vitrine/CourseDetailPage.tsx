@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Download,
   FileText,
   Globe,
   GraduationCap,
@@ -24,6 +25,7 @@ import {
   PlayCircle,
   QrCode,
   Send,
+  ShieldCheck,
   Star,
   ThumbsDown,
   ThumbsUp,
@@ -39,6 +41,7 @@ import type {
   TrainingModality,
 } from '../types';
 import { resolveMediaUrl } from '../lib/mediaAssets';
+import { downloadCommercialDocumentPdf } from '../lib/commercialDocumentPdf';
 import { ProfileAvatar } from '../components/ui/MediaAvatar';
 
 interface CourseDetailPageProps {
@@ -138,6 +141,14 @@ const COURSE_OUTCOMES_BY_ID: Record<string, string[]> = {
     'Sensibiliser les équipes métiers aux risques d’hameçonnage et fuites de données',
     'Préparer le dossier de conformité Loi n° 2008-12 pour la direction générale',
   ],
+  'ic-5': [
+    'Maîtriser la posture d’intervention diplomatique et le protocole institutionnel de haut niveau',
+    'Conduire des négociations stratégiques et désamorcer les crises publiques ou organisationnelles',
+    'Structurer un engagement territorial de proximité : concertation citoyenne, jeunesse et économie locale',
+    'Piloter la médiation foncière, communautaire et inter-acteurs avec méthode et fermeté',
+    'Appliquer la discipline d’exécution rapide et la reddition de comptes budgétaire transparente',
+    'Produire des bilans d’impact vérifiables alignés sur le leadership d’action citoyenne et exécutive',
+  ],
 };
 
 const SEEDED_REVIEWS_BY_COURSE: Record<string, CourseReviewItem[]> = {
@@ -217,6 +228,28 @@ const SEEDED_REVIEWS_BY_COURSE: Record<string, CourseReviewItem[]> = {
       comment:
         'Ndeye Fatou Mbaye maîtrise parfaitement la réglementation CDP Sénégal. Grille d’audit immédiatement exploitable par nos équipes.',
       helpfulCount: 11,
+    },
+  ],
+  'ic-5': [
+    {
+      id: 'rev-501',
+      authorName: 'Mamadou Moustapha Ndiaye',
+      authorOrg: 'Direction de Cabinet Institutionnel',
+      rating: 5,
+      dateLabel: 'Il y a 1 semaine',
+      comment:
+        'Intervention remarquable d’Alyaya Dia. Les protocoles de médiation et la méthode d’exécution rapide orientée résultats répondent exactement aux réalités des décideurs publics.',
+      helpfulCount: 15,
+    },
+    {
+      id: 'rev-502',
+      authorName: 'Sokhna Fatou Diop',
+      authorOrg: 'Directrice Générale Adjointe · Dakar',
+      rating: 5,
+      dateLabel: 'Il y a 3 semaines',
+      comment:
+        'Programme exigeant réservé aux cadres dirigeants et élus. L’étude de cas sur la reddition de comptes et le dialogue de terrain est directement transposable.',
+      helpfulCount: 10,
     },
   ],
 };
@@ -308,6 +341,8 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
   const [organizationName, setOrganizationName] = useState('');
   const [requesterEmail, setRequesterEmail] = useState('');
   const [requesterPhone, setRequesterPhone] = useState('');
+  const [supportType, setSupportType] = useState('Accompagnement individuel / Coaching exécutif');
+  const [functionRole, setFunctionRole] = useState('Diplomate');
   const [requestModality, setRequestModality] = useState<TrainingModality>('EN_LIGNE');
   const [participantsCount, setParticipantsCount] = useState<number>(1);
   const [desiredStartDate, setDesiredStartDate] = useState('2026-12-15');
@@ -429,6 +464,7 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
   }
 
   const activeCourse = course;
+  const isDiplomateCourse = activeCourse.id === 'ic-5';
 
   const totalLessons = activeCourse.chapters.reduce(
     (sum, ch) => sum + (ch.lessons ? ch.lessons.length : 0),
@@ -526,6 +562,14 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
   function openEnrollModal(targetAudience: 'PARTICULIER' | 'ENTREPRISE') {
     setAudienceType(targetAudience);
     setParticipantsCount(targetAudience === 'PARTICULIER' ? 1 : 10);
+    if (activeCourse.id === 'ic-5') {
+      setSupportType(
+        targetAudience === 'PARTICULIER'
+          ? 'Accompagnement individuel / Coaching exécutif'
+          : 'Accompagnement de cabinet & direction',
+      );
+      setFunctionRole('Diplomate');
+    }
     setLocationOrCity(
       targetAudience === 'PARTICULIER'
         ? activeCourse.locationOrPlatform || 'En ligne / Dakar'
@@ -541,19 +585,28 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const effectiveAudience =
+        isDiplomateCourse && supportType === 'Accompagnement individuel / Coaching exécutif'
+          ? 'PARTICULIER'
+          : isDiplomateCourse
+            ? 'ENTREPRISE'
+            : audienceType;
       const res = await fetch('/api/public/training-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          audienceType,
+          audienceType: effectiveAudience,
           courseId: activeCourse.id,
           instructorId: activeCourse.instructorId,
           requesterName,
           organizationName,
           requesterEmail,
           requesterPhone,
+          supportType: isDiplomateCourse ? supportType : undefined,
+          functionRole: isDiplomateCourse ? functionRole : undefined,
           modality: requestModality,
-          participantsCount,
+          participantsCount:
+            isDiplomateCourse && effectiveAudience === 'PARTICULIER' ? 1 : participantsCount,
           desiredStartDate,
           locationOrCity,
           objectives,
@@ -639,6 +692,15 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
               <span className="text-[#F5C15C]">
                 {course.status === 'PUBLISHED' ? 'Session ouverte' : 'Sur demande entreprise'}
               </span>
+              {course.targetAudience && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#F5C15C] font-bold">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    {course.targetAudience}
+                  </span>
+                </>
+              )}
             </div>
 
             <h1 className="font-display text-3xl sm:text-4xl lg:text-[42px] font-bold leading-[1.14] tracking-tight text-white text-balance">
@@ -752,8 +814,8 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                   </button>
                 )}
                 <div className="absolute bottom-3 right-3 text-right text-white">
-                  <div className="text-sm font-extrabold font-mono tabular-nums text-[#6ee7b7]">
-                    {formatFcfa(course.priceFcfa)}
+                  <div className="text-sm font-extrabold text-[#6ee7b7]">
+                    Sur devis
                   </div>
                 </div>
               </div>
@@ -798,15 +860,15 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
           </nav>
 
           <div className="hidden md:flex items-center gap-3 shrink-0 py-2">
-            <span className="text-xs font-mono tabular-nums font-bold text-[#0B1F3A]">
-              {formatFcfa(course.priceFcfa)}
+            <span className="text-xs font-bold text-[#0B1F3A]">
+              Sur devis
             </span>
             <button
               type="button"
               onClick={() => openEnrollModal(audienceType)}
               className="px-3.5 py-1.5 rounded-lg bg-[#0F9D73] hover:bg-[#0c825f] text-white text-xs font-bold transition whitespace-nowrap"
             >
-              S’inscrire
+              {course.ctaLabel || 'Demander un devis'}
             </button>
           </div>
         </div>
@@ -1207,9 +1269,19 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                 Présentation pédagogique &amp; public concerné
               </h3>
 
+              {course.targetAudience && (
+                <div className="rounded-xl border border-slate-200 bg-amber-50/70 px-4 py-3 flex items-center gap-2.5 text-xs font-bold text-amber-900">
+                  <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Public réservé : {course.targetAudience}</span>
+                </div>
+              )}
+
               <p className="text-sm text-slate-700 leading-relaxed">
                 {course.description} Animée par {course.instructorName}, cette formation en modalité{' '}
-                <strong>{MODALITY_LABELS[course.modality].toLowerCase()}</strong> ({course.locationOrPlatform || 'Plateforme Teranex'}) s’adresse aussi bien aux particuliers qu’aux équipes d’entreprises et d’institutions au Sénégal et en Afrique de l’Ouest.
+                <strong>{MODALITY_LABELS[course.modality].toLowerCase()}</strong> ({course.locationOrPlatform || 'Plateforme Teranex'}){' '}
+                {course.targetAudience
+                  ? `s’adresse spécifiquement au public suivant : ${course.targetAudience.toLowerCase()}.`
+                  : 's’adresse aussi bien aux particuliers qu’aux équipes d’entreprises et d’institutions au Sénégal et en Afrique de l’Ouest.'}
               </p>
 
               {descriptionExpanded && (
@@ -1218,7 +1290,7 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                     Chaque module combine des apports méthodologiques ciblés, des modèles documentaires prêts à l’emploi et des mises en situation réelles. Les apprenants disposent d’un canal direct pour poser leurs questions au formateur et conservent l’ensemble de leurs supports dans leur espace personnel.
                   </p>
                   <p>
-                    Pour les entreprises, le parcours peut être intégré au plan annuel de formation avec suivi nominatif des présences par émargement numérique et consolidation budgétaire en FCFA.
+                    Pour les entreprises et institutions, le parcours peut être intégré au plan annuel de formation avec suivi nominatif des présences par émargement numérique et consolidation budgétaire en FCFA.
                   </p>
                 </div>
               )}
@@ -1232,21 +1304,61 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
               </button>
             </div>
 
-            {/* Carte Aperçu Attestation de réussite QR (fidèle à la capture de référence) */}
+            {(course.referenceLabel || course.referenceSummary || course.referencePhotoUrl) && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div className="flex flex-col md:flex-row md:items-center gap-5">
+                  {(course.referencePhotoUrl || isDiplomateCourse) && (
+                    <div className="w-full md:w-64 lg:w-72 aspect-video rounded-xl overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                      <img
+                        src={
+                          resolveMediaUrl(
+                            course.referencePhotoUrl ||
+                              '/assets/aistudio/bureau-signature_4d957096.webp',
+                          ) || '/assets/aistudio/bureau-signature_4d957096.webp'
+                        }
+                        alt="Matar Diène — Engagement citoyen & leadership d'action"
+                        className="w-full h-full object-cover object-[50%_18%]"
+                      />
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-[#0F9D73]">
+                      <Globe className="w-4 h-4 shrink-0" />
+                      <span>{course.referenceLabel || 'Référence officielle de la formation'}</span>
+                    </div>
+                    {course.referenceSummary && (
+                      <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                        {course.referenceSummary}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Carte Aperçu Attestation officielle TERANGA PRESTIGE */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 flex flex-col sm:flex-row items-center gap-5">
-              <div className="w-full sm:w-52 rounded-xl border border-slate-200 bg-[#FAF7F2] p-4 relative overflow-hidden shrink-0">
-                <div className="text-[9px] font-mono uppercase tracking-wider text-[#0F9D73] font-bold">
-                  Attestation de réussite
+              <div className="w-full sm:w-56 rounded-xl border border-slate-200 bg-white relative overflow-hidden shrink-0 grid grid-cols-12 min-h-[112px] shadow-xs">
+                <div className="col-span-4 bg-[#0D1E3D] border-r-[3px] border-[#C89840] flex items-center justify-center p-2">
+                  <img
+                    src="/assets/aistudio/WhatsApp_Image_2026-11-28_at_13.53.58_e5bf24e5.jpeg"
+                    alt="Teranga Prestige"
+                    className="w-14 h-14 object-contain"
+                  />
                 </div>
-                <div className="text-xs font-bold text-[#0B1F3A] mt-1 line-clamp-2">
-                  {course.title}
-                </div>
-                <div className="text-[10px] text-slate-500 mt-1 font-mono tabular-nums">
-                  {totalLessons} séquences validées
-                </div>
-                <div className="mt-3 pt-2 border-t border-slate-200 flex items-center justify-between text-[10px] text-slate-600">
-                  <span>Teranex Academy</span>
-                  <QrCode className="w-4 h-4 text-[#0B1F3A]" />
+                <div className="col-span-8 p-3 flex flex-col justify-between bg-white">
+                  <div className="text-center space-y-1">
+                    <div className="font-editorial text-[11px] font-bold tracking-wider text-[#C89840]">
+                      ATTESTATION
+                    </div>
+                    <div className="text-[10px] font-bold text-[#0B1F3A] line-clamp-2">
+                      {course.title}
+                    </div>
+                  </div>
+                  <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between text-[9px] text-slate-500">
+                    <span className="font-mono">{totalLessons} séquences</span>
+                    <QrCode className="w-3.5 h-3.5 text-[#0D1E3D]" />
+                  </div>
                 </div>
               </div>
 
@@ -1287,7 +1399,7 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                     </div>
                   </div>
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    Expert praticien accompagnant les directions générales, équipes IT et services financiers au Sénégal et dans l’espace UEMOA. {instructor.coursesCount} programme
+                    Expert praticien ({instructor.specialty}) accompagnant les directions générales, décideurs publics et organisations au Sénégal et dans l’espace UEMOA. {instructor.coursesCount} programme
                     {instructor.coursesCount > 1 ? 's' : ''} actif
                     {instructor.coursesCount > 1 ? 's' : ''} sur Teranex avec{' '}
                     <span className="font-mono tabular-nums font-semibold text-[#0B1F3A]">
@@ -1301,7 +1413,7 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                       onClick={() => openEnrollModal('ENTREPRISE')}
                       className="px-4 py-2 rounded-xl bg-[#0B1F3A] hover:bg-[#13325c] text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
                     >
-                      Contacter ce formateur
+                      {course.ctaLabel || 'Contacter ce formateur'}
                       <Send className="w-3.5 h-3.5" />
                     </button>
                     <Link
@@ -1327,14 +1439,16 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
             <div className="flex flex-wrap items-center gap-4 pt-1">
               <button
                 type="button"
-                onClick={() => openEnrollModal('PARTICULIER')}
+                onClick={() => openEnrollModal(course.pricingModel === 'B2B_LICENSE' ? 'ENTREPRISE' : 'PARTICULIER')}
                 className="px-6 py-3 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-sm font-bold inline-flex items-center gap-2 transition"
               >
-                S’inscrire maintenant
+                {course.ctaLabel || 'S’inscrire maintenant'}
                 <ArrowRight className="w-4 h-4" />
               </button>
               <span className="text-xs text-slate-300">
-                Inscription individuelle ou déploiement entreprise · Attestation QR incluse
+                {course.targetAudience
+                  ? `${course.targetAudience} · Attestation QR incluse`
+                  : 'Inscription individuelle ou déploiement entreprise · Attestation QR incluse'}
               </span>
             </div>
           </section>
@@ -1371,8 +1485,8 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                         {other.instructorName} · {other.estimatedDuration}
                       </div>
                     </div>
-                    <div className="text-xs font-mono tabular-nums font-bold text-[#0B1F3A] pt-2 border-t border-slate-100">
-                      {formatFcfa(other.priceFcfa)}
+                    <div className="text-xs font-bold text-[#0B1F3A] pt-2 border-t border-slate-100">
+                      Sur devis
                     </div>
                   </Link>
                 ))}
@@ -1388,36 +1502,53 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
             <div className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
                 <div>
-                  <div className="text-2xl font-extrabold font-mono tabular-nums text-[#0B1F3A]">
-                    {course.priceFcfa === 0 ? 'Gratuit' : formatFcfa(course.priceFcfa)}
+                  <div className="text-2xl font-extrabold text-[#0B1F3A]">
+                    Sur devis
                   </div>
-                  {course.promoPriceFcfa && course.promoPriceFcfa > course.priceFcfa && (
-                    <div className="text-xs font-mono tabular-nums text-slate-400 line-through">
-                      {formatFcfa(course.promoPriceFcfa)}
-                    </div>
-                  )}
                 </div>
                 <span className="text-xs font-semibold text-[#0F9D73]">
-                  {course.pricingModel === 'B2B_LICENSE' ? 'Licence / Groupe' : 'Par participant'}
+                  {course.pricingModel === 'B2B_LICENSE' ? 'Licence / Groupe' : 'Sur mesure'}
                 </span>
               </div>
 
               <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => openEnrollModal('PARTICULIER')}
-                  className="w-full py-3.5 px-4 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition"
-                >
-                  S’inscrire (Particulier)
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openEnrollModal('ENTREPRISE')}
-                  className="w-full py-3 px-4 rounded-xl border border-[#0B1F3A] text-[#0B1F3A] hover:bg-[#0B1F3A] hover:text-white text-xs font-bold inline-flex items-center justify-center transition"
-                >
-                  Demander un devis entreprise
-                </button>
+                {course.ctaLabel ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openEnrollModal('ENTREPRISE')}
+                      className="w-full py-3.5 px-4 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition"
+                    >
+                      {course.ctaLabel}
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEnrollModal('PARTICULIER')}
+                      className="w-full py-3 px-4 rounded-xl border border-[#0B1F3A] text-[#0B1F3A] hover:bg-[#0B1F3A] hover:text-white text-xs font-bold inline-flex items-center justify-center transition"
+                    >
+                      Inscription individuelle (Élu / Directeur)
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openEnrollModal('PARTICULIER')}
+                      className="w-full py-3.5 px-4 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition"
+                    >
+                      Demander un devis (Particulier)
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEnrollModal('ENTREPRISE')}
+                      className="w-full py-3 px-4 rounded-xl border border-[#0B1F3A] text-[#0B1F3A] hover:bg-[#0B1F3A] hover:text-white text-xs font-bold inline-flex items-center justify-center transition"
+                    >
+                      Demander un devis entreprise
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1427,6 +1558,12 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                 Ce programme comprend :
               </div>
               <ul className="space-y-2.5 text-xs text-slate-700">
+                {course.targetAudience && (
+                  <li className="flex items-center gap-3 font-semibold text-[#0B1F3A]">
+                    <ShieldCheck className="w-4 h-4 text-[#0F9D73] shrink-0" />
+                    <span>{course.targetAudience}</span>
+                  </li>
+                )}
                 <li className="flex items-center gap-3">
                   <Clock className="w-4 h-4 text-slate-500 shrink-0" />
                   <span className="font-mono tabular-nums">
@@ -1551,11 +1688,11 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                   type="button"
                   onClick={() => {
                     setPreviewLesson(null);
-                    openEnrollModal('PARTICULIER');
+                    openEnrollModal(course.pricingModel === 'B2B_LICENSE' ? 'ENTREPRISE' : 'PARTICULIER');
                   }}
                   className="px-4 py-2 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-xs font-bold inline-flex items-center gap-1.5"
                 >
-                  S’inscrire pour accéder à tout le cours
+                  {course.ctaLabel || 'Demander un devis pour ce cours'}
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -1579,7 +1716,9 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
             <div className="shrink-0 bg-[#0B1F3A] text-white px-5 sm:px-6 py-4 flex items-start justify-between gap-4">
               <div className="space-y-1 min-w-0">
                 <div className="text-xs font-semibold text-[#6ee7b7]">
-                  Mise en relation directe Formateur ↔ Particulier / Entreprise
+                  {course.ctaLabel
+                    ? `${course.ctaLabel} · Assignée à ${course.instructorName}`
+                    : 'Mise en relation directe Formateur ↔ Particulier / Entreprise'}
                 </div>
                 <h2 id="course-match-modal-title" className="text-base sm:text-lg font-bold">
                   {course.title}
@@ -1635,36 +1774,45 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                 </div>
               ) : (
                 <form onSubmit={(e) => void handleMatchSubmit(e)} className="space-y-4">
-                  <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#FAF7F2] border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAudienceType('PARTICULIER');
-                        setParticipantsCount(1);
-                      }}
-                      className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
-                        audienceType === 'PARTICULIER'
-                          ? 'bg-[#0F9D73] text-white shadow-xs'
-                          : 'text-slate-600 hover:text-[#0B1F3A]'
-                      }`}
-                    >
-                      Particulier / Individuel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAudienceType('ENTREPRISE');
-                        setParticipantsCount((prev) => (prev < 2 ? 10 : prev));
-                      }}
-                      className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
-                        audienceType === 'ENTREPRISE'
-                          ? 'bg-[#0B1F3A] text-white shadow-xs'
-                          : 'text-slate-600 hover:text-[#0B1F3A]'
-                      }`}
-                    >
-                      Entreprise / Institution
-                    </button>
-                  </div>
+                  {!isDiplomateCourse ? (
+                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#FAF7F2] border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAudienceType('PARTICULIER');
+                          setParticipantsCount(1);
+                        }}
+                        className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
+                          audienceType === 'PARTICULIER'
+                            ? 'bg-[#0F9D73] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-[#0B1F3A]'
+                        }`}
+                      >
+                        Particulier / Individuel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAudienceType('ENTREPRISE');
+                          setParticipantsCount((prev) => (prev < 2 ? 10 : prev));
+                        }}
+                        className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
+                          audienceType === 'ENTREPRISE'
+                            ? 'bg-[#0B1F3A] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-[#0B1F3A]'
+                        }`}
+                      >
+                        Entreprise / Institution
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-amber-50/70 px-4 py-2.5 flex items-center gap-2 text-xs font-semibold text-amber-900">
+                      <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        Demande dédiée — {course.targetAudience || 'Politiciens, cadres et directeurs'}
+                      </span>
+                    </div>
+                  )}
 
                   {submitError && (
                     <div
@@ -1675,118 +1823,240 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Nom complet *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={requesterName}
-                        onChange={(e) => setRequesterName(e.target.value)}
-                        placeholder="Ex. Awa Diagne"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
-                      />
+                  {isDiplomateCourse ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Numéro téléphone *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={requesterPhone}
+                          onChange={(e) => setRequesterPhone(e.target.value)}
+                          placeholder="+221 77 000 00 00"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Type d’accompagnement *
+                        </label>
+                        <select
+                          required
+                          value={supportType}
+                          onChange={(e) => setSupportType(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A]"
+                        >
+                          <option value="Accompagnement individuel / Coaching exécutif">
+                            Accompagnement individuel / Coaching exécutif
+                          </option>
+                          <option value="Accompagnement de cabinet & direction">
+                            Accompagnement de cabinet &amp; direction
+                          </option>
+                          <option value="Intervention diplomatique & médiation stratégique">
+                            Intervention diplomatique &amp; médiation stratégique
+                          </option>
+                          <option value="Séminaire équipe / Projet politique">
+                            Séminaire équipe / Projet politique
+                          </option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Fonction *
+                        </label>
+                        <select
+                          required
+                          value={functionRole}
+                          onChange={(e) => setFunctionRole(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A]"
+                        >
+                          <option value="Diplomate">Diplomate</option>
+                          <option value="Cadre">Cadre</option>
+                          <option value="Autorité">Autorité</option>
+                          <option value="Projet politique">Projet politique</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Nom complet *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={requesterName}
+                          onChange={(e) => setRequesterName(e.target.value)}
+                          placeholder="Ex. Cheikh Diallo"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          E-mail *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={requesterEmail}
+                          onChange={(e) => setRequesterEmail(e.target.value)}
+                          placeholder="nom@institution.sn"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Cabinet / Institution / Organisation
+                        </label>
+                        <input
+                          type="text"
+                          value={organizationName}
+                          onChange={(e) => setOrganizationName(e.target.value)}
+                          placeholder="Ex. Ministère, Direction Générale, Mouvement..."
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Modalité *
+                        </label>
+                        <select
+                          value={requestModality}
+                          onChange={(e) => setRequestModality(e.target.value as TrainingModality)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A]"
+                        >
+                          <option value="HYBRIDE">Hybride</option>
+                          <option value="PRESENTIEL">Présentiel</option>
+                          <option value="EN_LIGNE">100 % En ligne</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Date souhaitée *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={desiredStartDate}
+                          onChange={(e) => setDesiredStartDate(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {audienceType === 'ENTREPRISE'
-                          ? 'Entreprise / Institution *'
-                          : 'Fonction / Profil'}
-                      </label>
-                      <input
-                        type="text"
-                        required={audienceType === 'ENTREPRISE'}
-                        value={organizationName}
-                        onChange={(e) => setOrganizationName(e.target.value)}
-                        placeholder={
-                          audienceType === 'ENTREPRISE'
-                            ? 'Ex. Sonatel Business SA'
-                            : 'Ex. Auditeur, Indépendant...'
-                        }
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
-                      />
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Nom complet *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={requesterName}
+                          onChange={(e) => setRequesterName(e.target.value)}
+                          placeholder="Ex. Awa Diagne"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          {audienceType === 'ENTREPRISE'
+                            ? 'Entreprise / Institution *'
+                            : 'Fonction / Profil'}
+                        </label>
+                        <input
+                          type="text"
+                          required={audienceType === 'ENTREPRISE'}
+                          value={organizationName}
+                          onChange={(e) => setOrganizationName(e.target.value)}
+                          placeholder={
+                            audienceType === 'ENTREPRISE'
+                              ? 'Ex. Sonatel Business SA'
+                              : 'Ex. Auditeur, Indépendant...'
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          E-mail *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={requesterEmail}
+                          onChange={(e) => setRequesterEmail(e.target.value)}
+                          placeholder="nom@entreprise.sn"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Téléphone / WhatsApp *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={requesterPhone}
+                          onChange={(e) => setRequesterPhone(e.target.value)}
+                          placeholder="+221 77 000 00 00"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Modalité *
+                        </label>
+                        <select
+                          value={requestModality}
+                          onChange={(e) => setRequestModality(e.target.value as TrainingModality)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A]"
+                        >
+                          <option value="EN_LIGNE">100 % En ligne</option>
+                          <option value="HYBRIDE">Hybride</option>
+                          <option value="PRESENTIEL">Présentiel</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          {audienceType === 'PARTICULIER' ? 'Places *' : 'Participants *'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={audienceType === 'PARTICULIER' ? 5 : 500}
+                          required
+                          value={participantsCount}
+                          onChange={(e) => setParticipantsCount(Math.max(1, Number(e.target.value) || 1))}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tabular-nums text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Date souhaitée *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={desiredStartDate}
+                          onChange={(e) => setDesiredStartDate(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Lieu / Ville *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={locationOrCity}
+                          onChange={(e) => setLocationOrCity(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        E-mail *
-                      </label>
-                      <input
-                        type="email"
-                        required
-                        value={requesterEmail}
-                        onChange={(e) => setRequesterEmail(e.target.value)}
-                        placeholder="nom@entreprise.sn"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Téléphone / WhatsApp *
-                      </label>
-                      <input
-                        type="tel"
-                        required
-                        value={requesterPhone}
-                        onChange={(e) => setRequesterPhone(e.target.value)}
-                        placeholder="+221 77 000 00 00"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Modalité *
-                      </label>
-                      <select
-                        value={requestModality}
-                        onChange={(e) => setRequestModality(e.target.value as TrainingModality)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A]"
-                      >
-                        <option value="EN_LIGNE">100 % En ligne</option>
-                        <option value="HYBRIDE">Hybride</option>
-                        <option value="PRESENTIEL">Présentiel</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {audienceType === 'PARTICULIER' ? 'Places *' : 'Participants *'}
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={audienceType === 'PARTICULIER' ? 5 : 500}
-                        required
-                        value={participantsCount}
-                        onChange={(e) => setParticipantsCount(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tabular-nums text-[#0B1F3A]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Date souhaitée *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={desiredStartDate}
-                        onChange={(e) => setDesiredStartDate(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Lieu / Ville *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={locationOrCity}
-                        onChange={(e) => setLocationOrCity(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A]"
-                      />
-                    </div>
-                  </div>
+                  )}
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1814,7 +2084,11 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                       disabled={submitting}
                       className="px-5 py-2.5 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-2 transition"
                     >
-                      {submitting ? 'Envoi en cours...' : 'Envoyer la demande au formateur'}
+                      {submitting
+                        ? 'Envoi en cours...'
+                        : course.ctaLabel
+                          ? 'Envoyer la demande de prestation'
+                          : 'Envoyer la demande au formateur'}
                       <Send className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -1963,13 +2237,63 @@ export const CourseDetailPage: React.FC<CourseDetailPageProps> = ({
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#FAF7F2] border border-slate-200">
                         <div className="text-xs text-slate-600">
-                          {trackResult.finalQuoteNotes || 'Validité 30 jours · Coordination & attestations QR Teranex incluses.'}
+                          {trackResult.finalQuoteNotes || 'Validité 30 jours · Coordination & attestations QR TERANGA PRESTIGE incluses.'}
                         </div>
-                        <div className="text-right">
-                          <div className="text-[11px] text-slate-500">Montant Total Net</div>
-                          <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B1F3A]">
-                            {formatFcfa(trackResult.finalClientTotalFcfa)}
+                        <div className="flex items-center gap-3">
+                          <div className="text-right">
+                            <div className="text-[11px] text-slate-500">Montant Total Net</div>
+                            <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B1F3A]">
+                              {formatFcfa(trackResult.finalClientTotalFcfa)}
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const items = trackResult.clientQuoteItems || [];
+                              const ttc = trackResult.finalClientTotalFcfa || 0;
+                              const htSum = items.reduce((s, i) => s + i.totalFcfa, 0) || ttc;
+                              const tva = Math.max(0, ttc - htSum);
+                              void downloadCommercialDocumentPdf({
+                                docType: 'DEVIS',
+                                docNumber: trackResult.finalQuoteNumber || trackResult.reference,
+                                date: new Date().toISOString().slice(0, 10),
+                                dueLabel: 'Validité :',
+                                dueDateOrValidity: '30 jours',
+                                reference: trackResult.reference,
+                                subject: `${trackResult.title} (${trackResult.participantsCount} participant(s))`,
+                                client: {
+                                  name: trackResult.organizationName,
+                                  company: trackResult.organizationName,
+                                  address: trackEmail,
+                                  city: trackResult.locationOrCity || 'Sénégal',
+                                  email: trackEmail,
+                                },
+                                lines:
+                                  items.length > 0
+                                    ? items.map((it) => ({
+                                        label: it.label,
+                                        details: it.details,
+                                        quantity: it.quantity,
+                                        unitPriceHt: it.unitPriceFcfa,
+                                        totalHt: it.totalFcfa,
+                                      }))
+                                    : [
+                                        {
+                                          label: trackResult.title,
+                                          quantity: 1,
+                                          unitPriceHt: htSum,
+                                          totalHt: htSum,
+                                        },
+                                      ],
+                                totals: { ht: htSum, tva, ttc },
+                                notes: trackResult.finalQuoteNotes,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B1E33] hover:bg-[#132f4f] text-white text-xs font-bold transition"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#E2B963]" />
+                            Devis PDF
+                          </button>
                         </div>
                       </div>
                     </div>

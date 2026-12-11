@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import confetti from 'canvas-confetti';
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,6 +15,7 @@ import {
   ChevronUp,
   Circle,
   Clock,
+  Download,
   FileText,
   Globe,
   GraduationCap,
@@ -32,6 +32,7 @@ import {
   Play,
   PlusCircle,
   Printer,
+  RefreshCw,
   Search,
   ShieldCheck,
   Smartphone,
@@ -44,8 +45,9 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { downloadAttestationPdf } from '../lib/attestationPdf';
 import { ProfileAvatar } from './ui/MediaAvatar';
-import { VerifiableQrCode } from './ui/VerifiableQrCode';
+import { OfficialAttestationSheet } from './ui/OfficialAttestationSheet';
 import type {
   LearnerCourse,
   LearnerCourseSection,
@@ -128,8 +130,8 @@ export const LearnerPortalModule: React.FC = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Portal navigation: list / catalog -> course_overview (image 1) -> course_player (image 2)
-  const [portalView, setPortalView] = useState<'my_courses' | 'catalog'>('my_courses');
+  // Portal navigation: list / catalog / certificates -> course_overview (image 1) -> course_player (image 2)
+  const [portalView, setPortalView] = useState<'my_courses' | 'catalog' | 'certificates'>('my_courses');
   const [courseScreen, setCourseScreen] = useState<'directory' | 'overview' | 'player'>('directory');
   const [modalityFilter, setModalityFilter] = useState<TrainingModality | 'ALL'>('ALL');
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
@@ -199,6 +201,15 @@ export const LearnerPortalModule: React.FC = () => {
     })();
   }, [loadDashboard, token]);
 
+  useEffect(() => {
+    if (!learner) return;
+    const onFocus = () => {
+      void loadDashboard(token);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [learner, loadDashboard, token]);
+
   // Simulated video playback timer when Play is active in Player view
   useEffect(() => {
     if (!isPlayingMedia || courseScreen !== 'player') return;
@@ -214,7 +225,7 @@ export const LearnerPortalModule: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [isPlayingMedia, courseScreen]);
 
-  async function handleLogin(demoQuickAccess: boolean) {
+  async function handleLogin() {
     setError('');
     setLoading(true);
     try {
@@ -222,7 +233,7 @@ export const LearnerPortalModule: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(demoQuickAccess ? { demoQuickAccess: true } : { email, password }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -276,6 +287,24 @@ export const LearnerPortalModule: React.FC = () => {
     setCourseScreen('player');
   }
 
+  async function handleDownloadAttestation(course: LearnerCourse) {
+    if (!course.certificate || !learner || course.attendanceStatus === 'ABSENT') return;
+    await downloadAttestationPdf({
+      certificateNumber: course.certificate.certificateNumber,
+      recipientName: learner.name,
+      recipientRoleOrDepartment: learner.jobTitle,
+      organizationName: course.companySponsor || learner.companyName,
+      courseTitle: course.title,
+      instructorName: course.instructor,
+      modalityLabel: MODALITY_META[course.modality].label,
+      durationHours: course.durationHours,
+      issuedAt: course.certificate.issuedAt,
+      issuedBy:
+        course.certificate.issuedBy || 'Responsable de Formation · Teranga Prestige Digital',
+      mention: course.certificate.mention,
+    });
+  }
+
   async function toggleLesson(courseId: string, lessonId: string, forceCompleted?: boolean) {
     setNewlyCertifiedBanner(null);
     const res = await fetch('/api/learner/lessons/toggle', {
@@ -285,20 +314,26 @@ export const LearnerPortalModule: React.FC = () => {
       body: JSON.stringify({ courseId, lessonId, completed: forceCompleted }),
     });
     if (!res.ok) return;
-    const data = (await res.json()) as { course: LearnerCourse; newlyCertified: boolean };
+    const data = (await res.json()) as {
+      course: LearnerCourse;
+      newlyCertified: boolean;
+      allLessonsCompleted?: boolean;
+    };
     setCourses((prev) => prev.map((c) => (c.id === data.course.id ? data.course : c)));
 
-    if (data.newlyCertified) {
+    if (data.course.certificate) {
       setNewlyCertifiedBanner(
-        `Félicitations ! Votre attestation nominative pour « ${data.course.title} » a été générée et synchronisée avec votre formateur.`,
+        `Votre attestation officielle QR code pour « ${data.course.title} » est disponible et téléchargeable.`,
       );
-      setCertificateCourse(data.course);
-      try {
-        confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
-      } catch {
-        // ignore if canvas unavailable
-      }
-    } else if (autoplay && courseScreen === 'player' && forceCompleted === true) {
+    } else if (data.allLessonsCompleted) {
+      setNewlyCertifiedBanner(
+        data.course.attendanceStatus === 'ABSENT'
+          ? `Parcours « ${data.course.title} » terminé à 100%, mais aucune attestation ne peut être délivrée en raison d’une absence enregistrée.`
+          : `Parcours « ${data.course.title} » terminé à 100% ! Votre attestation QR code sera disponible dès délivrance par le Responsable de Formation.`,
+      );
+    }
+
+    if (autoplay && courseScreen === 'player' && forceCompleted === true) {
       const idx = data.course.lessons.findIndex((l) => l.id === lessonId);
       const next = idx >= 0 ? data.course.lessons[idx + 1] : undefined;
       if (next) {
@@ -399,7 +434,7 @@ export const LearnerPortalModule: React.FC = () => {
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="E-mail apprenant B2B (ex. apprenant@teranga-demo.sn)"
+            placeholder="E-mail apprenant B2B (ex. apprenant@entreprise.com)"
             className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
           />
           <input
@@ -412,22 +447,11 @@ export const LearnerPortalModule: React.FC = () => {
           <button
             type="button"
             disabled={loading}
-            onClick={() => void handleLogin(false)}
+            onClick={() => void handleLogin()}
             className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg transition flex items-center justify-center gap-2"
           >
             <Lock className="w-4 h-4" />
             Accéder à mon tableau de bord
-          </button>
-        </div>
-
-        <div className="pt-4 border-t border-gray-100 dark:border-gray-800">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void handleLogin(true)}
-            className="w-full py-2.5 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-800 dark:text-blue-200 border border-blue-200 dark:border-blue-800 text-sm font-semibold rounded-lg transition"
-          >
-            Accès Démonstration Apprenant B2B (Awa Diagne — Sonatel Business)
           </button>
         </div>
       </div>
@@ -454,95 +478,27 @@ export const LearnerPortalModule: React.FC = () => {
 
   // Certificate Modal component rendered once at bottom
   const certificateModal = certificateCourse?.certificate && (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-      <div className="max-w-2xl w-full bg-white text-gray-900 rounded-2xl border-4 border-double border-amber-500 p-6 sm:p-8 shadow-2xl space-y-6 relative max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between no-print">
-          <span className="text-xs font-mono font-semibold text-emerald-700">
-            Document Officiel Vérifiable
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Imprimer / Enregistrer PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => setCertificateCourse(null)}
-              className="p-1.5 rounded-lg border border-gray-200 text-gray-500 hover:text-gray-900"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="text-center space-y-3 py-4 border-y border-gray-200">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 text-amber-800 text-xs font-bold uppercase tracking-widest">
-            <Award className="w-4 h-4 text-amber-600" />
-            Teranga Prestige Digital · Institut Formation B2B
-          </div>
-          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-gray-900 uppercase">
-            Attestation de Réussite & Certification
-          </h2>
-          <p className="text-sm text-gray-600">Nous certifions par la présente que</p>
-          <div className="text-2xl font-bold text-blue-700">{learner.name}</div>
-          <div className="text-xs font-medium text-gray-600">
-            {learner.jobTitle} — {learner.companyName}
-          </div>
-          <p className="text-sm text-gray-600 pt-2">a suivi et validé avec succès la formation professionnelle :</p>
-          <div className="text-lg font-bold text-gray-900">« {certificateCourse.title} »</div>
-          <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-gray-600 pt-2">
-            <span>Modalité : {MODALITY_META[certificateCourse.modality].label}</span>
-            <span>·</span>
-            <span>Volume : {certificateCourse.durationHours} heures</span>
-            <span>·</span>
-            <span>{certificateCourse.certificate.mention}</span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-gray-600 pt-2">
-          <div>
-            <div className="font-semibold text-gray-900">Formateur référent</div>
-            <div>{certificateCourse.instructor}</div>
-            <div className="mt-2 font-semibold text-gray-900">Direction Pédagogique</div>
-            <div>Teranga Prestige Digital</div>
-          </div>
-
-          <div className="text-center space-y-1">
-            <div className="font-mono font-bold text-gray-900">
-              N° {certificateCourse.certificate.certificateNumber}
-            </div>
-            <div>Délivré à Dakar le {certificateCourse.certificate.issuedAt}</div>
-            <div className="pt-1 no-print">
-              <Link
-                to={`/verifier-attestation/${encodeURIComponent(
-                  certificateCourse.certificate.certificateNumber,
-                )}`}
-                onClick={() => setCertificateCourse(null)}
-                className="inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Vérifier l’authenticité
-              </Link>
-            </div>
-          </div>
-
-          <Link
-            to={`/verifier-attestation/${encodeURIComponent(
-              certificateCourse.certificate.certificateNumber,
-            )}`}
-            onClick={() => setCertificateCourse(null)}
-            title="Scanner ou cliquer pour vérifier ce certificat"
-          >
-            <VerifiableQrCode
-              code={certificateCourse.certificate.certificateNumber}
-              size={92}
-            />
-          </Link>
-        </div>
+    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="max-w-4xl w-full bg-gray-100 dark:bg-gray-900 rounded-2xl p-4 sm:p-5 shadow-2xl max-h-[94vh] overflow-y-auto">
+        <OfficialAttestationSheet
+          attestation={{
+            certificateNumber: certificateCourse.certificate.certificateNumber,
+            recipientName: learner.name,
+            recipientRoleOrDepartment: learner.jobTitle,
+            organizationName: learner.companyName,
+            courseTitle: certificateCourse.title,
+            instructorName: certificateCourse.instructor,
+            modalityLabel: MODALITY_META[certificateCourse.modality].label,
+            durationHours: certificateCourse.durationHours,
+            issuedAt: certificateCourse.certificate.issuedAt,
+            issuedBy:
+              certificateCourse.certificate.issuedBy ||
+              'Responsable de Formation · Teranga Prestige',
+            mention: certificateCourse.certificate.mention,
+          }}
+          onClose={() => setCertificateCourse(null)}
+          onNavigateVerify={() => setCertificateCourse(null)}
+        />
       </div>
     </div>
   );
@@ -777,21 +733,33 @@ export const LearnerPortalModule: React.FC = () => {
                 </div>
               </div>
 
-              {/* Bottom Certificate Unlock Box (Image 2 bottom left) */}
-              <div className="p-3.5 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
-                {activeCourse.certificate ? (
-                  <button
-                    type="button"
-                    onClick={() => setCertificateCourse(activeCourse)}
-                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition"
-                  >
-                    <Award className="w-4 h-4" />
-                    Certificat débloqué · Ouvrir PDF
-                  </button>
+              {/* Bottom Attestation Box */}
+              <div className="p-3.5 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-2">
+                {activeCourse.certificate && activeCourse.attendanceStatus !== 'ABSENT' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAttestation(activeCourse)}
+                      className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition"
+                    >
+                      <Download className="w-4 h-4" />
+                      Télécharger l’attestation (PDF)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCertificateCourse(activeCourse)}
+                      className="w-full py-2 px-3 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition"
+                    >
+                      Afficher le QR Code officiel
+                    </button>
+                  </>
+                ) : activeCourse.attendanceStatus === 'ABSENT' ? (
+                  <div className="w-full py-2.5 px-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/20 text-xs font-medium text-rose-700 dark:text-rose-300 text-center">
+                    Absence enregistrée — Non éligible à l’attestation
+                  </div>
                 ) : (
-                  <div className="w-full py-2.5 px-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 text-xs font-medium text-gray-500 dark:text-gray-400 inline-flex items-center justify-center gap-2">
-                    <Award className="w-4 h-4 text-gray-400" />
-                    Certificat débloqué à 100% ({pct}%)
+                  <div className="w-full py-2.5 px-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 text-[11px] font-medium text-gray-500 dark:text-gray-400 text-center">
+                    Attestation QR délivrée par le Responsable Formation ({pct}%)
                   </div>
                 )}
               </div>
@@ -1316,18 +1284,24 @@ export const LearnerPortalModule: React.FC = () => {
               <span className="text-white/90 font-medium truncate">{activeCourse.title}</span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded bg-white/15 text-white text-[11px] font-semibold">
-                {activeCourse.category}
-              </span>
-              <span className="px-2.5 py-0.5 rounded bg-blue-500/30 border border-blue-400/30 text-blue-100 text-[11px] font-semibold">
-                {modMeta.label}
-              </span>
-              {activeCourse.certificate && (
-                <span className="px-2.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1">
-                  <Award className="w-3 h-3" />
-                  Certificat délivré
-                </span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-blue-200/90">
+              <span>{activeCourse.category}</span>
+              <span>·</span>
+              <span>{modMeta.label}</span>
+              {activeCourse.certificate && activeCourse.attendanceStatus !== 'ABSENT' && (
+                <>
+                  <span>·</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                    <Award className="w-3.5 h-3.5" />
+                    Attestation QR délivrée
+                  </span>
+                </>
+              )}
+              {activeCourse.attendanceStatus === 'ABSENT' && (
+                <>
+                  <span>·</span>
+                  <span className="text-rose-300 font-semibold">Absent · Non éligible</span>
+                </>
               )}
             </div>
 
@@ -1358,7 +1332,7 @@ export const LearnerPortalModule: React.FC = () => {
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <Award className="w-3.5 h-3.5 text-emerald-300" />
-                Certificat nominatif inclus
+                Attestation QR délivrée par le Responsable Formation
               </span>
             </div>
 
@@ -1569,7 +1543,7 @@ export const LearnerPortalModule: React.FC = () => {
 
           {/* Right Sticky Preview Card (Image 1) */}
           <div className="lg:col-span-4 lg:-mt-28">
-            <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-lg overflow-hidden sticky top-6">
+            <div className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-lg overflow-hidden sticky top-20 lg:top-24">
               <div className="relative h-44 bg-slate-900 overflow-hidden group">
                 {activeCourse.coverImage && (
                   <img
@@ -1618,15 +1592,33 @@ export const LearnerPortalModule: React.FC = () => {
                     : 'Continuer la formation'}
                 </button>
 
-                {activeCourse.certificate && (
-                  <button
-                    type="button"
-                    onClick={() => setCertificateCourse(activeCourse)}
-                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center justify-center gap-2 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition"
-                  >
-                    <Award className="w-4 h-4" />
-                    Afficher mon Certificat PDF
-                  </button>
+                {activeCourse.certificate && activeCourse.attendanceStatus !== 'ABSENT' ? (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAttestation(activeCourse)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition"
+                    >
+                      <Download className="w-4 h-4" />
+                      Télécharger mon Attestation (PDF)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCertificateCourse(activeCourse)}
+                      className="w-full py-2 px-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center justify-center gap-2 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition"
+                    >
+                      <Award className="w-4 h-4" />
+                      Afficher l’attestation & QR Code
+                    </button>
+                  </div>
+                ) : activeCourse.attendanceStatus === 'ABSENT' ? (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center">
+                    Absence enregistrée : attestation bloquée
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-400 text-xs font-medium text-center">
+                    Attestation disponible après délivrance QR par le Responsable Formation
+                  </div>
                 )}
 
                 <div className="pt-3 border-t border-gray-100 dark:border-gray-800 space-y-2.5">
@@ -1648,7 +1640,7 @@ export const LearnerPortalModule: React.FC = () => {
                     </li>
                     <li className="flex items-center gap-2.5">
                       <Award className="w-4 h-4 text-gray-400 shrink-0" />
-                      <span>Certificat nominatif vérifiable à 100%</span>
+                      <span>Attestation QR officielle délivrée par le Responsable Formation</span>
                     </li>
                     <li className="flex items-center gap-2.5">
                       <Globe className="w-4 h-4 text-gray-400 shrink-0" />
@@ -1669,38 +1661,50 @@ export const LearnerPortalModule: React.FC = () => {
   // =========================================================================
   // VUE RÉPERTOIRE DES FORMATIONS APPRENANT + CATALOGUE + CERTIFICATS
   // =========================================================================
+  const resumeCourse =
+    courses.find((c) => {
+      const doneCount = c.lessons.filter((l) => l.completed).length;
+      return c.lessons.length > 0 && doneCount < c.lessons.length;
+    }) || courses[0] || null;
+  const resumeDoneCount = resumeCourse
+    ? resumeCourse.lessons.filter((l) => l.completed).length
+    : 0;
+  const resumePct =
+    resumeCourse && resumeCourse.lessons.length > 0
+      ? Math.round((resumeDoneCount / resumeCourse.lessons.length) * 100)
+      : 0;
+  const resumeNextLesson = resumeCourse
+    ? resumeCourse.lessons.find((l) => !l.completed) || resumeCourse.lessons[0]
+    : null;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Learner Profile Header */}
-      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm no-print">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-blue-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
+      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs no-print">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-base shrink-0">
             {learner.name
               .split(' ')
               .map((n) => n[0])
               .slice(0, 2)
               .join('')}
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">{learner.name}</h2>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold">
-                <Building2 className="w-3 h-3" />
-                {learner.companyName}
-              </span>
-            </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-              {learner.jobTitle} · <span className="font-mono">{learner.email}</span>
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100 truncate">
+              {learner.name}
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
+              {learner.jobTitle} · {learner.companyName}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-gray-100 dark:bg-gray-800">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-gray-100 dark:bg-gray-800">
             <button
               type="button"
               onClick={() => setPortalView('my_courses')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
                 portalView === 'my_courses'
                   ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-xs'
                   : 'text-gray-600 dark:text-gray-400'
@@ -1711,21 +1715,43 @@ export const LearnerPortalModule: React.FC = () => {
             <button
               type="button"
               onClick={() => setPortalView('catalog')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition inline-flex items-center gap-1 ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 whitespace-nowrap ${
                 portalView === 'catalog'
                   ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-xs'
                   : 'text-gray-600 dark:text-gray-400'
               }`}
             >
               <PlusCircle className="w-3.5 h-3.5" />
-              Catalogue Formateurs ({catalog.length})
+              Catalogue ({catalog.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setPortalView('certificates')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 whitespace-nowrap ${
+                portalView === 'certificates'
+                  ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                  : 'text-gray-600 dark:text-gray-400'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5" />
+              Attestations ({certificatesEarned.length})
             </button>
           </div>
 
           <button
             type="button"
+            onClick={() => void loadDashboard(token)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 whitespace-nowrap"
+            title="Actualiser mes formations et attestations"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Actualiser
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleLogout()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-900/20 hover:bg-rose-100 border border-rose-200 dark:border-rose-800"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-900/20 hover:bg-rose-100 border border-rose-200 dark:border-rose-800 whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
             Déconnexion
@@ -1749,72 +1775,56 @@ export const LearnerPortalModule: React.FC = () => {
         </div>
       )}
 
-      {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 no-print">
-        <div className="p-5 sm:p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-              <BookOpen className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-            </div>
-            <TrendingUp className="h-4 w-4 text-green-500" />
+      {/* Clean 3-Metric Summary Strip */}
+      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 overflow-hidden no-print">
+        <div className="p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Progression globale</span>
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
-            Parcours B2B inscrits
-          </h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{courses.length}</p>
-        </div>
-
-        <div className="p-5 sm:p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <div className="p-2 bg-green-50 dark:bg-green-900/20 rounded-lg">
-              <CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400" />
-            </div>
-            <TrendingUp className="h-4 w-4 text-green-500" />
-          </div>
-          <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
-            Progression globale
-          </h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{overallProgress}%</p>
-          <p className="text-xs text-green-600 dark:text-green-400 mt-1">
-            {completedLessons}/{totalLessons} modules validés
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
+            {overallProgress}%
+          </p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
+            {completedLessons}/{totalLessons} modules validés · {courses.length} parcours
           </p>
         </div>
 
-        <div className="p-5 sm:p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <div className="p-2 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-              <Clock className="h-5 w-5 text-purple-600 dark:text-purple-400" />
-            </div>
-            <TrendingUp className="h-4 w-4 text-green-500" />
+        <div className="p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Volume horaire suivi</span>
+            <Clock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
-            Volume horaire suivi
-          </h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
             {completedHours}h / {totalHours}h
           </p>
-        </div>
-
-        <div className="p-5 sm:p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <div className="p-2 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
-              <Award className="h-5 w-5 text-orange-600 dark:text-orange-400" />
-            </div>
-            <ShieldCheck className="h-4 w-4 text-emerald-500" />
-          </div>
-          <h3 className="text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 mb-1">
-            Certificats obtenus
-          </h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
-            {certificatesEarned.length}
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            Temps cumulé validé sur vos parcours
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setPortalView('certificates')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Attestations officielles</span>
+            <Award className="h-4 w-4 text-amber-500" />
+          </div>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
+            {certificatesEarned.length}
+          </p>
+          <p className="text-xs text-blue-600 dark:text-blue-400 font-medium mt-1">
+            Consulter mes justificatifs QR
+          </p>
+        </button>
       </div>
 
       {portalView === 'catalog' ? (
-        <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-6 space-y-4 no-print">
+        <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-5 sm:p-6 space-y-4 no-print">
           <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
-            Catalogue des Formations Publiées (Espace Formateur Pro)
+            Catalogue des Formations Publiées
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {catalog.map((item) => {
@@ -1862,8 +1872,105 @@ export const LearnerPortalModule: React.FC = () => {
             })}
           </div>
         </div>
+      ) : portalView === 'certificates' ? (
+        <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-6 space-y-4 shadow-xs no-print">
+          <h3 className="font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
+            <Award className="w-5 h-5 text-amber-500" />
+            Mes Attestations officielles délivrées ({certificatesEarned.length})
+          </h3>
+          {certificatesEarned.length === 0 ? (
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Aucune attestation délivrée pour le moment. Les attestations officielles QR code sont générées et délivrées par le Responsable de Formation après validation de votre présence.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {certificatesEarned.map((c) => (
+                <div
+                  key={c.id}
+                  className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2.5"
+                >
+                  <div className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                    {c.certificate?.certificateNumber}
+                  </div>
+                  <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">{c.title}</div>
+                  <div className="text-xs text-gray-500 dark:text-gray-400 space-y-0.5">
+                    <div>Délivré le {c.certificate?.issuedAt} à {learner.name}</div>
+                    {c.certificate?.issuedBy && (
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                        Émis par : {c.certificate.issuedBy}
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAttestation(c)}
+                      className="py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Télécharger
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCertificateCourse(c)}
+                      className="py-1.5 px-2.5 rounded-lg bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50"
+                    >
+                      Aperçu QR
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       ) : (
-        <div className="space-y-6 no-print">
+        <div className="space-y-5 no-print">
+          {/* Focus Resume Card */}
+          {resumeCourse && (
+            <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                  {resumePct === 100 ? 'Dernier parcours complété' : 'Reprendre ma formation en cours'}
+                </div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-gray-100 truncate">
+                  {resumeCourse.title}
+                </h3>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+                  {resumeNextLesson && <span>Prochaine leçon : {resumeNextLesson.title}</span>}
+                  <span>·</span>
+                  <span className="tabular-nums font-semibold text-gray-700 dark:text-gray-300">
+                    {resumeDoneCount}/{resumeCourse.lessons.length} modules ({resumePct}%)
+                  </span>
+                </div>
+                <div className="max-w-md bg-gray-100 dark:bg-gray-800 rounded-full h-1.5 overflow-hidden pt-0">
+                  <div
+                    className={`h-1.5 rounded-full transition-all ${
+                      resumePct === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                    }`}
+                    style={{ width: `${resumePct}%` }}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openCourseOverview(resumeCourse)}
+                  className="px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 whitespace-nowrap"
+                >
+                  Fiche
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCoursePlayer(resumeCourse)}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5 fill-white" />
+                  {resumePct === 0 ? 'Démarrer' : resumePct === 100 ? 'Revoir' : 'Continuer le cours'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Modality Filter */}
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -2008,43 +2115,6 @@ export const LearnerPortalModule: React.FC = () => {
               })}
             </div>
           )}
-
-          {/* Mes Certificats & Attestations */}
-          <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-6 space-y-4 shadow-sm">
-            <h3 className="font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
-              <Award className="w-5 h-5 text-amber-500" />
-              Mes Certificats & Attestations nominatives ({certificatesEarned.length})
-            </h3>
-            {certificatesEarned.length === 0 ? (
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                Aucun certificat.
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {certificatesEarned.map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2"
-                  >
-                    <div className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                      {c.certificate?.certificateNumber}
-                    </div>
-                    <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">{c.title}</div>
-                    <div className="text-xs text-gray-500 dark:text-gray-400">
-                      Délivré le {c.certificate?.issuedAt} à {learner.name}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setCertificateCourse(c)}
-                      className="w-full py-1.5 rounded-lg bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50"
-                    >
-                      Afficher / Imprimer PDF
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
         </div>
       )}
 

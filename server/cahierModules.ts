@@ -6,9 +6,12 @@ import type {
   CommsOverviewPayload,
   DelegationRecord,
   DirectoryMemberRecord,
+  DocumentCategoryColorScheme,
   DocumentClassification,
+  DocumentLayoutTemplateId,
   DynamicFormTemplate,
   EmployeeHrProfile,
+  EnterpriseDocumentBrandingConfig,
   GedDocumentRecord,
   GedFolder,
   GedOverviewPayload,
@@ -41,7 +44,9 @@ import type {
   OrgAdminOverviewPayload,
   OrgApiToken,
   OrgBackupSnapshot,
+  OrgBorderRadiusPreset,
   OrgSite,
+  OrgSurfacePreset,
   OrgThemeConfig,
   OrgUnitNode,
   OrgWebhook,
@@ -72,9 +77,10 @@ import type {
   WorkflowInstanceRecord,
   WorkflowsOverviewPayload,
 } from '../src/types.js';
-import { store } from './db.js';
+import { findOrgManagerUserId, resolveActiveOrgAndManager, store } from './db.js';
 import { getEmployeeAvatar } from './employeesModule.js';
-import { registerModulePersistence } from './persistence.js';
+import { registerModulePersistence, saveServerSnapshotNow, scheduleServerSave } from './persistence.js';
+import { saasState } from './saas/store/saasState.js';
 
 function resolveUserAvatarUrl(userId?: string, email?: string): string | undefined {
   if (!userId && !email) return undefined;
@@ -100,7 +106,7 @@ function resolveUserAvatarUrl(userId?: string, email?: string): string | undefin
 
 export interface ActiveActorContext {
   id: string;
-  space: 'intranet' | 'accounting' | 'learner' | 'instructor' | 'provider' | 'superadmin';
+  space: 'intranet' | 'accounting' | 'learner' | 'instructor' | 'provider' | 'client' | 'superadmin';
   role: string;
   name: string;
   email: string;
@@ -148,289 +154,13 @@ const leaveRules: LeaveTypeRule[] = [
   { code: 'SANS_SOLDE', label: 'Congé sans solde', annualAllowanceDays: 30, monthlyAccrualDays: 0, carryoverMaxDays: 0, requiresJustification: false, noticeDays: 15, paid: false },
 ];
 
-const hrProfiles: EmployeeHrProfile[] = [
-  {
-    userId: 'int-u-1',
-    matricule: 'TPD-001',
-    name: 'Cheikh Tidiane Fall',
-    email: 'direction@teranga-demo.sn',
-    phone: '+221 77 632 10 01',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Direction Générale',
-    service: 'Présidence & Stratégie',
-    site: 'Dakar Plateau',
-    jobTitle: 'Directeur Général',
-    managerName: 'Conseil d’Administration',
-    contractType: 'CDI',
-    hireDate: '2021-02-01',
-    medicalVisitDate: '2026-12-10',
-    idExpiryDate: '2029-05-14',
-    workCycle: 'FIXE_08_17',
-    seniorityYears: 5,
-  },
-  {
-    userId: 'int-u-2',
-    matricule: 'TPD-014',
-    name: 'Fatou Binetou Sarr',
-    email: 'manager@teranga-demo.sn',
-    phone: '+221 77 540 22 18',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Pôle Événementiel & Projets',
-    service: 'Production & Protocole',
-    site: 'Dakar Plateau',
-    jobTitle: 'Responsable Pôle Événementiel',
-    managerName: 'Cheikh Tidiane Fall',
-    contractType: 'CDI',
-    hireDate: '2022-06-15',
-    medicalVisitDate: '2026-11-28',
-    idExpiryDate: '2028-03-19',
-    workCycle: 'HYBRIDE',
-    seniorityYears: 4,
-  },
-  {
-    userId: 'int-u-3',
-    matricule: 'TPD-029',
-    name: 'Moussa Ndiaye',
-    email: 'employe@teranga-demo.sn',
-    phone: '+221 78 411 90 45',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Pôle Événementiel & Projets',
-    service: 'Logistique Terrain',
-    site: 'Diamniadio',
-    jobTitle: 'Chargé de Logistique',
-    managerName: 'Fatou Binetou Sarr',
-    contractType: 'CDD',
-    hireDate: '2025-01-10',
-    contractEndDate: '2026-12-31',
-    probationEndDate: '2025-04-10',
-    medicalVisitDate: '2026-11-25',
-    idExpiryDate: '2027-01-18',
-    workCycle: 'ROTATION_EQUIPE',
-    seniorityYears: 1,
-  },
-  {
-    userId: 'acc-u-1',
-    matricule: 'TPD-008',
-    name: 'Amadou Konté',
-    email: 'comptabilite@teranga-demo.sn',
-    phone: '+221 77 312 45 80',
-    organizationId: 'tpd-demo-accounting',
-    department: 'Finance & SYSCOHADA',
-    service: 'Comptabilité Générale',
-    site: 'Dakar Plateau',
-    jobTitle: 'Directeur Administratif & Financier',
-    managerName: 'Cheikh Tidiane Fall',
-    contractType: 'CDI',
-    hireDate: '2021-09-01',
-    medicalVisitDate: '2027-02-15',
-    idExpiryDate: '2028-11-30',
-    workCycle: 'FIXE_08_17',
-    seniorityYears: 5,
-  },
-];
+const hrProfiles: EmployeeHrProfile[] = [];
 
-const leaveBalances: LeaveBalanceRecord[] = [
-  { userId: 'int-u-1', leaveType: 'ANNUEL', acquiredDays: 24, usedDays: 6, pendingDays: 0, remainingDays: 18 },
-  { userId: 'int-u-1', leaveType: 'RECUPERATION', acquiredDays: 4, usedDays: 1, pendingDays: 0, remainingDays: 3 },
-  { userId: 'int-u-2', leaveType: 'ANNUEL', acquiredDays: 22, usedDays: 5, pendingDays: 3, remainingDays: 14 },
-  { userId: 'int-u-2', leaveType: 'RECUPERATION', acquiredDays: 5, usedDays: 2, pendingDays: 0, remainingDays: 3 },
-  { userId: 'int-u-3', leaveType: 'ANNUEL', acquiredDays: 20, usedDays: 4, pendingDays: 2, remainingDays: 14 },
-  { userId: 'int-u-3', leaveType: 'RECUPERATION', acquiredDays: 3, usedDays: 0, pendingDays: 0, remainingDays: 3 },
-  { userId: 'acc-u-1', leaveType: 'ANNUEL', acquiredDays: 24, usedDays: 8, pendingDays: 0, remainingDays: 16 },
-  { userId: 'acc-u-1', leaveType: 'RECUPERATION', acquiredDays: 2, usedDays: 0, pendingDays: 0, remainingDays: 2 },
-];
+const leaveBalances: LeaveBalanceRecord[] = [];
 
-const leaveRequests: LeaveRequestRecord[] = [
-  {
-    id: 'lvr-1',
-    reference: 'CNG-2026-041',
-    userId: 'int-u-3',
-    userName: 'Moussa Ndiaye',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Pôle Événementiel & Projets',
-    site: 'Diamniadio',
-    leaveType: 'ANNUEL',
-    startDate: '2026-11-24',
-    endDate: '2026-11-25',
-    halfDay: 'FULL',
-    workingDays: 2,
-    reason: 'Démarches familiales à Thiès après montage Sommet Diamniadio.',
-    status: 'EN_ATTENTE',
-    currentApproverName: 'Fatou Binetou Sarr',
-    createdAt: '2026-11-17T10:15:00Z',
-  },
-  {
-    id: 'lvr-2',
-    reference: 'CNG-2026-039',
-    userId: 'int-u-2',
-    userName: 'Fatou Binetou Sarr',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Pôle Événementiel & Projets',
-    site: 'Dakar Plateau',
-    leaveType: 'ANNUEL',
-    startDate: '2026-12-02',
-    endDate: '2026-12-04',
-    halfDay: 'FULL',
-    workingDays: 3,
-    reason: 'Repos annuel post-clôture forum économique.',
-    status: 'EN_ATTENTE',
-    currentApproverName: 'Cheikh Tidiane Fall',
-    createdAt: '2026-11-16T15:30:00Z',
-  },
-  {
-    id: 'lvr-3',
-    reference: 'CNG-2026-032',
-    userId: 'int-u-3',
-    userName: 'Moussa Ndiaye',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Pôle Événementiel & Projets',
-    site: 'Diamniadio',
-    leaveType: 'RECUPERATION',
-    startDate: '2026-11-10',
-    endDate: '2026-11-10',
-    halfDay: 'AFTERNOON',
-    workingDays: 0.5,
-    reason: 'Récupération astreinte samedi soir.',
-    status: 'APPROUVE',
-    currentApproverName: 'Fatou Binetou Sarr',
-    decidedByName: 'Fatou Binetou Sarr',
-    decidedAt: '2026-11-08T11:00:00Z',
-    decisionNote: 'Validé — continuité assurée sur Diamniadio.',
-    createdAt: '2026-11-07T09:00:00Z',
-  },
-  {
-    id: 'lvr-4',
-    reference: 'CNG-2026-036',
-    userId: 'int-u-2',
-    userName: 'Fatou Binetou Sarr',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Pôle Événementiel & Projets',
-    site: 'Dakar Plateau',
-    leaveType: 'MISSION',
-    startDate: '2026-11-19',
-    endDate: '2026-11-20',
-    halfDay: 'FULL',
-    workingDays: 2,
-    reason: 'Supervision technique et protocole Sommet Économique à Diamniadio.',
-    status: 'APPROUVE',
-    currentApproverName: 'Cheikh Tidiane Fall',
-    decidedByName: 'Cheikh Tidiane Fall',
-    decidedAt: '2026-11-12T14:20:00Z',
-    decisionNote: 'Ordre de mission validé — véhicule de service affecté.',
-    createdAt: '2026-11-11T09:30:00Z',
-  },
-  {
-    id: 'lvr-5',
-    reference: 'CNG-2026-038',
-    userId: 'int-u-3',
-    userName: 'Moussa Ndiaye',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Pôle Événementiel & Projets',
-    site: 'Diamniadio',
-    leaveType: 'MALADIE',
-    startDate: '2026-11-20',
-    endDate: '2026-11-20',
-    halfDay: 'FULL',
-    workingDays: 1,
-    reason: 'Arrêt médical court avec justificatif médical confidentiel.',
-    attachmentLabel: 'certificat-medical-nov2026.pdf',
-    status: 'APPROUVE',
-    currentApproverName: 'Fatou Binetou Sarr',
-    decidedByName: 'Cheikh Tidiane Fall',
-    decidedAt: '2026-11-18T16:10:00Z',
-    createdAt: '2026-11-18T12:00:00Z',
-  },
-  {
-    id: 'lvr-6',
-    reference: 'CNG-2026-040',
-    userId: 'acc-u-1',
-    userName: 'Amadou Konté',
-    organizationId: 'tpd-demo-accounting',
-    department: 'Finance & SYSCOHADA',
-    site: 'Dakar Plateau',
-    leaveType: 'ANNUEL',
-    startDate: '2026-11-20',
-    endDate: '2026-11-21',
-    halfDay: 'FULL',
-    workingDays: 1,
-    reason: 'Repos annuel planifié après clôture budgétaire mensuelle.',
-    status: 'APPROUVE',
-    currentApproverName: 'Cheikh Tidiane Fall',
-    decidedByName: 'Cheikh Tidiane Fall',
-    decidedAt: '2026-11-14T10:00:00Z',
-    createdAt: '2026-11-13T11:45:00Z',
-  },
-  {
-    id: 'lvr-7',
-    reference: 'CNG-2026-042',
-    userId: 'int-u-1',
-    userName: 'Cheikh Tidiane Fall',
-    organizationId: 'tpd-demo-intranet',
-    department: 'Direction Générale',
-    site: 'Dakar Plateau',
-    leaveType: 'MISSION',
-    startDate: '2026-11-27',
-    endDate: '2026-11-27',
-    halfDay: 'MORNING',
-    workingDays: 0.5,
-    reason: 'Audience institutionnelle UEMOA — Dakar Plateau.',
-    status: 'APPROUVE_N1',
-    currentApproverName: 'Conseil d’Administration',
-    createdAt: '2026-11-17T08:40:00Z',
-  },
-];
+const leaveRequests: LeaveRequestRecord[] = [];
 
-const attendanceEntries: AttendanceEntry[] = [
-  {
-    id: 'att-1',
-    userId: 'int-u-1',
-    userName: 'Cheikh Tidiane Fall',
-    organizationId: 'tpd-demo-intranet',
-    date: '2026-11-18',
-    checkInTime: '08:12',
-    site: 'Dakar Plateau',
-    mode: 'QR_SITE',
-    overtimeHours: 0,
-    status: 'PRESENT',
-  },
-  {
-    id: 'att-2',
-    userId: 'int-u-2',
-    userName: 'Fatou Binetou Sarr',
-    organizationId: 'tpd-demo-intranet',
-    date: '2026-11-18',
-    checkInTime: '08:25',
-    site: 'Dakar Plateau',
-    mode: 'DECLARATIF',
-    overtimeHours: 1,
-    status: 'PRESENT',
-  },
-  {
-    id: 'att-3',
-    userId: 'int-u-3',
-    userName: 'Moussa Ndiaye',
-    organizationId: 'tpd-demo-intranet',
-    date: '2026-11-18',
-    checkInTime: '08:48',
-    site: 'Diamniadio',
-    mode: 'QR_SITE',
-    overtimeHours: 0,
-    status: 'RETARD',
-    note: 'Embouteillage péage Diamniadio signalé.',
-  },
-  {
-    id: 'att-4',
-    userId: 'acc-u-1',
-    userName: 'Amadou Konté',
-    organizationId: 'tpd-demo-accounting',
-    date: '2026-11-18',
-    checkInTime: '08:05',
-    site: 'Dakar Plateau',
-    mode: 'DECLARATIF',
-    overtimeHours: 0,
-    status: 'PRESENT',
-  },
-];
+const attendanceEntries: AttendanceEntry[] = [];
 
 interface AttendanceQrCheckpointInternal {
   id: string;
@@ -447,50 +177,10 @@ interface AttendanceQrCheckpointInternal {
   rotatedAt?: string;
 }
 
-const attendanceQrCheckpoints: AttendanceQrCheckpointInternal[] = [
-  {
-    id: 'qrpt-dkr-1',
-    code: 'TPD-DKR-01',
-    label: 'Accueil Siège Dakar Plateau',
-    siteName: 'Dakar Plateau',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    tokenVersion: 1,
-    active: true,
-    checkpointSecret: crypto.randomBytes(32).toString('hex'),
-    createdByName: 'Cheikh Tidiane Fall',
-    createdAt: '2026-11-01T08:00:00Z',
-  },
-  {
-    id: 'qrpt-cicad-2',
-    code: 'TPD-CICAD-02',
-    label: 'Antenne CICAD Diamniadio — Hall B',
-    siteName: 'Diamniadio',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    tokenVersion: 1,
-    active: true,
-    checkpointSecret: crypto.randomBytes(32).toString('hex'),
-    createdByName: 'Fatou Binetou Sarr',
-    createdAt: '2026-11-05T08:00:00Z',
-  },
-  {
-    id: 'qrpt-ths-3',
-    code: 'TPD-THS-03',
-    label: 'Campus Régional Thiès',
-    siteName: 'Thiès',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    tokenVersion: 1,
-    active: true,
-    checkpointSecret: crypto.randomBytes(32).toString('hex'),
-    createdByName: 'Cheikh Tidiane Fall',
-    createdAt: '2026-11-10T08:00:00Z',
-  },
-];
+const attendanceQrCheckpoints: AttendanceQrCheckpointInternal[] = [];
 
 function resolveCompanyOrgId(orgId: string): string {
-  return orgId === 'tpd-demo-accounting' ? 'tpd-demo-intranet' : orgId;
+  return orgId;
 }
 
 function extractQrTokenString(raw: string): string {
@@ -621,28 +311,7 @@ function toPublicQrCheckpoint(cp: AttendanceQrCheckpointInternal, todayIso: stri
   };
 }
 
-const hrAttestations: HrAttestationRecord[] = [
-  {
-    id: 'ats-1',
-    reference: 'ATT-2026-018',
-    userId: 'int-u-3',
-    userName: 'Moussa Ndiaye',
-    type: 'TRAVAIL',
-    issuedAt: '2026-11-05',
-    verificationCode: 'QR-TPD-2026-9841',
-    signedBy: 'Cheikh Tidiane Fall (DG)',
-  },
-  {
-    id: 'ats-2',
-    reference: 'ATT-2026-019',
-    userId: 'int-u-2',
-    userName: 'Fatou Binetou Sarr',
-    type: 'SALAIRE',
-    issuedAt: '2026-11-12',
-    verificationCode: 'QR-TPD-2026-9912',
-    signedBy: 'Amadou Konté (DAF)',
-  },
-];
+const hrAttestations: HrAttestationRecord[] = [];
 
 // 2. Workflows & Dynamic Forms
 const formTemplates: DynamicFormTemplate[] = [
@@ -730,281 +399,20 @@ const formTemplates: DynamicFormTemplate[] = [
   },
 ];
 
-const workflowInstances: WorkflowInstanceRecord[] = [
-  {
-    id: 'wf-1',
-    reference: 'DEM-2026-104',
-    templateId: 'tpl-2',
-    templateVersion: 1,
-    category: 'ORDRE_MISSION',
-    title: 'Mission repérage logistique Sommet Diamniadio',
-    requesterId: 'int-u-3',
-    requesterName: 'Moussa Ndiaye',
-    organizationId: 'tpd-demo-intranet',
-    space: 'intranet',
-    department: 'Pôle Événementiel & Projets',
-    amountFcfa: 85000,
-    formValues: {
-      destination: 'CICAD Diamniadio',
-      dateDepart: '2026-11-21',
-      montantFcfa: '85000',
-      objet: 'Coordination technique éclairage et badges VIP.',
-    },
-    steps: ['Manager N+1', 'DAF / Comptabilité'],
-    currentStepIndex: 0,
-    currentApproverRole: 'Manager N+1',
-    status: 'EN_ATTENTE',
-    slaDeadlineAt: '2026-11-20T18:00:00Z',
-    history: [
-      {
-        id: 'wfh-1',
-        stepLabel: 'Dépôt initial',
-        actorId: 'int-u-3',
-        actorName: 'Moussa Ndiaye',
-        action: 'SOUMIS',
-        comment: 'Demande soumise pour mission terrain CICAD.',
-        timestamp: '2026-11-17T11:20:00Z',
-      },
-    ],
-    comments: [
-      {
-        id: 'wfc-1',
-        authorId: 'int-u-3',
-        authorName: 'Moussa Ndiaye',
-        visibility: 'PUBLIC',
-        content: 'Véhicule de service requis dès 08h00.',
-        createdAt: '2026-11-17T11:25:00Z',
-      },
-    ],
-    createdAt: '2026-11-17T11:20:00Z',
-    updatedAt: '2026-11-17T11:20:00Z',
-  },
-  {
-    id: 'wf-2',
-    reference: 'DEM-2026-102',
-    templateId: 'tpl-3',
-    templateVersion: 3,
-    category: 'NOTE_FRAIS',
-    title: 'Note de frais accueil délégation Sonatel Business',
-    requesterId: 'int-u-2',
-    requesterName: 'Fatou Binetou Sarr',
-    organizationId: 'tpd-demo-intranet',
-    space: 'intranet',
-    department: 'Pôle Événementiel & Projets',
-    amountFcfa: 145000,
-    formValues: {
-      categorieFrais: 'Restauration client',
-      montantFcfa: '145000',
-      dateDepense: '2026-11-15',
-      justificatif: 'FAC-RAD-8821',
-    },
-    steps: ['Manager N+1', 'DAF / Comptabilité'],
-    currentStepIndex: 1,
-    currentApproverRole: 'DAF / Comptabilité',
-    status: 'EN_ATTENTE',
-    slaDeadlineAt: '2026-11-19T17:00:00Z',
-    history: [
-      {
-        id: 'wfh-2',
-        stepLabel: 'Dépôt initial',
-        actorId: 'int-u-2',
-        actorName: 'Fatou Binetou Sarr',
-        action: 'SOUMIS',
-        comment: 'Déjeuner de cadrage contrat cadre 2027.',
-        timestamp: '2026-11-16T09:10:00Z',
-      },
-      {
-        id: 'wfh-3',
-        stepLabel: 'Manager N+1',
-        actorId: 'int-u-1',
-        actorName: 'Cheikh Tidiane Fall',
-        action: 'APPROUVE',
-        comment: 'Bon pour transmission au DAF.',
-        timestamp: '2026-11-16T14:40:00Z',
-      },
-    ],
-    comments: [],
-    createdAt: '2026-11-16T09:10:00Z',
-    updatedAt: '2026-11-16T14:40:00Z',
-  },
-  {
-    id: 'wf-3',
-    reference: 'DEM-2026-098',
-    templateId: 'tpl-5',
-    templateVersion: 1,
-    category: 'FORMATION',
-    title: 'Prise en charge Certification Audit SYSCOHADA',
-    requesterId: 'lrn-1',
-    requesterName: 'Awa Diagne',
-    organizationId: 'Sonatel Business SA',
-    space: 'learner',
-    department: 'Direction Projets',
-    amountFcfa: 350000,
-    formValues: {
-      intitule: 'Maîtrise SYSCOHADA Révisé & Audit Financier',
-      montantFcfa: '350000',
-      objectifs: 'Validation compétences contrôle interne.',
-    },
-    steps: ['RH / Direction'],
-    currentStepIndex: 0,
-    currentApproverRole: 'RH / Direction',
-    status: 'APPROUVEE',
-    slaDeadlineAt: '2026-11-14T18:00:00Z',
-    verificationQrCode: 'QR-WF-2026-098',
-    history: [
-      {
-        id: 'wfh-4',
-        stepLabel: 'Dépôt initial',
-        actorId: 'lrn-1',
-        actorName: 'Awa Diagne',
-        action: 'SOUMIS',
-        comment: 'Demande de prise en charge plan de formation.',
-        timestamp: '2026-11-12T10:00:00Z',
-      },
-      {
-        id: 'wfh-5',
-        stepLabel: 'RH / Direction',
-        actorId: 'sup-1',
-        actorName: 'Validation Direction',
-        action: 'APPROUVE',
-        comment: 'Budget formation approuvé.',
-        timestamp: '2026-11-13T16:15:00Z',
-      },
-    ],
-    comments: [],
-    createdAt: '2026-11-12T10:00:00Z',
-    updatedAt: '2026-11-13T16:15:00Z',
-  },
-];
+const workflowInstances: WorkflowInstanceRecord[] = [];
 
-const delegations: DelegationRecord[] = [
-  {
-    id: 'del-1',
-    delegatorUserId: 'int-u-1',
-    delegatorName: 'Cheikh Tidiane Fall',
-    delegateUserId: 'int-u-2',
-    delegateName: 'Fatou Binetou Sarr',
-    organizationId: 'tpd-demo-intranet',
-    startDate: '2026-11-25',
-    endDate: '2026-11-29',
-    scope: 'Congés & ordres de mission < 250 000 FCFA',
-    active: true,
-  },
-];
+const delegations: DelegationRecord[] = [];
 
 // 3. GED & Documents
 const gedFolders: GedFolder[] = [
-  { id: 'fld-rh', name: 'Dossiers RH & Bulletins de paie', department: 'Ressources Humaines', organizationId: 'tpd-demo-intranet', classification: 'CONFIDENTIEL', retentionYears: 10 },
-  { id: 'fld-gov', name: 'Gouvernance, Procédures & Loi 2008-12 CDP', department: 'Direction Générale', organizationId: 'tpd-demo-intranet', classification: 'INTERNE', retentionYears: 10 },
-  { id: 'fld-ev', name: 'Dossiers Événements & Protocoles', department: 'Pôle Événementiel', organizationId: 'tpd-demo-intranet', classification: 'INTERNE', retentionYears: 5 },
-  { id: 'fld-fin', name: 'Pièces Comptables & Contrats SYSCOHADA', department: 'Finance & Audit', organizationId: 'tpd-demo-accounting', classification: 'CONFIDENTIEL', retentionYears: 10 },
+  { id: 'fld-rh', name: 'Dossiers RH & Bulletins de paie', department: 'Ressources Humaines', organizationId: 'global', classification: 'CONFIDENTIEL', retentionYears: 10 },
+  { id: 'fld-gov', name: 'Gouvernance, Procédures & Loi 2008-12 CDP', department: 'Direction Générale', organizationId: 'global', classification: 'INTERNE', retentionYears: 10 },
+  { id: 'fld-ev', name: 'Dossiers Événements & Protocoles', department: 'Pôle Événementiel', organizationId: 'global', classification: 'INTERNE', retentionYears: 5 },
+  { id: 'fld-fin', name: 'Pièces Comptables & Contrats SYSCOHADA', department: 'Finance & Audit', organizationId: 'global', classification: 'CONFIDENTIEL', retentionYears: 10 },
   { id: 'fld-acad', name: 'Supports Pédagogiques & Attestations', department: 'Formation Pro', organizationId: 'global', classification: 'PUBLIC', retentionYears: 5 },
 ];
 
-const gedDocuments: GedDocumentRecord[] = [
-  {
-    id: 'doc-1',
-    reference: 'GED-2026-001',
-    folderId: 'fld-gov',
-    title: 'Règlement Intérieur & Charte Sécurité Teranga 2026.pdf',
-    category: 'PROCEDURE',
-    mimeType: 'application/pdf',
-    sizeKb: 840,
-    organizationId: 'tpd-demo-intranet',
-    ownerUserId: 'int-u-1',
-    ownerName: 'Cheikh Tidiane Fall',
-    classification: 'INTERNE',
-    currentVersion: 2,
-    versions: [
-      { version: 1, uploadedBy: 'Cheikh Tidiane Fall', uploadedAt: '2026-01-10T09:00:00Z', changeNote: 'Édition initiale 2026', sizeKb: 790 },
-      { version: 2, uploadedBy: 'Cheikh Tidiane Fall', uploadedAt: '2026-10-05T14:30:00Z', changeNote: 'Mise à jour conformité CDP loi 2008-12', sizeKb: 840 },
-    ],
-    tags: ['Règlement', 'CDP', 'Conformité'],
-    signedByName: 'Cheikh Tidiane Fall',
-    signedAt: '2026-10-05T14:35:00Z',
-    requiresAcknowledgement: true,
-    acknowledgedByIds: ['int-u-1', 'int-u-2'],
-    shareLinks: [],
-    retentionUntil: '2036-10-05',
-    updatedAt: '2026-10-05T14:35:00Z',
-  },
-  {
-    id: 'doc-2',
-    reference: 'GED-2026-014',
-    folderId: 'fld-rh',
-    title: 'Bulletin de paie — Octobre 2026 — Moussa Ndiaye.pdf',
-    category: 'BULLETIN_PAIE',
-    mimeType: 'application/pdf',
-    sizeKb: 215,
-    organizationId: 'tpd-demo-intranet',
-    ownerUserId: 'acc-u-1',
-    ownerName: 'Amadou Konté',
-    targetUserId: 'int-u-3',
-    classification: 'SECRET',
-    currentVersion: 1,
-    versions: [
-      { version: 1, uploadedBy: 'Amadou Konté', uploadedAt: '2026-11-02T10:00:00Z', changeNote: 'Dépôt automatique paie Octobre', sizeKb: 215 },
-    ],
-    tags: ['Paie', 'Octobre 2026', 'Confidentiel'],
-    signedByName: 'Amadou Konté',
-    signedAt: '2026-11-02T10:05:00Z',
-    requiresAcknowledgement: true,
-    acknowledgedByIds: [],
-    shareLinks: [],
-    retentionUntil: '2036-11-02',
-    updatedAt: '2026-11-02T10:05:00Z',
-  },
-  {
-    id: 'doc-3',
-    reference: 'GED-2026-019',
-    folderId: 'fld-fin',
-    title: 'Liasse Fiscale & Balance SYSCOHADA Q3 2026.xlsx',
-    category: 'FACTURE_PIECE',
-    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    sizeKb: 1420,
-    organizationId: 'tpd-demo-accounting',
-    ownerUserId: 'acc-u-1',
-    ownerName: 'Amadou Konté',
-    classification: 'CONFIDENTIEL',
-    currentVersion: 1,
-    versions: [
-      { version: 1, uploadedBy: 'Amadou Konté', uploadedAt: '2026-11-12T16:20:00Z', changeNote: 'Clôture trimestrielle validée', sizeKb: 1420 },
-    ],
-    tags: ['SYSCOHADA', 'Audit', 'Q3'],
-    signedByName: 'Amadou Konté',
-    signedAt: '2026-11-12T16:25:00Z',
-    requiresAcknowledgement: false,
-    acknowledgedByIds: ['acc-u-1'],
-    shareLinks: [
-      { id: 'sh-1', token: 'tpd-sh-99a2f', expiresAt: '2026-11-30', hasPassword: true, accessCount: 2 },
-    ],
-    retentionUntil: '2036-11-12',
-    updatedAt: '2026-11-12T16:25:00Z',
-  },
-  {
-    id: 'doc-4',
-    reference: 'GED-2026-022',
-    folderId: 'fld-acad',
-    title: 'Guide Architecture Cloud Souverain & UEMOA.pdf',
-    category: 'SUPPORT_COURS',
-    mimeType: 'application/pdf',
-    sizeKb: 2450,
-    organizationId: 'global',
-    ownerUserId: 'inst-1',
-    ownerName: 'Ibrahima Diallo',
-    classification: 'PUBLIC',
-    currentVersion: 1,
-    versions: [
-      { version: 1, uploadedBy: 'Ibrahima Diallo', uploadedAt: '2026-11-14T11:00:00Z', changeNote: 'Support officiel cohorte Novembre', sizeKb: 2450 },
-    ],
-    tags: ['Formation', 'Cloud', 'Support'],
-    requiresAcknowledgement: false,
-    acknowledgedByIds: [],
-    shareLinks: [],
-    retentionUntil: '2031-11-14',
-    updatedAt: '2026-11-14T11:00:00Z',
-  },
-];
+const gedDocuments: GedDocumentRecord[] = [];
 
 interface StoredGedBinary {
   fileName: string;
@@ -1078,160 +486,21 @@ function parseGedDataUrl(
 }
 
 // 4. Official Memos, Polls & Directory
-const officialMemos: OfficialMemoRecord[] = [
-  {
-    id: 'mem-1',
-    reference: 'NS-2026-018',
-    title: 'Note de service : Procédure dématérialisée des congés & jours fériés 2026',
-    summary: 'Toutes les demandes de congé et permissions passent désormais par le portail RH avec calcul automatique des jours ouvrés.',
-    body: 'À compter du 1er novembre 2026, l’ensemble des collaborateurs et managers doit déposer et valider les demandes de congés via le module RH de Teranga Prestige Digital. Le calendrier officiel des jours fériés du Sénégal est préchargé. Un accusé de lecture est obligatoire sous 48h.',
-    importance: 'URGENT',
-    status: 'PUBLIEE',
-    pinned: true,
-    requiresAck: true,
-    audienceLabel: 'Toute l’organisation',
-    organizationId: 'global',
-    authorId: 'int-u-1',
-    authorName: 'Cheikh Tidiane Fall',
-    authorRole: 'Directeur Général',
-    publishedAt: '2026-11-15T09:00:00Z',
-    readByUserIds: ['int-u-1', 'int-u-2'],
-    targetAudienceCount: 6,
-  },
-  {
-    id: 'mem-2',
-    reference: 'NS-2026-019',
-    title: 'Plan de continuité & accueil délégations au CICAD Diamniadio',
-    summary: 'Consignes protocolaires, pointage QR site et badges visiteurs obligatoires.',
-    body: 'Les équipes mobilisées sur le site de Diamniadio doivent enregistrer leur pointage à l’arrivée et veiller à l’inscription de chaque prestataire externe dans le registre des visiteurs.',
-    importance: 'IMPORTANT',
-    status: 'PUBLIEE',
-    pinned: false,
-    requiresAck: true,
-    audienceLabel: 'Pôle Événementiel & Prestataires',
-    organizationId: 'global',
-    authorId: 'int-u-2',
-    authorName: 'Fatou Binetou Sarr',
-    authorRole: 'Responsable Pôle Événementiel',
-    publishedAt: '2026-11-17T14:00:00Z',
-    readByUserIds: ['int-u-2'],
-    targetAudienceCount: 5,
-  },
-];
+const officialMemos: OfficialMemoRecord[] = [];
 
-const internalPolls: InternalPollRecord[] = [
-  {
-    id: 'pol-1',
-    question: 'Créneau préféré pour l’atelier mensuel de conduite du changement ?',
-    description: 'Sondage interne pour organiser la session pratique d’adoption des nouveaux modules.',
-    anonymous: true,
-    organizationId: 'global',
-    createdByName: 'Fatou Binetou Sarr',
-    closesAt: '2026-11-28',
-    options: [
-      { id: 'opt-1', label: 'Mardi matin (09h30 – 11h00)', votes: 7 },
-      { id: 'opt-2', label: 'Jeudi après-midi (15h00 – 16h30)', votes: 5 },
-      { id: 'opt-3', label: 'Vendredi matin (10h00 – 11h30)', votes: 3 },
-    ],
-    votedUserIds: ['int-u-1'],
-    status: 'OUVERT',
-  },
-];
+const internalPolls: InternalPollRecord[] = [];
 
 // 5. Smart Notifications & Preferences
-const notificationsList: NotificationItem[] = [
-  {
-    id: 'ntf-1',
-    userId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    title: 'Demande de congé à valider — Fatou Binetou Sarr',
-    message: 'CNG-2026-039 (3 jours ouvrés du 02 au 04 déc.) en attente de votre arbitrage.',
-    category: 'RH',
-    priority: 'HAUTE',
-    channelsSent: ['IN_APP', 'EMAIL'],
-    targetSection: 'hr',
-    read: false,
-    createdAt: '2026-11-17T16:10:00Z',
-  },
-  {
-    id: 'ntf-2',
-    userId: 'int-u-2',
-    organizationId: 'tpd-demo-intranet',
-    title: 'Circuit validation N+1 — Ordre de mission DEM-2026-104',
-    message: 'Moussa Ndiaye sollicite 85 000 FCFA pour le repérage CICAD Diamniadio.',
-    category: 'WORKFLOW',
-    priority: 'URGENTE',
-    channelsSent: ['IN_APP', 'SMS', 'EMAIL'],
-    targetSection: 'workflows',
-    read: false,
-    createdAt: '2026-11-17T11:25:00Z',
-  },
-  {
-    id: 'ntf-3',
-    userId: 'int-u-3',
-    organizationId: 'tpd-demo-intranet',
-    title: 'Bulletin de paie Octobre 2026 disponible',
-    message: 'Votre bulletin GED-2026-014 a été déposé dans votre coffre GED (accusé requis).',
-    category: 'GED',
-    priority: 'NORMALE',
-    channelsSent: ['IN_APP', 'EMAIL'],
-    targetSection: 'ged',
-    read: false,
-    createdAt: '2026-11-16T10:00:00Z',
-  },
-  {
-    id: 'ntf-4',
-    userId: 'acc-u-1',
-    organizationId: 'tpd-demo-accounting',
-    title: 'Validation DAF requise — Note de frais DEM-2026-102',
-    message: '145 000 FCFA approuvés par N+1, en attente de visa comptable.',
-    category: 'WORKFLOW',
-    priority: 'HAUTE',
-    channelsSent: ['IN_APP', 'EMAIL'],
-    targetSection: 'workflows',
-    read: false,
-    createdAt: '2026-11-16T14:45:00Z',
-  },
-  {
-    id: 'ntf-5',
-    userId: 'sup-1',
-    organizationId: 'tpd-superadmin',
-    title: 'Facture tenant en attente — Hôtel Terrou-Bi Resort',
-    message: 'Échéance abonnement Standard (180 000 FCFA) — relance Wave/OM prête.',
-    category: 'SYSTEME',
-    priority: 'HAUTE',
-    channelsSent: ['IN_APP', 'EMAIL'],
-    targetSection: 'tenants',
-    read: false,
-    createdAt: '2026-11-17T08:30:00Z',
-  },
-];
+const notificationsList: NotificationItem[] = [];
 
 const notificationPrefsByUser = new Map<string, NotificationPreferences>();
 
 // 6. Org Admin: Structure, Sites, Theme, Tokens, Webhooks, Backups
-const orgUnits: OrgUnitNode[] = [
-  { id: 'unit-1', name: 'Direction Générale', type: 'DIRECTION', leadName: 'Cheikh Tidiane Fall', site: 'Dakar Plateau', headcount: 4 },
-  { id: 'unit-2', name: 'Pôle Événementiel & Projets', type: 'DEPARTEMENT', parentId: 'unit-1', leadName: 'Fatou Binetou Sarr', site: 'Dakar Plateau', headcount: 9 },
-  { id: 'unit-3', name: 'Service Logistique & Régie Terrain', type: 'SERVICE', parentId: 'unit-2', leadName: 'Moussa Ndiaye', site: 'Diamniadio', headcount: 5 },
-  { id: 'unit-4', name: 'Direction Administrative & Financière (SYSCOHADA)', type: 'DIRECTION', parentId: 'unit-1', leadName: 'Amadou Konté', site: 'Dakar Plateau', headcount: 3 },
-  { id: 'unit-5', name: 'Institut Teranga Formation', type: 'DEPARTEMENT', parentId: 'unit-1', leadName: 'Ibrahima Diallo', site: 'Thiès / Dakar', headcount: 6 },
-];
+const orgUnits: OrgUnitNode[] = [];
 
-const orgSites: OrgSite[] = [
-  { id: 'site-1', name: 'Siège Dakar Plateau', city: 'Dakar', address: 'Immeuble Teranga, Rue Carnot x Avenue Lamine Guèye', agentCount: 16 },
-  { id: 'site-2', name: 'Antenne CICAD Diamniadio', city: 'Diamniadio', address: 'Pôle Urbain de Diamniadio, Hall B', agentCount: 8 },
-  { id: 'site-3', name: 'Campus Régional Thiès', city: 'Thiès', address: 'Avenue Caen, Quartier Escale', agentCount: 4 },
-];
+const orgSites: OrgSite[] = [];
 
-const DEFAULT_ORG_LOGOS: Record<string, string> = {
-  'tpd-demo-intranet': '/src/assets/images/logo_org_teranga_1795100810532.jpg',
-  'tpd-demo-accounting': '/src/assets/images/logo_org_teranga_1795100810532.jpg',
-  'teranga-events': '/src/assets/images/logo_company_teranex_1795100810852.jpg',
-  'teranga-academy': '/src/assets/images/logo_org_academy_1795100810596.jpg',
-  'sonatel-business': '/src/assets/images/logo_org_sonatel_biz_1795100811818.jpg',
-  'ministere-modernisation': '/src/assets/images/logo_org_public_admin_1795100810727.jpg',
-};
+const DEFAULT_ORG_LOGOS: Record<string, string> = {};
 
 function sanitizeMediaString(val: unknown): { valid: boolean; clear?: boolean; value?: string } {
   if (val === '' || val === null) {
@@ -1251,19 +520,37 @@ function sanitizeMediaString(val: unknown): { valid: boolean; clear?: boolean; v
   return { valid: false };
 }
 
-const orgThemes = new Map<string, OrgThemeConfig>();
-function getOrInitTheme(orgId: string, orgName: string): OrgThemeConfig {
-  const existing = orgThemes.get(orgId);
-  if (existing) return existing;
+function buildDefaultTheme(orgId: string, orgName: string): OrgThemeConfig {
   const tenantMatch = tenantsList.find((t) => t.id === orgId);
-  const isNgo = tenantMatch?.organizationType === 'ONG_ASSOCIATION' || orgId === 'ong-teranga-solidarite';
-  const created: OrgThemeConfig = {
+  const isNgo = tenantMatch?.organizationType === 'ONG_ASSOCIATION';
+  return {
     organizationId: orgId,
     organizationType: tenantMatch?.organizationType || (isNgo ? 'ONG_ASSOCIATION' : 'ENTREPRISE'),
-    displayName: orgName || 'Teranga Prestige Digital',
-    logoUrl: DEFAULT_ORG_LOGOS[orgId] || '/src/assets/images/logo_org_teranga_1795100810532.jpg',
-    primaryColor: isNgo ? '#0F9D73' : '#2563eb',
-    accentColor: '#0f172a',
+    displayName: orgName || tenantMatch?.name || 'Teranga Prestige Digital',
+    brandSubtitle: isNgo ? 'Portail ONG & Programmes' : 'Plateforme Intranet & Gestion',
+    logoUrl: DEFAULT_ORG_LOGOS[orgId] || '',
+    faviconUrl: undefined,
+    primaryColor: isNgo ? '#0F9D73' : '#ec7d43',
+    accentColor: '#0B1F3A',
+    secondaryColor: '#0B1F3A',
+    cardBorderColor: '',
+    surfacePreset: 'ivory',
+    borderRadiusPreset: 'balanced',
+    defaultThemeMode: 'light',
+    useWhiteLabelColors: isNgo,
+    customDomain: tenantMatch?.customDomain || tenantMatch?.subdomain || '',
+    domainVerified: Boolean(tenantMatch?.customDomain),
+    supportEmail: tenantMatch?.adminEmail || '',
+    supportPhone: '',
+    legalEntityName: tenantMatch?.name || orgName || '',
+    rccmNinea: '',
+    headquartersAddress: '',
+    pdfFooterText: '',
+    hidePlatformWatermark: false,
+    loginHeadline: 'Accédez à votre espace sécurisé',
+    loginSubtitle: 'Connectez-vous à votre portail métier unifié.',
+    emailSenderName: orgName || 'Teranga Prestige Digital',
+    emailReplyTo: tenantMatch?.adminEmail || '',
     memberLabel: 'Collaborateur',
     unitLabel: 'Direction',
     ngoTerminology: isNgo
@@ -1285,146 +572,50 @@ function getOrInitTheme(orgId: string, orgName: string): OrgThemeConfig {
       ? [...tenantMatch.enabledModules]
       : [
           'hr',
+          'missions',
+          'reports',
+          'pv',
+          'contracts',
           'workflows',
           'ged',
+          'doc_templates',
+          'learning',
           'comms',
           'operations',
           'tasks',
           'planning',
           'crm',
+          'marketing',
           'accounting',
           'events',
           'training',
           ...(isNgo ? ['pack_ngo'] : []),
         ],
+    updatedAt: new Date().toISOString(),
   };
+}
+
+const orgThemes = new Map<string, OrgThemeConfig>();
+function getOrInitTheme(orgId: string, orgName: string): OrgThemeConfig {
+  const existing = orgThemes.get(orgId);
+  if (existing) return existing;
+  const created = buildDefaultTheme(orgId, orgName);
   orgThemes.set(orgId, created);
   return created;
 }
 
-const orgTokens: OrgApiToken[] = [
-  {
-    id: 'tok-1',
-    label: 'Connecteur Paie Sage / Odoo Dakar',
-    prefix: 'tpd_live_84c1...',
-    scopes: ['hr:read', 'leaves:read', 'payroll:export'],
-    createdAt: '2026-10-01T08:00:00Z',
-    lastUsedAt: '2026-11-17T18:10:00Z',
-    revoked: false,
-  },
-  {
-    id: 'tok-2',
-    label: 'Synchronisation Badgeuse CICAD',
-    prefix: 'tpd_live_19f4...',
-    scopes: ['attendance:write'],
-    createdAt: '2026-10-20T12:00:00Z',
-    lastUsedAt: '2026-11-18T08:48:00Z',
-    revoked: false,
-  },
-];
+const orgTokens: OrgApiToken[] = [];
 
-const orgWebhooks: OrgWebhook[] = [
-  {
-    id: 'wh-1',
-    url: 'https://erp.terangaprestige.sn/webhooks/tpd-v1',
-    events: ['leave.approved', 'request.completed', 'post.published'],
-    hmacSecretMasked: 'whsec_••••••••9f2a',
-    active: true,
-    lastDeliveryStatus: 'OK',
-  },
-];
+const orgWebhooks: OrgWebhook[] = [];
 
-const orgBackups: OrgBackupSnapshot[] = [
-  { id: 'bkp-1', createdAt: '2026-11-18T03:00:00Z', sizeMb: 412, type: 'QUOTIDIENNE_AUTO', status: 'VERIFIEE' },
-  { id: 'bkp-2', createdAt: '2026-11-17T03:00:00Z', sizeMb: 409, type: 'QUOTIDIENNE_AUTO', status: 'VERIFIEE' },
-];
+const orgBackups: OrgBackupSnapshot[] = [];
 
 // 7. Operations: Institutional Mail, Visitors, Shared Resources
-const institutionalMail: InstitutionalMailRecord[] = [
-  {
-    id: 'mail-1',
-    reference: 'ARR-2026-214',
-    direction: 'ARRIVEE',
-    subject: 'Convention cadre Formation Agents Publics 2027',
-    correspondent: 'Ministère de la Fonction Publique',
-    confidentiality: 'CONFIDENTIEL',
-    imputedToName: 'Cheikh Tidiane Fall',
-    department: 'Direction Générale',
-    dueDate: '2026-11-22',
-    status: 'IMPUTE',
-    createdAt: '2026-11-17T09:15:00Z',
-  },
-  {
-    id: 'mail-2',
-    reference: 'DEP-2026-108',
-    direction: 'DEPART',
-    subject: 'Transmission bordereau déclarations sociales IPRES / CSS',
-    correspondent: 'Caisse de Sécurité Sociale Dakar',
-    confidentiality: 'INTERNE',
-    imputedToName: 'Amadou Konté',
-    department: 'Finance & SYSCOHADA',
-    dueDate: '2026-11-20',
-    status: 'TRAITE',
-    createdAt: '2026-11-15T14:30:00Z',
-  },
-];
+const institutionalMail: InstitutionalMailRecord[] = [];
 
-const visitorLogs: VisitorLogRecord[] = [
-  {
-    id: 'vis-1',
-    visitorName: 'Ibrahima Mboup',
-    organization: 'Sonatel Business SA',
-    idDocumentNumber: 'CNI •••• 4821',
-    hostName: 'Cheikh Tidiane Fall',
-    site: 'Dakar Plateau',
-    purpose: 'Comité signature contrat événementiel',
-    badgeCode: 'VIS-042',
-    checkInAt: '2026-11-18T09:30:00Z',
-    status: 'SUR_SITE',
-  },
-  {
-    id: 'vis-2',
-    visitorName: 'Marième Diouf',
-    organization: 'Cabinet Audit Diop',
-    idDocumentNumber: 'CNI •••• 1190',
-    hostName: 'Amadou Konté',
-    site: 'Dakar Plateau',
-    purpose: 'Revue pièces SYSCOHADA Q3',
-    badgeCode: 'VIS-039',
-    checkInAt: '2026-11-17T10:00:00Z',
-    checkOutAt: '2026-11-17T13:15:00Z',
-    status: 'SORTI',
-  },
-];
+const visitorLogs: VisitorLogRecord[] = [];
 
-const sharedBookings: SharedResourceBooking[] = [
-  {
-    id: 'res-1',
-    resourceName: 'Salle Conseil Plateau (16 places)',
-    resourceType: 'SALLE',
-    site: 'Dakar Plateau',
-    date: '2026-11-18',
-    startHour: 10,
-    endHour: 12,
-    bookedByUserId: 'int-u-1',
-    bookedByName: 'Cheikh Tidiane Fall',
-    purpose: 'Comité de direction hebdomadaire',
-    status: 'CONFIRME',
-  },
-  {
-    id: 'res-2',
-    resourceName: 'Véhicule SUV 4x4 DK-4821-AM',
-    resourceType: 'VEHICULE',
-    site: 'Diamniadio',
-    date: '2026-11-19',
-    startHour: 8,
-    endHour: 14,
-    bookedByUserId: 'int-u-3',
-    bookedByName: 'Moussa Ndiaye',
-    purpose: 'Acheminement matériel audiovisuel CICAD',
-    status: 'CONFIRME',
-  },
-];
+const sharedBookings: SharedResourceBooking[] = [];
 
 const resourcesCatalog = [
   { name: 'Salle Conseil Plateau (16 places)', type: 'SALLE' as const, site: 'Dakar Plateau', capacity: '16 personnes · Visio 4K' },
@@ -1492,169 +683,7 @@ const missionDestinationCities: MissionDestinationCity[] = [
   { id: 'city-washington', city: 'Washington / New York', regionOrCountry: 'États-Unis', zone: 'HORS_AFRIQUE', distanceFromDakarKm: 6150, tollRoundTripFcfa: 0, flightEstimateFcfa: 1050000 },
 ];
 
-const missionOrders: MissionOrderRecord[] = [
-  {
-    id: 'om-1',
-    reference: 'OM-2026-081',
-    agentUserId: 'int-u-2',
-    agentName: 'Fatou Binetou Sarr',
-    agentJobTitle: 'Responsable Pôle Événementiel',
-    agentCategory: 'CAT_B_CADRE',
-    department: 'Pôle Événementiel & Projets',
-    organizationId: 'tpd-demo-intranet',
-    title: 'Supervision technique & protocole Sommet Économique',
-    destination: 'Diamniadio — CICAD',
-    zone: 'DAKAR_PERIPHERIE',
-    departureDate: '2026-11-19',
-    returnDate: '2026-11-20',
-    daysCount: 2,
-    transportMode: 'VEHICULE_ADMIN',
-    vehicleName: 'Véhicule SUV 4x4 DK-4821-AM',
-    bookingId: 'res-2',
-    perDiemDailyFcfa: 18000,
-    perDiemTotalFcfa: 36000,
-    lodgingEstimateFcfa: 35000,
-    transportEstimateFcfa: 25000,
-    totalEstimatedFcfa: 96000,
-    advanceRequestedPct: 80,
-    advancePaidFcfa: 76800,
-    expenseLines: [
-      { id: 'ml-1', category: 'PER_DIEM', label: 'Per diem officiel (2 j × 18 000 FCFA)', estimatedFcfa: 36000 },
-      { id: 'ml-2', category: 'HEBERGEMENT', label: 'Hébergement Diamniadio (1 nuitée)', estimatedFcfa: 35000 },
-      { id: 'ml-3', category: 'CARBURANT_PEAGE', label: 'Carburant & Péage autoroute Ila Touba/AIBD', estimatedFcfa: 25000 },
-    ],
-    status: 'APPROUVE_SG',
-    currentApproverRole: 'En cours — Déplacement autorisé',
-    approvalTrail: [
-      { id: 'ma-1', stepLabel: 'Création & Soumission', actorName: 'Fatou Binetou Sarr', action: 'SOUMIS', timestamp: '2026-11-12T09:15:00Z' },
-      { id: 'ma-2', stepLabel: 'Visa N+1', actorName: 'Cheikh Tidiane Fall', action: 'VISA_N1', note: 'Mission stratégique validée.', timestamp: '2026-11-12T11:30:00Z' },
-      { id: 'ma-3', stepLabel: 'Visa DAGE / Budget', actorName: 'Amadou Konté', action: 'VISA_DAGE', note: 'Ligne 6384 disponible · Avance 80% mandatée.', timestamp: '2026-11-13T10:05:00Z' },
-      { id: 'ma-4', stepLabel: 'Signature Secrétariat Général', actorName: 'Cheikh Tidiane Fall', action: 'SIGNATURE_SG', note: 'Ordre de mission signé et scellé.', timestamp: '2026-11-13T16:40:00Z' },
-    ],
-    verificationQrCode: 'QR-OM-TPD-2026-081',
-    createdAt: '2026-11-12T09:15:00Z',
-  },
-  {
-    id: 'om-2',
-    reference: 'OM-2026-082',
-    agentUserId: 'int-u-3',
-    agentName: 'Moussa Ndiaye',
-    agentJobTitle: 'Chargé de Logistique',
-    agentCategory: 'CAT_C_EXECUTION',
-    department: 'Pôle Événementiel & Projets',
-    organizationId: 'tpd-demo-intranet',
-    title: 'Déploiement régie & installation Antenne Nord',
-    destination: 'Saint-Louis — Gouvernance Régionale',
-    zone: 'SENEGAL_INTERIEUR',
-    departureDate: '2026-11-25',
-    returnDate: '2026-11-27',
-    daysCount: 3,
-    transportMode: 'VEHICULE_ADMIN',
-    vehicleName: 'Véhicule SUV 4x4 DK-4821-AM',
-    perDiemDailyFcfa: 28000,
-    perDiemTotalFcfa: 84000,
-    lodgingEstimateFcfa: 60000,
-    transportEstimateFcfa: 45000,
-    totalEstimatedFcfa: 189000,
-    advanceRequestedPct: 80,
-    advancePaidFcfa: 0,
-    expenseLines: [
-      { id: 'ml-4', category: 'PER_DIEM', label: 'Per diem officiel (3 j × 28 000 FCFA)', estimatedFcfa: 84000 },
-      { id: 'ml-5', category: 'HEBERGEMENT', label: 'Hébergement Saint-Louis (2 nuitées)', estimatedFcfa: 60000 },
-      { id: 'ml-6', category: 'CARBURANT_PEAGE', label: 'Dotation carburant & péage Dakar–Saint-Louis A/R', estimatedFcfa: 45000 },
-    ],
-    status: 'SOUMIS_N1',
-    currentApproverRole: 'Supérieur Hiérarchique (N+1)',
-    approvalTrail: [
-      { id: 'ma-5', stepLabel: 'Création & Soumission', actorName: 'Moussa Ndiaye', action: 'SOUMIS', timestamp: '2026-11-18T14:10:00Z' },
-    ],
-    verificationQrCode: 'QR-OM-TPD-2026-082',
-    createdAt: '2026-11-18T14:10:00Z',
-  },
-  {
-    id: 'om-3',
-    reference: 'OM-2026-083',
-    agentUserId: 'int-u-1',
-    agentName: 'Cheikh Tidiane Fall',
-    agentJobTitle: 'Directeur Général',
-    agentCategory: 'CAT_A_HAUTE_DIRECTION',
-    department: 'Direction Générale',
-    organizationId: 'tpd-demo-intranet',
-    title: 'Session Commission Régionale Transformation Publique UEMOA',
-    destination: 'Abidjan — Plateau (Côte d’Ivoire)',
-    zone: 'UEMOA_AFRIQUE',
-    departureDate: '2026-12-03',
-    returnDate: '2026-12-06',
-    daysCount: 4,
-    transportMode: 'AVION',
-    perDiemDailyFcfa: 145000,
-    perDiemTotalFcfa: 580000,
-    lodgingEstimateFcfa: 390000,
-    transportEstimateFcfa: 310000,
-    totalEstimatedFcfa: 1280000,
-    advanceRequestedPct: 100,
-    advancePaidFcfa: 0,
-    expenseLines: [
-      { id: 'ml-7', category: 'PER_DIEM', label: 'Per diem UEMOA Cat. A (4 j × 145 000 FCFA)', estimatedFcfa: 580000 },
-      { id: 'ml-8', category: 'HEBERGEMENT', label: 'Hôtel Abidjan (3 nuitées)', estimatedFcfa: 390000 },
-      { id: 'ml-9', category: 'BILLET_TRANSPORT', label: 'Billet Air Côte d’Ivoire A/R Dakar–Abidjan', estimatedFcfa: 310000 },
-    ],
-    status: 'VISA_DAGE',
-    currentApproverRole: 'Secrétariat Général / Direction',
-    approvalTrail: [
-      { id: 'ma-6', stepLabel: 'Création & Soumission', actorName: 'Cheikh Tidiane Fall', action: 'SOUMIS', timestamp: '2026-11-16T10:00:00Z' },
-      { id: 'ma-7', stepLabel: 'Visa N+1', actorName: 'Direction Générale', action: 'VISA_N1', timestamp: '2026-11-16T10:30:00Z' },
-      { id: 'ma-8', stepLabel: 'Visa DAGE / Budget', actorName: 'Amadou Konté', action: 'VISA_DAGE', note: 'Engagement budgétaire validé.', timestamp: '2026-11-17T15:20:00Z' },
-    ],
-    verificationQrCode: 'QR-OM-TPD-2026-083',
-    createdAt: '2026-11-16T10:00:00Z',
-  },
-  {
-    id: 'om-4',
-    reference: 'OM-2026-080',
-    agentUserId: 'acc-u-1',
-    agentName: 'Amadou Konté',
-    agentJobTitle: 'Directeur Administratif & Financier',
-    agentCategory: 'CAT_A_HAUTE_DIRECTION',
-    department: 'Finance & SYSCOHADA',
-    organizationId: 'tpd-demo-accounting',
-    title: 'Contrôle budgétaire & inventaire Antenne Sud',
-    destination: 'Ziguinchor — Antenne Régionale',
-    zone: 'SENEGAL_INTERIEUR',
-    departureDate: '2026-11-11',
-    returnDate: '2026-11-13',
-    daysCount: 3,
-    transportMode: 'AVION',
-    perDiemDailyFcfa: 55000,
-    perDiemTotalFcfa: 165000,
-    lodgingEstimateFcfa: 120000,
-    transportEstimateFcfa: 98000,
-    totalEstimatedFcfa: 383000,
-    advanceRequestedPct: 80,
-    advancePaidFcfa: 306400,
-    actualSpentFcfa: 368500,
-    balanceToSettleFcfa: 62100,
-    expenseLines: [
-      { id: 'ml-10', category: 'PER_DIEM', label: 'Per diem officiel (3 j × 55 000 FCFA)', estimatedFcfa: 165000, actualFcfa: 165000, receiptRef: 'BAREME-SN-2026' },
-      { id: 'ml-11', category: 'HEBERGEMENT', label: 'Hôtel Kadiandoumagne (2 nuitées)', estimatedFcfa: 120000, actualFcfa: 110000, receiptRef: 'FAC-HTL-882' },
-      { id: 'ml-12', category: 'BILLET_TRANSPORT', label: 'Vol Air Sénégal Dakar–Ziguinchor A/R', estimatedFcfa: 98000, actualFcfa: 93500, receiptRef: 'TKT-AS-4410' },
-    ],
-    status: 'RAPPORT_DEPOSE',
-    currentApproverRole: 'DAGE — Liquidation finale',
-    approvalTrail: [
-      { id: 'ma-9', stepLabel: 'Création & Soumission', actorName: 'Amadou Konté', action: 'SOUMIS', timestamp: '2026-11-05T09:00:00Z' },
-      { id: 'ma-10', stepLabel: 'Visa N+1', actorName: 'Cheikh Tidiane Fall', action: 'VISA_N1', timestamp: '2026-11-05T12:00:00Z' },
-      { id: 'ma-11', stepLabel: 'Visa DAGE', actorName: 'Amadou Konté', action: 'VISA_DAGE', timestamp: '2026-11-06T09:30:00Z' },
-      { id: 'ma-12', stepLabel: 'Signature SG', actorName: 'Cheikh Tidiane Fall', action: 'SIGNATURE_SG', timestamp: '2026-11-06T14:00:00Z' },
-      { id: 'ma-13', stepLabel: 'Dépôt Rapport & Pièces', actorName: 'Amadou Konté', action: 'RAPPORT', note: 'Inventaire validé, pièces comptables jointes.', timestamp: '2026-11-14T16:15:00Z' },
-    ],
-    missionReportSummary:
-      'Audit complet de l’antenne de Ziguinchor réalisé : rapprochement de caisse conforme, PV d’inventaire immobilisations signé par le chef d’antenne.',
-    missionReportSubmittedAt: '2026-11-14T16:15:00Z',
-    verificationQrCode: 'QR-OM-TPD-2026-080',
-    createdAt: '2026-11-05T09:00:00Z',
-  },
-];
+const missionOrders: MissionOrderRecord[] = [];
 
 // 9. Outil de Rédaction de Rapports de Mission & Rapports de Travail
 const workReportTemplates: WorkReportTemplate[] = [
@@ -1803,349 +832,14 @@ const workReportTemplates: WorkReportTemplate[] = [
   },
 ];
 
-const workReports: WorkReportRecord[] = [
-  {
-    id: 'rpt-1',
-    reference: 'RPT-2026-038',
-    type: 'RAPPORT_MISSION',
-    status: 'VALIDE',
-    title: 'Rapport de mission — Contrôle budgétaire & inventaire Antenne Sud (Ziguinchor)',
-    authorUserId: 'acc-u-1',
-    authorName: 'Amadou Konté',
-    authorJobTitle: 'Directeur Administratif & Financier',
-    authorRole: 'ACCOUNTANT',
-    department: 'Finance & SYSCOHADA',
-    organizationId: 'tpd-demo-intranet',
-    periodLabel: '11–13 Nov 2026 (3 jours)',
-    startDate: '2026-11-11',
-    endDate: '2026-11-13',
-    location: 'Ziguinchor — Antenne Régionale',
-    linkedMissionId: 'om-4',
-    linkedMissionRef: 'OM-2026-080',
-    linkedTaskCodes: ['TSK-2026-002'],
-    executiveSummary:
-      'Mission d’audit financier et d’inventaire exécutée du 11 au 13 novembre 2026 à Ziguinchor. Rapprochement bancaire et caisse conformes, PV d’inventaire des immobilisations signé, dépense réelle maîtrisée à 368 500 FCFA (économie de 14 500 FCFA sur l’enveloppe prévue).',
-    contextAndObjectives:
-      'Conformément à l’ordre de mission OM-2026-080, la mission avait pour objet le contrôle de la régie d’avances de l’Antenne Sud, la vérification physique des immobilisations et le rapprochement des pièces comptables SYSCOHADA.',
-    activitiesAndDeliverables:
-      '• Audit exhaustif du journal de caisse et rapprochement des relevés d’octobre et novembre 2026.\n• Inventaire physique de 42 équipements étiquetés et établissement du procès-verbal contradictoire avec le chef d’antenne.\n• Formation courte de l’assistante administrative locale sur la numérisation des factures normalisées.',
-    difficultiesAndRisks:
-      '• Retard mineur de transmission de deux factures prestataires locales (récupérées et validées sur place).\n• Capacité de stockage réseau local limitée à renforcer au T1 2027.',
-    recommendationsAndNextSteps:
-      '• Procéder à la liquidation finale du solde de mission (62 100 FCFA) en comptabilité.\n• Généraliser le contrôle trimestriel à distance via le coffre-fort GED.',
-    kpis: [
-      { id: 'kpi-r1-1', label: 'Immobilisations inventoriées', targetValue: '42', actualValue: '42', unit: 'actifs', status: 'ATTEINT' },
-      { id: 'kpi-r1-2', label: 'Dépense réelle vs budget (383k)', targetValue: '383 000', actualValue: '368 500', unit: 'FCFA', status: 'ATTEINT' },
-    ],
-    actionPlan: [
-      { id: 'act-r1-1', action: 'Liquidation financière OM-2026-080', owner: 'Amadou Konté', deadline: '2026-11-22', priority: 'HAUTE', status: 'EN_COURS' },
-      { id: 'act-r1-2', action: 'Archivage PV inventaire en GED Sécurisée', owner: 'Cheikh Tidiane Fall', deadline: '2026-11-25', priority: 'NORMALE', status: 'FAIT' },
-    ],
-    attachmentsNote: 'FAC-HTL-882, TKT-AS-4410, PV-INV-ZIG-2026.pdf',
-    reviewerName: 'Cheikh Tidiane Fall',
-    reviewNote: 'Rapport complet et chiffré. Validé pour liquidation DAGE.',
-    completenessPct: 100,
-    wordCount: 185,
-    reviewTrail: [
-      { id: 'rt-1', stepLabel: 'Rédaction initiale', actorName: 'Amadou Konté', actorRole: 'DAF', action: 'CREATION', timestamp: '2026-11-14T15:30:00Z' },
-      { id: 'rt-2', stepLabel: 'Soumission Direction', actorName: 'Amadou Konté', actorRole: 'DAF', action: 'SOUMIS', timestamp: '2026-11-14T16:15:00Z' },
-      { id: 'rt-3', stepLabel: 'Validation Direction Générale', actorName: 'Cheikh Tidiane Fall', actorRole: 'OWNER', action: 'VALIDATION', note: 'Validé pour liquidation DAGE.', timestamp: '2026-11-15T10:10:00Z' },
-    ],
-    submittedAt: '2026-11-14T16:15:00Z',
-    validatedAt: '2026-11-15T10:10:00Z',
-    createdAt: '2026-11-14T15:30:00Z',
-    updatedAt: '2026-11-15T10:10:00Z',
-  },
-  {
-    id: 'rpt-2',
-    reference: 'RPT-2026-039',
-    type: 'RAPPORT_TRAVAIL_HEBDO',
-    status: 'SOUMIS',
-    title: 'Rapport hebdomadaire — Préparation logistique & déploiement matériel S47',
-    authorUserId: 'int-u-3',
-    authorName: 'Moussa Ndiaye',
-    authorJobTitle: 'Chargé de Logistique',
-    authorRole: 'EMPLOYEE',
-    department: 'Pôle Événementiel & Projets',
-    organizationId: 'tpd-demo-intranet',
-    periodLabel: 'Semaine 47 · 16–20 Nov 2026',
-    startDate: '2026-11-16',
-    endDate: '2026-11-20',
-    location: 'Dakar Plateau / Diamniadio',
-    linkedTaskCodes: ['TSK-2026-001', 'TSK-2026-004'],
-    executiveSummary:
-      'Semaine dédiée à la sécurisation des équipements audiovisuels pour le Sommet Économique de Diamniadio et à la préparation de l’ordre de mission Saint-Louis (OM-2026-082). 4 livrables finalisés sur 5 prévus.',
-    contextAndObjectives:
-      'Assurer la disponibilité complète du matériel de régie avant le déploiement à Diamniadio et boucler le dossier logistique pour l’Antenne Nord.',
-    activitiesAndDeliverables:
-      '• Vérification technique et test complet de 3 kits sonorisation et 2 vidéoprojecteurs laser.\n• Coordination avec le prestataire signalétique pour la livraison des kakémonos institutionnels.\n• Préparation et soumission de l’ordre de mission OM-2026-082 (Saint-Louis) avec réservation du véhicule SUV DK-4821-AM.',
-    difficultiesAndRisks:
-      '• En attente du visa N+1 sur OM-2026-082 pour confirmer le départ du 25 novembre.\n• Un câble HDMI longue portée défectueux remplacé sur stock interne.',
-    recommendationsAndNextSteps:
-      '• Valider OM-2026-082 avant lundi 12h00 afin d’engager la dotation carburant.\n• Prévoir un jeu de batteries de secours supplémentaire pour la régie mobile.',
-    kpis: [
-      { id: 'kpi-r2-1', label: 'Kits régie testés & conformes', targetValue: '5', actualValue: '5', unit: 'kits', status: 'ATTEINT' },
-      { id: 'kpi-r2-2', label: 'Tâches semaine clôturées', targetValue: '5', actualValue: '4', unit: 'tâches', status: 'EN_COURS' },
-    ],
-    actionPlan: [
-      { id: 'act-r2-1', action: 'Visa N+1 sur OM-2026-082 (Saint-Louis)', owner: 'Fatou Binetou Sarr', deadline: '2026-11-21', priority: 'URGENTE', status: 'A_LANCER' },
-      { id: 'act-r2-2', action: 'Chargement matériel CICAD Diamniadio', owner: 'Moussa Ndiaye', deadline: '2026-11-22', priority: 'HAUTE', status: 'EN_COURS' },
-    ],
-    attachmentsNote: 'Checklist régie S47 + bon de sortie magasin #MG-114',
-    completenessPct: 95,
-    wordCount: 162,
-    reviewTrail: [
-      { id: 'rt-4', stepLabel: 'Rédaction & Soumission Manager', actorName: 'Moussa Ndiaye', actorRole: 'EMPLOYEE', action: 'SOUMIS', timestamp: '2026-11-19T17:30:00Z' },
-    ],
-    submittedAt: '2026-11-19T17:30:00Z',
-    createdAt: '2026-11-19T16:45:00Z',
-    updatedAt: '2026-11-19T17:30:00Z',
-  },
-  {
-    id: 'rpt-3',
-    reference: 'RPT-2026-040',
-    type: 'RAPPORT_PROJET',
-    status: 'SOUMIS',
-    title: 'Point d’avancement Projet — Sommet Économique CICAD Diamniadio',
-    authorUserId: 'int-u-2',
-    authorName: 'Fatou Binetou Sarr',
-    authorJobTitle: 'Responsable Pôle Événementiel',
-    authorRole: 'MANAGER',
-    department: 'Pôle Événementiel & Projets',
-    organizationId: 'tpd-demo-intranet',
-    periodLabel: 'Novembre 2026 · Jalon J-7',
-    startDate: '2026-11-01',
-    endDate: '2026-11-19',
-    location: 'Diamniadio — CICAD',
-    linkedMissionId: 'om-1',
-    linkedMissionRef: 'OM-2026-081',
-    linkedTaskCodes: ['TSK-2026-001'],
-    executiveSummary:
-      'Avancement global à 88% à 7 jours de l’ouverture. Scénographie et protocole VIP validés avec les équipes du CICAD, 94% des badges officiels édités. Un point de vigilance subsiste sur la coordination transport des délégations régionales.',
-    contextAndObjectives:
-      'Piloter la production événementielle complète du Sommet Économique : accueil protocolaire, gestion des prestataires techniques, coordination des interprètes et couverture média.',
-    activitiesAndDeliverables:
-      '• Visite de repérage technique à Diamniadio (OM-2026-081) et validation des plans d’implantation des 3 salles plénières.\n• Confirmation écrite des 4 prestataires clés (traiteur, sonorisation, traduction simultanée, sécurité).\n• Publication du conducteur minute par minute validé avec la Direction Générale.',
-    difficultiesAndRisks:
-      '• Confirmation tardive de 2 intervenants internationaux nécessitant une adaptation du programme imprimé.\n• Besoin d’un véhicule navette supplémentaire le jour J.',
-    recommendationsAndNextSteps:
-      '• Figer le conducteur définitif vendredi à 16h00 avant lancement de l’impression.\n• Approuver l’affectation d’un chauffeur d’astreinte supplémentaire sur la journée du sommet.',
-    kpis: [
-      { id: 'kpi-r3-1', label: 'Avancement préparation globale', targetValue: '90', actualValue: '88', unit: '%', status: 'EN_COURS' },
-      { id: 'kpi-r3-2', label: 'Prestataires contractualisés', targetValue: '4', actualValue: '4', unit: 'contrats', status: 'ATTEINT' },
-      { id: 'kpi-r3-3', label: 'Accréditations délivrées', targetValue: '250', actualValue: '235', unit: 'badges', status: 'EN_COURS' },
-    ],
-    actionPlan: [
-      { id: 'act-r3-1', action: 'Validation finale conducteur VIP', owner: 'Cheikh Tidiane Fall', deadline: '2026-11-21', priority: 'URGENTE', status: 'EN_COURS' },
-      { id: 'act-r3-2', action: 'Répétition générale technique CICAD', owner: 'Fatou Binetou Sarr', deadline: '2026-11-23', priority: 'HAUTE', status: 'A_LANCER' },
-    ],
-    attachmentsNote: 'Plan implantation CICAD v3 + Conducteur officiel',
-    completenessPct: 98,
-    wordCount: 196,
-    reviewTrail: [
-      { id: 'rt-5', stepLabel: 'Création rapport projet', actorName: 'Fatou Binetou Sarr', actorRole: 'MANAGER', action: 'CREATION', timestamp: '2026-11-19T11:00:00Z' },
-      { id: 'rt-6', stepLabel: 'Transmission Direction Générale', actorName: 'Fatou Binetou Sarr', actorRole: 'MANAGER', action: 'SOUMIS', timestamp: '2026-11-19T14:20:00Z' },
-    ],
-    submittedAt: '2026-11-19T14:20:00Z',
-    createdAt: '2026-11-19T11:00:00Z',
-    updatedAt: '2026-11-19T14:20:00Z',
-  },
-  {
-    id: 'rpt-4',
-    reference: 'RPT-2026-041',
-    type: 'RAPPORT_DIRECTION',
-    status: 'BROUILLON',
-    title: 'Note de synthèse Direction — Performance Pôles & Engagements T4 2026',
-    authorUserId: 'int-u-1',
-    authorName: 'Cheikh Tidiane Fall',
-    authorJobTitle: 'Directeur Général',
-    authorRole: 'OWNER',
-    department: 'Direction Générale',
-    organizationId: 'tpd-demo-intranet',
-    periodLabel: 'Trimestre T4 2026 (Situation mi-parcours)',
-    startDate: '2026-10-01',
-    endDate: '2026-11-20',
-    location: 'Dakar Plateau — Siège',
-    linkedMissionId: 'om-3',
-    linkedMissionRef: 'OM-2026-083',
-    linkedTaskCodes: [],
-    executiveSummary:
-      'Consolidation intermédiaire du T4 2026 : progression soutenue des pôles Événementiel et Formation Pro, maîtrise de l’enveloppe des ordres de mission et préparation de la session régionale UEMOA à Abidjan.',
-    contextAndObjectives:
-      'Évaluer l’exécution budgétaire et opérationnelle à mi-trimestre et préparer les décisions d’arbitrage pour la clôture annuelle.',
-    activitiesAndDeliverables:
-      '• Revue des indicateurs CRM, recouvrement et facturation SYSCOHADA.\n• Préparation du dossier stratégique pour la Commission Régionale UEMOA à Abidjan (OM-2026-083).',
-    difficultiesAndRisks:
-      '• Délais de recouvrement sur deux comptes institutionnels à accélérer avant fin décembre.',
-    recommendationsAndNextSteps:
-      '• Mettre en place un comité hebdomadaire de suivi recouvrement & liquidation des missions.',
-    kpis: [
-      { id: 'kpi-r4-1', label: 'Taux d’exécution objectifs T4', targetValue: '85', actualValue: '79', unit: '%', status: 'EN_COURS' },
-      { id: 'kpi-r4-2', label: 'Conformité justificatifs missions', targetValue: '100', actualValue: '96', unit: '%', status: 'ATTEINT' },
-    ],
-    actionPlan: [
-      { id: 'act-r4-1', action: 'Comité recouvrement fin d’exercice', owner: 'Amadou Konté', deadline: '2026-11-28', priority: 'HAUTE', status: 'A_LANCER' },
-    ],
-    completenessPct: 88,
-    wordCount: 138,
-    reviewTrail: [
-      { id: 'rt-7', stepLabel: 'Initialisation brouillon Direction', actorName: 'Cheikh Tidiane Fall', actorRole: 'OWNER', action: 'CREATION', timestamp: '2026-11-20T08:45:00Z' },
-    ],
-    createdAt: '2026-11-20T08:45:00Z',
-    updatedAt: '2026-11-20T08:45:00Z',
-  },
-];
+const workReports: WorkReportRecord[] = [];
 
 // 8. Superadmin Multi-Tenant Back-office (EF-190 à EF-197)
-const tenantsList: TenantRecord[] = [
-  {
-    id: 'tpd-demo-intranet',
-    name: 'Teranga Prestige Digital (Siège)',
-    logoUrl: '/src/assets/images/logo_org_teranga_1795100810532.jpg',
-    subdomain: 'teranga.terangaprestige.digital',
-    customDomain: 'intranet.terangaprestige.sn',
-    plan: 'PREMIUM',
-    status: 'ACTIF',
-    adminEmail: 'direction@teranga-demo.sn',
-    userCount: 48,
-    userQuota: 100,
-    storageUsedGb: 18.4,
-    storageQuotaGb: 100,
-    monthlyFeeFcfa: 240000,
-    enabledModules: ['hr', 'workflows', 'ged', 'comms', 'operations', 'crm', 'accounting', 'events', 'training'],
-    featureFlags: ['v1_full', 'qr_attestations', 'webhooks_hmac'],
-    createdAt: '2026-01-15',
-  },
-  {
-    id: 'sonatel-business',
-    name: 'Sonatel Business Solutions',
-    logoUrl: '/src/assets/images/logo_org_sonatel_biz_1795100811818.jpg',
-    subdomain: 'sonatel-biz.terangaprestige.digital',
-    plan: 'PREMIUM',
-    status: 'ACTIF',
-    adminEmail: 'apprenant@teranga-demo.sn',
-    userCount: 120,
-    userQuota: 250,
-    storageUsedGb: 42.1,
-    storageQuotaGb: 250,
-    monthlyFeeFcfa: 450000,
-    enabledModules: ['hr', 'workflows', 'ged', 'comms', 'training'],
-    featureFlags: ['v1_full', 'sso_oidc'],
-    createdAt: '2026-04-02',
-  },
-  {
-    id: 'ministere-modernisation',
-    name: 'Direction Modernisation Administrative',
-    logoUrl: '/src/assets/images/logo_org_public_admin_1795100810727.jpg',
-    subdomain: 'dma-etat.terangaprestige.digital',
-    customDomain: 'portail.fonctionpublique.gouv.sn',
-    plan: 'SOUVERAIN',
-    status: 'ACTIF',
-    adminEmail: 'sg@dma.gouv.sn',
-    userCount: 310,
-    userQuota: 500,
-    storageUsedGb: 112.0,
-    storageQuotaGb: 1000,
-    monthlyFeeFcfa: 1250000,
-    enabledModules: ['hr', 'workflows', 'ged', 'comms', 'operations'],
-    featureFlags: ['sovereign_dedicated', 'classification_secret', 'courrier_v2'],
-    createdAt: '2026-06-10',
-  },
-  {
-    id: 'hotel-terrou-bi',
-    name: 'Hôtel Terrou-Bi Resort Dakar',
-    logoUrl: '/src/assets/images/logo_company_teranex_1795100810852.jpg',
-    subdomain: 'terroubi.terangaprestige.digital',
-    plan: 'STANDARD',
-    status: 'ESSAI_30J',
-    adminEmail: 'drh@terroubi.sn',
-    userCount: 32,
-    userQuota: 50,
-    storageUsedGb: 4.8,
-    storageQuotaGb: 25,
-    monthlyFeeFcfa: 180000,
-    enabledModules: ['hr', 'workflows', 'comms', 'planning'],
-    featureFlags: ['v1_core'],
-    createdAt: '2026-11-01',
-  },
-];
+const tenantsList: TenantRecord[] = [];
 
-const tenantInvoices: TenantInvoiceRecord[] = [
-  {
-    id: 'tinv-1',
-    invoiceNumber: 'FAC-SAAS-2026-1101',
-    tenantId: 'tpd-demo-intranet',
-    tenantName: 'Teranga Prestige Digital (Siège)',
-    periodLabel: 'Novembre 2026',
-    amountFcfa: 240000,
-    paymentMethod: 'WAVE',
-    status: 'PAYEE',
-    issuedAt: '2026-11-01',
-    paidAt: '2026-11-02',
-  },
-  {
-    id: 'tinv-2',
-    invoiceNumber: 'FAC-SAAS-2026-1102',
-    tenantId: 'sonatel-business',
-    tenantName: 'Sonatel Business Solutions',
-    periodLabel: 'Novembre 2026',
-    amountFcfa: 450000,
-    paymentMethod: 'ORANGE_MONEY',
-    status: 'PAYEE',
-    issuedAt: '2026-11-01',
-    paidAt: '2026-11-03',
-  },
-  {
-    id: 'tinv-3',
-    invoiceNumber: 'FAC-SAAS-2026-1103',
-    tenantId: 'ministere-modernisation',
-    tenantName: 'Direction Modernisation Administrative',
-    periodLabel: 'Novembre 2026',
-    amountFcfa: 1250000,
-    paymentMethod: 'VIREMENT',
-    status: 'PAYEE',
-    issuedAt: '2026-11-01',
-    paidAt: '2026-11-08',
-  },
-  {
-    id: 'tinv-4',
-    invoiceNumber: 'FAC-SAAS-2026-1104',
-    tenantId: 'hotel-terrou-bi',
-    tenantName: 'Hôtel Terrou-Bi Resort Dakar',
-    periodLabel: 'Novembre 2026 (Activation)',
-    amountFcfa: 180000,
-    paymentMethod: 'WAVE',
-    status: 'EN_ATTENTE',
-    issuedAt: '2026-11-14',
-  },
-];
+const tenantInvoices: TenantInvoiceRecord[] = [];
 
-const supportTickets: SupportTicketRecord[] = [
-  {
-    id: 'tkt-1',
-    reference: 'SUP-2026-084',
-    tenantId: 'hotel-terrou-bi',
-    tenantName: 'Hôtel Terrou-Bi Resort Dakar',
-    requesterName: 'DRH Terrou-Bi',
-    subject: 'Import CSV 32 collaborateurs en rotation 3x8',
-    severity: 'P2_MAJEUR',
-    status: 'EN_COURS',
-    slaTarget: '4h ouvrées',
-    createdAt: '2026-11-17T13:20:00Z',
-  },
-  {
-    id: 'tkt-2',
-    reference: 'SUP-2026-081',
-    tenantId: 'ministere-modernisation',
-    tenantName: 'Direction Modernisation Administrative',
-    requesterName: 'DSI Ministère',
-    subject: 'Activation webhook HMAC pour parapheur interne',
-    severity: 'P3_STANDARD',
-    status: 'OUVERT',
-    slaTarget: '30 min 24/7',
-    createdAt: '2026-11-18T06:45:00Z',
-  },
-];
+const supportTickets: SupportTicketRecord[] = [];
 
 const servicesHealth: ServiceHealthMetric[] = [
   { service: 'API & Passerelle Multi-Tenant', status: 'OPERATIONNEL', uptimePct: 99.98, latencyMs: 42 },
@@ -2458,7 +1152,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
         approvedDaysThisMonth: visibleLeaves
           .filter((l) => l.status === 'APPROUVE')
           .reduce((s, l) => s + l.workingDays, 0),
-        presentToday: visibleAttendance.filter((a) => a.date === todayIso || a.date === '2026-11-18').length,
+        presentToday: visibleAttendance.filter((a) => a.date === todayIso).length,
         alertsCount: alerts.length,
       },
     };
@@ -2790,15 +1484,18 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     };
     leaveRequests.unshift(reqRecord);
 
-    pushNotification({
-      userId: 'int-u-1',
-      organizationId: actor.organizationId,
-      title: `Nouvelle demande de congé ${reqRecord.reference}`,
-      message: `${actor.name} demande ${workingDays} jour(s) (${body.startDate} → ${body.endDate}).`,
-      category: 'RH',
-      priority: 'HAUTE',
-      targetSection: 'hr',
-    });
+    const targetMgrId = findOrgManagerUserId(actor.organizationId, actor.id);
+    if (targetMgrId) {
+      pushNotification({
+        userId: targetMgrId,
+        organizationId: actor.organizationId,
+        title: `Nouvelle demande de congé ${reqRecord.reference}`,
+        message: `${actor.name} demande ${workingDays} jour(s) (${body.startDate} → ${body.endDate}).`,
+        category: 'RH',
+        priority: 'HAUTE',
+        targetSection: 'hr',
+      });
+    }
 
     addAuditLog({
       actorId: actor.id,
@@ -3333,15 +2030,18 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     };
     workflowInstances.unshift(record);
 
-    pushNotification({
-      userId: 'int-u-2',
-      organizationId: actor.organizationId,
-      title: `Nouvelle demande à valider (${record.reference})`,
-      message: `${actor.name} : ${record.title}`,
-      category: 'WORKFLOW',
-      priority: 'HAUTE',
-      targetSection: 'workflows',
-    });
+    const targetMgrId = findOrgManagerUserId(actor.organizationId, actor.id);
+    if (targetMgrId) {
+      pushNotification({
+        userId: targetMgrId,
+        organizationId: actor.organizationId,
+        title: `Nouvelle demande à valider (${record.reference})`,
+        message: `${actor.name} : ${record.title}`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        targetSection: 'workflows',
+      });
+    }
 
     return res.status(201).json({ instance: record, ...buildWorkflowsOverview(actor) });
   });
@@ -3531,11 +2231,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     }
     if (actor.space === 'intranet') return d.organizationId === actor.organizationId || d.organizationId === 'global';
     if (actor.space === 'accounting') {
-      return (
-        d.organizationId === 'tpd-demo-accounting' ||
-        d.organizationId === 'tpd-demo-intranet' ||
-        d.organizationId === 'global'
-      );
+      return d.organizationId === actor.organizationId || d.organizationId === 'global';
     }
     return d.organizationId === actor.organizationId || d.organizationId === 'global';
   }
@@ -3616,7 +2312,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     const doc: GedDocumentRecord = {
       id: docId,
       reference: `GED-2026-${String(gedDocuments.length + 30).padStart(3, '0')}`,
-      folderId: body.folderId || gedFolders[0].id,
+      folderId: body.folderId || gedFolders[0]?.id || 'fld-gov',
       title: effectiveTitle,
       category: body.category || 'PROCEDURE',
       fileName: body.fileName?.trim() || effectiveTitle,
@@ -3883,7 +2579,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       pinned: Boolean(body.pinned),
       requiresAck: Boolean(body.requiresAck),
       audienceLabel: body.audienceLabel?.trim() || 'Toute l’organisation',
-      organizationId: actor.organizationId === 'ong-teranga-solidarite' ? actor.organizationId : 'global',
+      organizationId: actor.organizationId || 'global',
       targetProjectId: body.targetProjectId?.trim() || undefined,
       targetCountryOffice: body.targetCountryOffice?.trim() || undefined,
       authorId: actor.id,
@@ -3891,20 +2587,30 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       authorRole: actor.role,
       publishedAt: new Date().toISOString(),
       readByUserIds: [actor.id],
-      targetAudienceCount: 6,
+      targetAudienceCount: Math.max(
+        1,
+        store.intranetUsers.filter(
+          (u) => u.organizationId === actor.organizationId && (u.status === undefined || u.status === 'ACTIVE'),
+        ).length,
+      ),
     };
     officialMemos.unshift(memo);
 
     if (memo.importance === 'URGENT' || memo.requiresAck) {
-      pushNotification({
-        userId: 'int-u-3',
-        organizationId: actor.organizationId,
-        title: `Note officielle ${memo.reference} : ${memo.title}`,
-        message: memo.requiresAck ? 'Accusé de lecture obligatoire requis.' : memo.summary,
-        category: 'NOTE_SERVICE',
-        priority: memo.importance === 'URGENT' ? 'URGENTE' : 'HAUTE',
-        targetSection: 'comms',
-      });
+      const recipients = store.intranetUsers.filter(
+        (u) => u.id !== actor.id && u.organizationId === actor.organizationId && (u.status === undefined || u.status === 'ACTIVE'),
+      );
+      for (const recipient of recipients) {
+        pushNotification({
+          userId: recipient.id,
+          organizationId: actor.organizationId,
+          title: `Note officielle ${memo.reference} : ${memo.title}`,
+          message: memo.requiresAck ? 'Accusé de lecture obligatoire requis.' : memo.summary,
+          category: 'NOTE_SERVICE',
+          priority: memo.importance === 'URGENT' ? 'URGENTE' : 'HAUTE',
+          targetSection: 'comms',
+        });
+      }
     }
 
     return res.status(201).json(buildCommsOverview(actor));
@@ -4055,7 +2761,11 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
   // 6. ADMINISTRATION ORGANISATION, MARQUE BLANCHE & API (EF-170 à EF-177)
   // =========================================================================
   function canEditOrgAdmin(actor: ActiveActorContext): boolean {
-    return actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role);
+    if (actor.space === 'superadmin' && actor.role === 'SUPERADMIN') return true;
+    if (actor.space !== 'intranet') return false;
+    if (['OWNER', 'DIRECTION'].includes(actor.role)) return true;
+    const matchedUser = store.intranetUsers.find((u) => u.id === actor.id);
+    return matchedUser?.ngoRole === 'NGO_COUNTRY_DIRECTOR';
   }
 
   function buildOrgAdminOverview(actor: ActiveActorContext): OrgAdminOverviewPayload {
@@ -4069,6 +2779,270 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       canEditAdmin: canEditOrgAdmin(actor),
     };
   }
+
+  const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+  const SURFACE_PRESETS: Set<OrgSurfacePreset> = new Set(['ivory', 'slate', 'pure', 'sand']);
+  const RADIUS_PRESETS: Set<OrgBorderRadiusPreset> = new Set(['sharp', 'balanced', 'rounded']);
+  const DOC_TEMPLATES: Set<DocumentLayoutTemplateId> = new Set([
+    'prestige_geometric',
+    'modern_clean',
+    'executive_classic',
+    'minimal_stripe',
+  ]);
+
+  function buildDefaultDocumentTemplates(theme: OrgThemeConfig): EnterpriseDocumentBrandingConfig {
+    return {
+      templateId: 'prestige_geometric',
+      useCompanyIdentityOnly: true,
+      showLogoOnDocuments: true,
+      showDecorativeShapes: true,
+      showStampBlock: false,
+      logoDataUrl: theme.logoUrl || '',
+      stampImageUrl: '',
+      companyDisplayName: theme.displayName || '',
+      legalEntityName: theme.legalEntityName || theme.displayName || '',
+      legalForm: theme.brandSubtitle || 'Société',
+      capitalSocial: '',
+      rccm: theme.rccmNinea || '',
+      ninea: '',
+      headquartersAddress: theme.headquartersAddress || '',
+      cityCountry: 'Dakar, Sénégal',
+      phone: theme.supportPhone || '',
+      email: theme.supportEmail || '',
+      website: theme.customDomain || '',
+      headerColor: theme.secondaryColor || '#0B1E33',
+      accentColor: theme.useWhiteLabelColors ? theme.primaryColor : '#D4AF37',
+      tableHeaderColor: theme.secondaryColor || '#0B1E33',
+      textColor: '#0F172A',
+      surfaceTintColor: '#F8FAFC',
+      usePerDocumentColors: false,
+      perDocumentColors: {
+        invoice: {},
+        quote: {},
+        order: {},
+        report: {},
+      },
+      bankName: '',
+      bankIban: '',
+      mobileMoneyInfo: '',
+      invoicePrefix: 'FAC',
+      quotePrefix: 'DEV',
+      invoicePaymentTerms:
+        'Règlement à réception par virement bancaire, chèque ou Mobile Money.',
+      quotePaymentTerms:
+        'Acompte de 50 % à la commande avant démarrage · Solde à réception.',
+      quoteValidityLabel: '30 jours',
+      invoiceHeaderNote: '',
+      quoteHeaderNote: '',
+      reportHeaderLabel: theme.displayName || 'RAPPORT OFFICIEL D’ENTREPRISE',
+      reportFooterText: theme.pdfFooterText || '',
+      documentFooterText: theme.pdfFooterText || '',
+      thankYouText: 'Merci pour votre confiance.',
+      signatureCaption: 'La Direction Générale',
+      updatedAt: theme.updatedAt || new Date().toISOString(),
+    };
+  }
+
+  function sanitizeDocStr(val: unknown, fallback: string | undefined, maxLen: number): string | undefined {
+    if (val === undefined) return fallback;
+    if (typeof val !== 'string') return fallback;
+    return val.trim().slice(0, maxLen);
+  }
+
+  function sanitizeHexField(val: unknown, fallback: string | undefined): string | undefined {
+    if (val === undefined) return fallback;
+    if (typeof val !== 'string') return fallback;
+    const trimmed = val.trim();
+    if (trimmed === '') return '';
+    return HEX_COLOR_RE.test(trimmed) ? trimmed : fallback;
+  }
+
+  function sanitizeCategoryColors(
+    raw: unknown,
+    fallback?: DocumentCategoryColorScheme,
+  ): DocumentCategoryColorScheme {
+    const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    return {
+      headerColor: sanitizeHexField(src.headerColor, fallback?.headerColor),
+      accentColor: sanitizeHexField(src.accentColor, fallback?.accentColor),
+      tableHeaderColor: sanitizeHexField(src.tableHeaderColor, fallback?.tableHeaderColor),
+      textColor: sanitizeHexField(src.textColor, fallback?.textColor),
+      surfaceTintColor: sanitizeHexField(src.surfaceTintColor, fallback?.surfaceTintColor),
+    };
+  }
+
+  function sanitizeDocumentTemplates(
+    raw: Partial<EnterpriseDocumentBrandingConfig> | undefined,
+    theme: OrgThemeConfig,
+  ): { ok: true; value: EnterpriseDocumentBrandingConfig } | { ok: false; error: string } {
+    const base = theme.documentTemplates || buildDefaultDocumentTemplates(theme);
+    if (!raw || typeof raw !== 'object') {
+      return { ok: true, value: base };
+    }
+
+    let nextLogo = base.logoDataUrl;
+    if (raw.logoDataUrl !== undefined) {
+      const check = sanitizeMediaString(raw.logoDataUrl);
+      if (!check.valid) return { ok: false, error: 'Format du logo document invalide.' };
+      nextLogo = check.clear ? '' : check.value;
+    }
+
+    let nextStamp = base.stampImageUrl;
+    if (raw.stampImageUrl !== undefined) {
+      const check = sanitizeMediaString(raw.stampImageUrl);
+      if (!check.valid) return { ok: false, error: 'Format du cachet / signature invalide.' };
+      nextStamp = check.clear ? '' : check.value;
+    }
+
+    const nextTemplateId =
+      raw.templateId && DOC_TEMPLATES.has(raw.templateId) ? raw.templateId : base.templateId;
+    const nextHeaderColor =
+      typeof raw.headerColor === 'string' && HEX_COLOR_RE.test(raw.headerColor.trim())
+        ? raw.headerColor.trim()
+        : base.headerColor;
+    const nextAccentColor =
+      typeof raw.accentColor === 'string' && HEX_COLOR_RE.test(raw.accentColor.trim())
+        ? raw.accentColor.trim()
+        : base.accentColor;
+    const nextTableHeaderColor =
+      typeof raw.tableHeaderColor === 'string' && HEX_COLOR_RE.test(raw.tableHeaderColor.trim())
+        ? raw.tableHeaderColor.trim()
+        : base.tableHeaderColor || nextHeaderColor;
+    const nextTextColor =
+      typeof raw.textColor === 'string' && HEX_COLOR_RE.test(raw.textColor.trim())
+        ? raw.textColor.trim()
+        : base.textColor || '#0F172A';
+    const nextSurfaceTintColor =
+      typeof raw.surfaceTintColor === 'string' && HEX_COLOR_RE.test(raw.surfaceTintColor.trim())
+        ? raw.surfaceTintColor.trim()
+        : base.surfaceTintColor || '#F8FAFC';
+
+    const rawPerDoc =
+      raw.perDocumentColors && typeof raw.perDocumentColors === 'object'
+        ? raw.perDocumentColors
+        : undefined;
+
+    return {
+      ok: true,
+      value: {
+        templateId: nextTemplateId,
+        useCompanyIdentityOnly:
+          typeof raw.useCompanyIdentityOnly === 'boolean'
+            ? raw.useCompanyIdentityOnly
+            : base.useCompanyIdentityOnly,
+        showLogoOnDocuments:
+          typeof raw.showLogoOnDocuments === 'boolean'
+            ? raw.showLogoOnDocuments
+            : base.showLogoOnDocuments,
+        showDecorativeShapes:
+          typeof raw.showDecorativeShapes === 'boolean'
+            ? raw.showDecorativeShapes
+            : base.showDecorativeShapes,
+        showStampBlock:
+          typeof raw.showStampBlock === 'boolean' ? raw.showStampBlock : base.showStampBlock,
+        logoDataUrl: nextLogo,
+        stampImageUrl: nextStamp,
+        companyDisplayName: sanitizeDocStr(raw.companyDisplayName, base.companyDisplayName, 120),
+        legalEntityName: sanitizeDocStr(raw.legalEntityName, base.legalEntityName, 140),
+        legalForm: sanitizeDocStr(raw.legalForm, base.legalForm, 120),
+        capitalSocial: sanitizeDocStr(raw.capitalSocial, base.capitalSocial, 60),
+        rccm: sanitizeDocStr(raw.rccm, base.rccm, 100),
+        ninea: sanitizeDocStr(raw.ninea, base.ninea, 80),
+        headquartersAddress: sanitizeDocStr(raw.headquartersAddress, base.headquartersAddress, 180),
+        cityCountry: sanitizeDocStr(raw.cityCountry, base.cityCountry, 100),
+        phone: sanitizeDocStr(raw.phone, base.phone, 50),
+        email: sanitizeDocStr(raw.email, base.email, 120),
+        website: sanitizeDocStr(raw.website, base.website, 120),
+        headerColor: nextHeaderColor,
+        accentColor: nextAccentColor,
+        tableHeaderColor: nextTableHeaderColor,
+        textColor: nextTextColor,
+        surfaceTintColor: nextSurfaceTintColor,
+        usePerDocumentColors:
+          typeof raw.usePerDocumentColors === 'boolean'
+            ? raw.usePerDocumentColors
+            : Boolean(base.usePerDocumentColors),
+        perDocumentColors: rawPerDoc
+          ? {
+              invoice: sanitizeCategoryColors(rawPerDoc.invoice, base.perDocumentColors?.invoice),
+              quote: sanitizeCategoryColors(rawPerDoc.quote, base.perDocumentColors?.quote),
+              order: sanitizeCategoryColors(rawPerDoc.order, base.perDocumentColors?.order),
+              report: sanitizeCategoryColors(rawPerDoc.report, base.perDocumentColors?.report),
+            }
+          : base.perDocumentColors || {
+              invoice: {},
+              quote: {},
+              order: {},
+              report: {},
+            },
+        bankName: sanitizeDocStr(raw.bankName, base.bankName, 120),
+        bankIban: sanitizeDocStr(raw.bankIban, base.bankIban, 100),
+        mobileMoneyInfo: sanitizeDocStr(raw.mobileMoneyInfo, base.mobileMoneyInfo, 140),
+        invoicePrefix: sanitizeDocStr(raw.invoicePrefix, base.invoicePrefix, 24),
+        quotePrefix: sanitizeDocStr(raw.quotePrefix, base.quotePrefix, 24),
+        invoicePaymentTerms: sanitizeDocStr(raw.invoicePaymentTerms, base.invoicePaymentTerms, 320),
+        quotePaymentTerms: sanitizeDocStr(raw.quotePaymentTerms, base.quotePaymentTerms, 320),
+        quoteValidityLabel: sanitizeDocStr(raw.quoteValidityLabel, base.quoteValidityLabel, 60),
+        invoiceHeaderNote: sanitizeDocStr(raw.invoiceHeaderNote, base.invoiceHeaderNote, 240),
+        quoteHeaderNote: sanitizeDocStr(raw.quoteHeaderNote, base.quoteHeaderNote, 240),
+        reportHeaderLabel: sanitizeDocStr(raw.reportHeaderLabel, base.reportHeaderLabel, 140),
+        reportFooterText: sanitizeDocStr(raw.reportFooterText, base.reportFooterText, 240),
+        documentFooterText: sanitizeDocStr(raw.documentFooterText, base.documentFooterText, 260),
+        thankYouText: sanitizeDocStr(raw.thankYouText, base.thankYouText, 160),
+        signatureCaption: sanitizeDocStr(raw.signatureCaption, base.signatureCaption, 100),
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  function canEditDocumentTemplates(actor: ActiveActorContext): boolean {
+    if (canEditOrgAdmin(actor)) return true;
+    if (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role)) return true;
+    if (actor.space === 'intranet') {
+      if (actor.role === 'MANAGER') return true;
+      const matchedUser = store.intranetUsers.find((u) => u.id === actor.id);
+      if (matchedUser?.ngoRole === 'NGO_FINANCE_ADMIN') return true;
+    }
+    return false;
+  }
+
+  app.get('/api/branding/public', (req: Request, res: Response) => {
+    const fallbackOrg = resolveActiveOrgAndManager();
+    const requestedOrgId =
+      typeof req.query.orgId === 'string' && req.query.orgId.trim()
+        ? req.query.orgId.trim()
+        : tenantsList[0]?.id || fallbackOrg?.organizationId || 'default';
+    const tenant = tenantsList.find((t) => t.id === requestedOrgId);
+    const theme = getOrInitTheme(requestedOrgId, tenant?.name || 'Teranga Prestige Digital');
+    return res.json({
+      organizationId: theme.organizationId,
+      displayName: theme.displayName,
+      brandSubtitle: theme.brandSubtitle,
+      logoUrl: theme.logoUrl,
+      faviconUrl: theme.faviconUrl,
+      primaryColor: theme.primaryColor,
+      secondaryColor: theme.secondaryColor,
+      cardBorderColor: theme.cardBorderColor,
+      surfacePreset: theme.surfacePreset,
+      borderRadiusPreset: theme.borderRadiusPreset,
+      defaultThemeMode: theme.defaultThemeMode,
+      useWhiteLabelColors: theme.useWhiteLabelColors,
+      customDomain: theme.customDomain,
+      domainVerified: theme.domainVerified,
+      supportEmail: theme.supportEmail,
+      supportPhone: theme.supportPhone,
+      hidePlatformWatermark: theme.hidePlatformWatermark,
+      loginHeadline: theme.loginHeadline,
+      loginSubtitle: theme.loginSubtitle,
+    });
+  });
+
+  app.get('/api/branding/active', (req: Request, res: Response) => {
+    const actor = deps.getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const theme = getOrInitTheme(actor.organizationId, actor.organizationName);
+    return res.json({ theme, canEditWhiteLabel: canEditOrgAdmin(actor) });
+  });
 
   app.get('/api/org-admin/overview', (req: Request, res: Response) => {
     const actor = requireBusinessActor(req, res);
@@ -4087,6 +3061,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     }
     const theme = getOrInitTheme(actor.organizationId, actor.organizationName);
     const body = req.body as Partial<OrgThemeConfig>;
+
     let nextLogoUrl = theme.logoUrl;
     if (body.logoUrl !== undefined) {
       const check = sanitizeMediaString(body.logoUrl);
@@ -4097,12 +3072,103 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       const tenant = tenantsList.find((t) => t.id === actor.organizationId);
       if (tenant) tenant.logoUrl = nextLogoUrl;
     }
+
+    let nextFaviconUrl = theme.faviconUrl;
+    if (body.faviconUrl !== undefined) {
+      const check = sanitizeMediaString(body.faviconUrl);
+      if (!check.valid) {
+        return res.status(400).json({ error: 'Format de favicon invalide.' });
+      }
+      nextFaviconUrl = check.clear ? undefined : check.value;
+    }
+
+    const cleanPrimary =
+      typeof body.primaryColor === 'string' && HEX_COLOR_RE.test(body.primaryColor.trim())
+        ? body.primaryColor.trim()
+        : theme.primaryColor;
+    const cleanAccent =
+      typeof body.accentColor === 'string' && HEX_COLOR_RE.test(body.accentColor.trim())
+        ? body.accentColor.trim()
+        : theme.accentColor;
+    const cleanSecondary =
+      typeof body.secondaryColor === 'string' && HEX_COLOR_RE.test(body.secondaryColor.trim())
+        ? body.secondaryColor.trim()
+        : theme.secondaryColor;
+    const cleanCardBorder =
+      body.cardBorderColor === ''
+        ? ''
+        : typeof body.cardBorderColor === 'string' && HEX_COLOR_RE.test(body.cardBorderColor.trim())
+        ? body.cardBorderColor.trim()
+        : theme.cardBorderColor;
+
+    const cleanDomain =
+      body.customDomain !== undefined
+        ? body.customDomain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').slice(0, 120)
+        : theme.customDomain;
+
     Object.assign(theme, {
       displayName: body.displayName?.trim() || theme.displayName,
+      brandSubtitle:
+        body.brandSubtitle !== undefined ? body.brandSubtitle.trim().slice(0, 90) : theme.brandSubtitle,
       organizationType: body.organizationType || theme.organizationType || 'ENTREPRISE',
       logoUrl: nextLogoUrl,
-      primaryColor: body.primaryColor || theme.primaryColor,
-      accentColor: body.accentColor || theme.accentColor,
+      faviconUrl: nextFaviconUrl,
+      primaryColor: cleanPrimary,
+      accentColor: cleanAccent,
+      secondaryColor: cleanSecondary,
+      cardBorderColor: cleanCardBorder,
+      surfacePreset:
+        body.surfacePreset && SURFACE_PRESETS.has(body.surfacePreset)
+          ? body.surfacePreset
+          : theme.surfacePreset,
+      borderRadiusPreset:
+        body.borderRadiusPreset && RADIUS_PRESETS.has(body.borderRadiusPreset)
+          ? body.borderRadiusPreset
+          : theme.borderRadiusPreset,
+      defaultThemeMode:
+        body.defaultThemeMode === 'light' ||
+        body.defaultThemeMode === 'dark' ||
+        body.defaultThemeMode === 'system'
+          ? body.defaultThemeMode
+          : theme.defaultThemeMode,
+      useWhiteLabelColors:
+        typeof body.useWhiteLabelColors === 'boolean'
+          ? body.useWhiteLabelColors
+          : theme.useWhiteLabelColors,
+      customDomain: cleanDomain,
+      domainVerified:
+        body.customDomain !== undefined
+          ? Boolean(cleanDomain && cleanDomain.includes('.'))
+          : typeof body.domainVerified === 'boolean'
+          ? body.domainVerified
+          : theme.domainVerified,
+      supportEmail:
+        body.supportEmail !== undefined ? body.supportEmail.trim().slice(0, 120) : theme.supportEmail,
+      supportPhone:
+        body.supportPhone !== undefined ? body.supportPhone.trim().slice(0, 40) : theme.supportPhone,
+      legalEntityName:
+        body.legalEntityName !== undefined
+          ? body.legalEntityName.trim().slice(0, 140)
+          : theme.legalEntityName,
+      rccmNinea: body.rccmNinea !== undefined ? body.rccmNinea.trim().slice(0, 140) : theme.rccmNinea,
+      headquartersAddress:
+        body.headquartersAddress !== undefined
+          ? body.headquartersAddress.trim().slice(0, 160)
+          : theme.headquartersAddress,
+      pdfFooterText:
+        body.pdfFooterText !== undefined ? body.pdfFooterText.trim().slice(0, 220) : theme.pdfFooterText,
+      hidePlatformWatermark:
+        typeof body.hidePlatformWatermark === 'boolean'
+          ? body.hidePlatformWatermark
+          : theme.hidePlatformWatermark,
+      loginHeadline:
+        body.loginHeadline !== undefined ? body.loginHeadline.trim().slice(0, 120) : theme.loginHeadline,
+      loginSubtitle:
+        body.loginSubtitle !== undefined ? body.loginSubtitle.trim().slice(0, 220) : theme.loginSubtitle,
+      emailSenderName:
+        body.emailSenderName !== undefined ? body.emailSenderName.trim().slice(0, 100) : theme.emailSenderName,
+      emailReplyTo:
+        body.emailReplyTo !== undefined ? body.emailReplyTo.trim().slice(0, 120) : theme.emailReplyTo,
       memberLabel: body.memberLabel || theme.memberLabel,
       unitLabel: body.unitLabel || theme.unitLabel,
       ngoTerminology: body.ngoTerminology
@@ -4112,7 +3178,17 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       timezone: body.timezone || theme.timezone,
       onboardingStep: body.onboardingStep ?? theme.onboardingStep,
       onboardingCompleted: body.onboardingCompleted ?? theme.onboardingCompleted,
+      updatedAt: new Date().toISOString(),
     });
+
+    if (body.documentTemplates !== undefined) {
+      const docCheck = sanitizeDocumentTemplates(body.documentTemplates, theme);
+      if (!docCheck.ok) {
+        return res.status(400).json({ error: docCheck.error });
+      }
+      theme.documentTemplates = docCheck.value;
+    }
+
     if (body.organizationType === 'ONG_ASSOCIATION') {
       if (!theme.enabledModules.includes('pack_ngo')) {
         theme.enabledModules.push('pack_ngo');
@@ -4129,12 +3205,148 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
         };
       }
     }
+
     const tenantMatch = tenantsList.find((t) => t.id === actor.organizationId);
-    if (tenantMatch && body.organizationType) {
-      tenantMatch.organizationType = body.organizationType;
-      tenantMatch.enabledModules = [...theme.enabledModules];
+    if (tenantMatch) {
+      if (body.displayName?.trim()) tenantMatch.name = body.displayName.trim();
+      if (cleanDomain !== undefined) tenantMatch.customDomain = cleanDomain || undefined;
+      if (body.organizationType) {
+        tenantMatch.organizationType = body.organizationType;
+        tenantMatch.enabledModules = [...theme.enabledModules];
+      }
     }
+
+    deps.addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'WHITE_LABEL_THEME_UPDATED',
+      target: theme.displayName,
+      details: `Configuration marque blanche mise à jour (palette ${theme.primaryColor}, domaine ${theme.customDomain || 'défaut'}).`,
+      severity: 'INFO',
+    });
+    scheduleServerSave();
     return res.json(buildOrgAdminOverview(actor));
+  });
+
+  app.post('/api/org-admin/theme/reset', (req: Request, res: Response) => {
+    const actor = requireBusinessActor(req, res);
+    if (!actor) return;
+    if (!canEditOrgAdmin(actor)) {
+      return res.status(403).json({ error: 'Droits Direction entreprise requis.' });
+    }
+    const current = getOrInitTheme(actor.organizationId, actor.organizationName);
+    const fresh = buildDefaultTheme(actor.organizationId, actor.organizationName);
+    fresh.enabledModules = [...current.enabledModules];
+    orgThemes.set(actor.organizationId, fresh);
+    deps.addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'WHITE_LABEL_THEME_RESET',
+      target: fresh.displayName,
+      details: 'Identité visuelle marque blanche réinitialisée aux valeurs par défaut.',
+      severity: 'INFO',
+    });
+    scheduleServerSave();
+    return res.json(buildOrgAdminOverview(actor));
+  });
+
+  app.get('/api/document-templates', (req: Request, res: Response) => {
+    const actor = deps.getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const theme = getOrInitTheme(actor.organizationId, actor.organizationName);
+    const documentTemplates = theme.documentTemplates || buildDefaultDocumentTemplates(theme);
+    return res.json({
+      theme,
+      documentTemplates,
+      canEdit: canEditDocumentTemplates(actor),
+    });
+  });
+
+  app.put('/api/document-templates', (req: Request, res: Response) => {
+    const actor = deps.getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canEditDocumentTemplates(actor)) {
+      return res.status(403).json({
+        error: 'Droits Direction, Manager ou Comptabilité requis pour personnaliser les modèles de documents.',
+      });
+    }
+    const theme = getOrInitTheme(actor.organizationId, actor.organizationName);
+    const body = req.body as Partial<EnterpriseDocumentBrandingConfig> & { syncOrgBrand?: boolean };
+    const docCheck = sanitizeDocumentTemplates(body, theme);
+    if (!docCheck.ok) {
+      return res.status(400).json({ error: docCheck.error });
+    }
+    theme.documentTemplates = docCheck.value;
+
+    if (body.syncOrgBrand !== false) {
+      if (docCheck.value.companyDisplayName) theme.displayName = docCheck.value.companyDisplayName;
+      if (docCheck.value.legalEntityName) theme.legalEntityName = docCheck.value.legalEntityName;
+      if (docCheck.value.headquartersAddress) theme.headquartersAddress = docCheck.value.headquartersAddress;
+      if (docCheck.value.phone) theme.supportPhone = docCheck.value.phone;
+      if (docCheck.value.email) theme.supportEmail = docCheck.value.email;
+      if (docCheck.value.rccm || docCheck.value.ninea) {
+        theme.rccmNinea = [docCheck.value.rccm, docCheck.value.ninea ? `NINEA ${docCheck.value.ninea}` : '']
+          .filter(Boolean)
+          .join(' · ');
+      }
+      if (docCheck.value.documentFooterText !== undefined) {
+        theme.pdfFooterText = docCheck.value.documentFooterText;
+      }
+      if (docCheck.value.logoDataUrl) {
+        theme.logoUrl = docCheck.value.logoDataUrl;
+      }
+      theme.hidePlatformWatermark = Boolean(docCheck.value.useCompanyIdentityOnly);
+      theme.updatedAt = new Date().toISOString();
+    }
+
+    deps.addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'DOCUMENT_TEMPLATES_UPDATED',
+      target: docCheck.value.companyDisplayName || theme.displayName,
+      details: `Modèles documentaires (Factures, Devis, Rapports) mis à jour — modèle ${docCheck.value.templateId}, identité exclusive=${docCheck.value.useCompanyIdentityOnly ? 'oui' : 'non'}.`,
+      severity: 'INFO',
+    });
+    scheduleServerSave();
+    return res.json({
+      ok: true,
+      theme,
+      documentTemplates: theme.documentTemplates,
+      canEdit: canEditDocumentTemplates(actor),
+    });
+  });
+
+  app.post('/api/document-templates/reset', (req: Request, res: Response) => {
+    const actor = deps.getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!canEditDocumentTemplates(actor)) {
+      return res.status(403).json({
+        error: 'Droits insuffisants pour réinitialiser les modèles de documents.',
+      });
+    }
+    const theme = getOrInitTheme(actor.organizationId, actor.organizationName);
+    const freshDocTemplates = buildDefaultDocumentTemplates(theme);
+    theme.documentTemplates = freshDocTemplates;
+    theme.updatedAt = new Date().toISOString();
+    deps.addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'DOCUMENT_TEMPLATES_RESET',
+      target: theme.displayName,
+      details: 'Modèles documentaires réinitialisés aux réglages de l’organisation.',
+      severity: 'INFO',
+    });
+    scheduleServerSave();
+    return res.json({
+      ok: true,
+      theme,
+      documentTemplates: theme.documentTemplates,
+      canEdit: canEditDocumentTemplates(actor),
+    });
   });
 
   app.put('/api/org-admin/modules', (req: Request, res: Response) => {
@@ -4473,6 +3685,50 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     };
     tenantsList.unshift(tenant);
 
+    // Sync tenant into SaaS core state so PostgreSQL / Supabase tables stay aligned
+    const cleanSlug = tenant.subdomain.split('.')[0] || tenant.id;
+    const nowFull = new Date().toISOString();
+    const trialEndIso = new Date(Date.now() + 30 * 86400_000).toISOString();
+    if (!saasState.organizations.some((o) => o.id === tenant.id || o.slug === cleanSlug)) {
+      saasState.organizations.push({
+        id: tenant.id,
+        slug: cleanSlug,
+        subdomain: cleanSlug,
+        name: tenant.name,
+        organizationType: tenant.organizationType || 'ENTREPRISE',
+        sector: tenant.organizationType === 'ONG_ASSOCIATION' ? 'ONG / Humanitaire' : 'Services & Entreprise',
+        ninea: '',
+        city: 'Dakar',
+        country: 'Sénégal',
+        logoUrl: tenant.logoUrl,
+        status: 'TRIAL',
+        trialEndsAt: trialEndIso,
+        enabledModules: tenant.enabledModules,
+        createdAt: nowFull,
+        updatedAt: nowFull,
+      });
+      const matchedPlan =
+        saasState.plans.find((p) => p.code === (isNgo ? 'ONG_IMPACT' : plan === 'SOUVERAIN' ? 'ENTERPRISE' : plan === 'PREMIUM' ? 'BUSINESS' : 'STARTER')) ||
+        saasState.plans[0];
+      if (matchedPlan) {
+        saasState.subscriptions.push({
+          id: `sub-${tenant.id}`,
+          organizationId: tenant.id,
+          planId: matchedPlan.id,
+          planCode: matchedPlan.code,
+          planName: matchedPlan.name,
+          status: 'TRIALING',
+          billingCycle: 'MONTHLY',
+          currentPeriodStart: nowFull,
+          currentPeriodEnd: trialEndIso,
+          trialEndsAt: trialEndIso,
+          seatsLimit: tenant.userQuota,
+          storageLimitMb: tenant.storageQuotaGb * 1024,
+          updatedAt: nowFull,
+        });
+      }
+    }
+
     tenantInvoices.unshift({
       id: `tinv-${Date.now()}`,
       invoiceNumber: `FAC-SAAS-2026-${String(tenantInvoices.length + 1101)}`,
@@ -4495,6 +3751,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       severity: 'INFO',
     });
 
+    saveServerSnapshotNow();
     return res.status(201).json(buildSuperadminTenantsPayload());
   });
 
@@ -5044,15 +4301,18 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     missionOrders.unshift(newMission);
 
     if (submitNow) {
-      pushNotification({
-        userId: 'int-u-2',
-        organizationId: actor.organizationId,
-        title: `Nouvel ordre de mission ${newMission.reference}`,
-        message: `${actor.name} soumet une mission vers ${newMission.destination} (${totalEstimatedFcfa.toLocaleString('fr-FR')} FCFA).`,
-        category: 'WORKFLOW',
-        priority: 'HAUTE',
-        targetSection: 'missions',
-      });
+      const targetMgrId = findOrgManagerUserId(actor.organizationId, actor.id);
+      if (targetMgrId) {
+        pushNotification({
+          userId: targetMgrId,
+          organizationId: actor.organizationId,
+          title: `Nouvel ordre de mission ${newMission.reference}`,
+          message: `${actor.name} soumet une mission vers ${newMission.destination} (${totalEstimatedFcfa.toLocaleString('fr-FR')} FCFA).`,
+          category: 'WORKFLOW',
+          priority: 'HAUTE',
+          targetSection: 'missions',
+        });
+      }
     }
 
     addAuditLog({
@@ -5286,15 +4546,21 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       timestamp: new Date().toISOString(),
     });
 
-    pushNotification({
-      userId: 'acc-u-1',
-      organizationId: mission.organizationId,
-      title: `Rapport déposé — ${mission.reference}`,
-      message: `${mission.agentName} a transmis le compte rendu et les pièces comptables pour liquidation.`,
-      category: 'WORKFLOW',
-      priority: 'NORMALE',
-      targetSection: 'missions',
-    });
+    const targetAccountantId =
+      store.accountingUsers.find(
+        (u) => u.organizationId === mission.organizationId && (u.status === undefined || u.status === 'ACTIVE'),
+      )?.id || findOrgManagerUserId(mission.organizationId, actor.id);
+    if (targetAccountantId) {
+      pushNotification({
+        userId: targetAccountantId,
+        organizationId: mission.organizationId,
+        title: `Rapport déposé — ${mission.reference}`,
+        message: `${mission.agentName} a transmis le compte rendu et les pièces comptables pour liquidation.`,
+        category: 'WORKFLOW',
+        priority: 'NORMALE',
+        targetSection: 'missions',
+      });
+    }
 
     return res.json(buildMissionsOverview(actor));
   });
@@ -5431,7 +4697,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
     const visibleReports = workReports
       .filter((r) => {
         if (r.authorUserId === actor.id) return true;
-        const sameOrg = r.organizationId === actor.organizationId || actor.organizationId === 'tpd-demo-accounting';
+        const sameOrg = r.organizationId === actor.organizationId;
         if (!sameOrg) return false;
         if (roleGroup === 'DIRECTION') return r.status !== 'BROUILLON';
         if (roleGroup === 'MANAGER') return r.status !== 'BROUILLON';
@@ -5581,7 +4847,7 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
       authorJobTitle: hrProf?.jobTitle || actor.role,
       authorRole: actor.role,
       department: hrProf?.department || actor.organizationName,
-      organizationId: actor.organizationId === 'tpd-demo-accounting' ? 'tpd-demo-intranet' : actor.organizationId,
+      organizationId: actor.organizationId,
       periodLabel: body.periodLabel?.trim() || `${body.startDate || todayIso} — ${body.endDate || todayIso}`,
       startDate: body.startDate || todayIso,
       endDate: body.endDate || todayIso,
@@ -5624,15 +4890,18 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
           newReport.executiveSummary || newReport.activitiesAndDeliverables.slice(0, 320);
         linkedMission.missionReportSubmittedAt = nowIso;
       }
-      pushNotification({
-        userId: actor.role === 'EMPLOYEE' ? 'int-u-2' : 'int-u-1',
-        organizationId: newReport.organizationId,
-        title: `Nouveau rapport soumis — ${newReport.reference}`,
-        message: `${actor.name} a transmis « ${newReport.title} » pour validation.`,
-        category: 'WORKFLOW',
-        priority: 'NORMALE',
-        targetSection: 'reports',
-      });
+      const reviewerId = findOrgManagerUserId(newReport.organizationId, actor.id);
+      if (reviewerId) {
+        pushNotification({
+          userId: reviewerId,
+          organizationId: newReport.organizationId,
+          title: `Nouveau rapport soumis — ${newReport.reference}`,
+          message: `${actor.name} a transmis « ${newReport.title} » pour validation.`,
+          category: 'WORKFLOW',
+          priority: 'NORMALE',
+          targetSection: 'reports',
+        });
+      }
     }
 
     addAuditLog({
@@ -5706,15 +4975,18 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
         action: 'SOUMIS',
         timestamp: nowIso,
       });
-      pushNotification({
-        userId: actor.role === 'EMPLOYEE' ? 'int-u-2' : 'int-u-1',
-        organizationId: report.organizationId,
-        title: `Rapport soumis — ${report.reference}`,
-        message: `${actor.name} a transmis « ${report.title} » pour validation.`,
-        category: 'WORKFLOW',
-        priority: 'NORMALE',
-        targetSection: 'reports',
-      });
+      const reviewerId = findOrgManagerUserId(report.organizationId, actor.id);
+      if (reviewerId) {
+        pushNotification({
+          userId: reviewerId,
+          organizationId: report.organizationId,
+          title: `Rapport soumis — ${report.reference}`,
+          message: `${actor.name} a transmis « ${report.title} » pour validation.`,
+          category: 'WORKFLOW',
+          priority: 'NORMALE',
+          targetSection: 'reports',
+        });
+      }
     } else {
       report.reviewTrail.push({
         id: `rt-${Date.now()}`,
@@ -5760,15 +5032,18 @@ export function registerCahierModules(app: Express, deps: RegisterCahierDeps): v
         note: body.note?.trim() || undefined,
         timestamp: nowIso,
       });
-      pushNotification({
-        userId: actor.role === 'EMPLOYEE' ? 'int-u-2' : 'int-u-1',
-        organizationId: report.organizationId,
-        title: `Rapport à viser — ${report.reference}`,
-        message: `${actor.name} soumet « ${report.title} ».`,
-        category: 'WORKFLOW',
-        priority: 'NORMALE',
-        targetSection: 'reports',
-      });
+      const reviewerId = findOrgManagerUserId(report.organizationId, actor.id);
+      if (reviewerId) {
+        pushNotification({
+          userId: reviewerId,
+          organizationId: report.organizationId,
+          title: `Rapport à viser — ${report.reference}`,
+          message: `${actor.name} soumet « ${report.title} ».`,
+          category: 'WORKFLOW',
+          priority: 'NORMALE',
+          targetSection: 'reports',
+        });
+      }
     } else if (body.action === 'APPROVE') {
       if (roleGroup === 'EMPLOYEE') {
         return res.status(403).json({ error: 'La validation hiérarchique est réservée aux Managers et à la Direction.' });
@@ -5989,13 +5264,32 @@ export function getCahierCollections() {
   return {
     hrProfiles,
     leaveBalances,
+    leaveRules,
+    senegalHolidays,
     attendanceEntries,
     missionOrders,
     workReports,
+    gedFolders,
     gedDocuments,
     gedVersionBinaries,
     leaveRequests,
     hrAttestations,
+    officialMemos,
+    internalPolls,
+    institutionalMail,
+    visitorLogs,
+    sharedBookings,
+    delegations,
+    workflowInstances,
+    notificationsList,
+    orgUnits,
+    orgSites,
+    orgTokens,
+    orgWebhooks,
+    orgBackups,
+    tenantsList,
+    tenantInvoices,
+    supportTickets,
   };
 }
 
@@ -6009,6 +5303,23 @@ export function getCahierNgoBridge() {
     resourcesCatalog,
     sharedBookings,
     getOrInitTheme,
+    getOrInitNotificationPrefs(userId: string): NotificationPreferences {
+      const existing = notificationPrefsByUser.get(userId);
+      if (existing) return existing;
+      const created: NotificationPreferences = {
+        userId,
+        inAppEnabled: true,
+        emailEnabled: true,
+        smsEnabled: false,
+        pushWebEnabled: true,
+        dailyDigest: true,
+        quietHoursEnabled: true,
+        quietStart: '20:00',
+        quietEnd: '07:30',
+      };
+      notificationPrefsByUser.set(userId, created);
+      return created;
+    },
   };
 }
 

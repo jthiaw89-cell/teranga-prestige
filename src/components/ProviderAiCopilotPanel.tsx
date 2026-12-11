@@ -14,6 +14,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import { readApiJson } from '../lib/apiBase';
 import type {
   ProviderIncludedService,
   ProviderQuoteLineItem,
@@ -213,12 +214,20 @@ export const ProviderAiCopilotPanel: React.FC<ProviderAiCopilotPanelProps> = ({
         credentials: 'include',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Impossible de générer le devis détaillé.');
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
+        quote?: GeneratedQuoteResult;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.quote) {
+        setErrorMsg(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Impossible de générer le devis détaillé (HTTP ${rawStatus}).`),
+        );
         return;
       }
-      setQuoteResult(data.quote as GeneratedQuoteResult);
+      setQuoteResult(data.quote);
     } catch {
       setErrorMsg('Erreur réseau lors de l’appel à l’assistant devis.');
     } finally {
@@ -313,12 +322,20 @@ export const ProviderAiCopilotPanel: React.FC<ProviderAiCopilotPanelProps> = ({
         credentials: 'include',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Impossible de générer la description de service.');
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
+        proposal?: GeneratedDescriptionResult;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.proposal) {
+        setErrorMsg(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Impossible de générer la description de service (HTTP ${rawStatus}).`),
+        );
         return;
       }
-      setDescResult(data.proposal as GeneratedDescriptionResult);
+      setDescResult(data.proposal);
     } catch {
       setErrorMsg('Erreur réseau lors de la rédaction IA.');
     } finally {
@@ -380,12 +397,20 @@ export const ProviderAiCopilotPanel: React.FC<ProviderAiCopilotPanelProps> = ({
         credentials: 'include',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Impossible de générer le planning optimisé.');
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
+        schedule?: GeneratedScheduleResult;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.schedule) {
+        setErrorMsg(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Impossible de générer le planning optimisé (HTTP ${rawStatus}).`),
+        );
         return;
       }
-      setSchedResult(data.schedule as GeneratedScheduleResult);
+      setSchedResult(data.schedule);
     } catch {
       setErrorMsg('Erreur réseau lors de la planification IA.');
     } finally {

@@ -7,6 +7,7 @@ import {
   FileText,
   Loader2,
   MessageSquare,
+  Paperclip,
   Plus,
   Search,
   Send,
@@ -15,8 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { resolveWsUrl } from '../lib/apiBase';
+import { DIRECT_CHAT_FILE_ACCEPT, readChatFilesFromInput } from '../lib/chatAttachments';
 import type {
   AuthSpace,
+  ChatFileAttachment,
   ProviderChatContact,
   ProviderChatMessage,
   ProviderChatQuoteRef,
@@ -24,6 +27,7 @@ import type {
   ProviderChatWorkspacePayload,
   ProviderServiceRequest,
 } from '../types';
+import { MessageAttachmentList, PendingChatAttachments } from './ui/ChatAttachments';
 import { CompanyLogo, ProfileAvatar } from './ui/MediaAvatar';
 
 export interface ProviderChatInitialTarget {
@@ -100,6 +104,7 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
 
   const [draftMessage, setDraftMessage] = useState('');
   const [attachedQuoteRef, setAttachedQuoteRef] = useState<ProviderChatQuoteRef | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<ChatFileAttachment[]>([]);
   const [showQuotePicker, setShowQuotePicker] = useState(false);
   const [sending, setSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -114,6 +119,7 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
   const reconnectAttemptRef = useRef(0);
   const typingStopTimerRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const selectedThreadIdRef = useRef<string | null>(null);
   selectedThreadIdRef.current = selectedThreadId;
 
@@ -510,11 +516,22 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
     }
   };
 
+  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files;
+    e.target.value = '';
+    const { files, error } = await readChatFilesFromInput(picked, pendingFiles.length);
+    if (error) setErrorBanner(error);
+    else setErrorBanner(null);
+    if (files.length > 0) {
+      setPendingFiles((prev) => [...prev, ...files]);
+    }
+  };
+
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activeThread || sending) return;
     const text = draftMessage.trim();
-    if (!text && !attachedQuoteRef) return;
+    if (!text && !attachedQuoteRef && pendingFiles.length === 0) return;
 
     setSending(true);
     setErrorBanner(null);
@@ -528,6 +545,7 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
         body: JSON.stringify({
           content: text,
           quoteRef: attachedQuoteRef || undefined,
+          attachments: pendingFiles.length > 0 ? pendingFiles : undefined,
         }),
       });
       if (!res.ok) {
@@ -556,6 +574,7 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
       onUnreadChange?.(data.unreadTotal || 0);
       setDraftMessage('');
       setAttachedQuoteRef(null);
+      setPendingFiles([]);
       setShowQuotePicker(false);
     } finally {
       setSending(false);
@@ -1006,6 +1025,8 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
                               {msg.content}
                             </p>
 
+                            <MessageAttachmentList attachments={msg.attachments} isMine={isMine} />
+
                             <div
                               className={`flex items-center justify-end gap-1 text-[10px] font-mono tabular-nums ${
                                 isMine
@@ -1096,7 +1117,29 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
                   </div>
                 )}
 
+                <PendingChatAttachments
+                  attachments={pendingFiles}
+                  onRemove={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
+                />
+
                 <div className="flex items-end gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept={DIRECT_CHAT_FILE_ACCEPT}
+                    onChange={(e) => void handleFilePick(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Joindre un fichier (PDF, Excel, PowerPoint, Word, PNG, JPG, TXT…)"
+                    className="p-2.5 rounded-lg border border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 shrink-0"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+
                   {contextRequests.length > 0 && (
                     <button
                       type="button"
@@ -1124,7 +1167,10 @@ export const ProviderChatPanel: React.FC<ProviderChatPanelProps> = ({
 
                   <button
                     type="submit"
-                    disabled={sending || (!draftMessage.trim() && !attachedQuoteRef)}
+                    disabled={
+                      sending ||
+                      (!draftMessage.trim() && !attachedQuoteRef && pendingFiles.length === 0)
+                    }
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-500 disabled:opacity-50 text-gray-950 text-xs font-bold shrink-0 transition"
                   >
                     {sending ? (

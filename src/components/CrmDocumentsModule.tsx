@@ -11,8 +11,11 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileSignature,
   FileText,
   Filter,
+  KeyRound,
+  Lock,
   Mail,
   Megaphone,
   MessageCircle,
@@ -41,6 +44,7 @@ import {
   YAxis,
 } from 'recharts';
 import type {
+  ClientPortalAccessDispatch,
   CommercialDocument,
   ContactType,
   CrmActivityKind,
@@ -62,11 +66,26 @@ import type {
 } from '../types';
 
 import { buildAuthHeaders } from '../lib/authHeaders';
+import {
+  downloadCommercialDocumentPdf,
+  generateCommercialDocumentPdfBase64,
+  resolveActiveIssuerProfile,
+  type CommercialDocType,
+  type CommercialDocumentPdfInput,
+} from '../lib/commercialDocumentPdf';
+import {
+  ClientPortalAccessModal,
+  ManualClientAccessModal,
+  type ManualClientAccessTarget,
+} from './ClientPortalAccessModal';
+import { SignatureApiModal, type SignatureRecipientDraft } from './SignatureApiModal';
+import { CommercialDocumentSheet } from './ui/CommercialDocumentSheet';
 import type { AuthSessionSummary } from './LoginScreen';
 
 interface Props {
   organization: OrganizationOption;
   session?: AuthSessionSummary;
+  onCustomizeTemplates?: () => void;
 }
 
 type CrmTab = 'overview' | 'contacts' | 'documents' | 'campaigns' | 'whatsapp' | 'activity';
@@ -94,6 +113,15 @@ const STATUS_LABELS: Record<DocumentStatus, string> = {
   PARTIAL: 'Partiel',
   DELIVERED: 'Livré',
   PAID: 'Soldé',
+};
+
+const CRM_DOC_TYPE_MAP: Record<DocumentKind, CommercialDocType> = {
+  QUOTE: 'DEVIS',
+  CUSTOMER_ORDER: 'BON DE COMMANDE',
+  DELIVERY_NOTE: 'BON DE LIVRAISON',
+  CUSTOMER_INVOICE: 'FACTURE',
+  PURCHASE_ORDER: 'BON DE COMMANDE FOURNISSEUR',
+  SUPPLIER_INVOICE: 'FACTURE FOURNISSEUR',
 };
 
 const PIPELINE_LABELS: Record<CrmPipelineStage, string> = {
@@ -170,7 +198,11 @@ function buildWhatsappUrl(phone: string, message: string): string {
   return digits ? `https://wa.me/${digits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
-export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) => {
+export const CrmDocumentsModule: React.FC<Props> = ({
+  organization,
+  session,
+  onCustomizeTemplates,
+}) => {
   const activeSpace = session?.space || 'intranet';
   const isReadOnlyAccounting = activeSpace === 'accounting';
   const isStrictReadOnly = isReadOnlyAccounting && session?.role === 'READ_ONLY';
@@ -217,6 +249,18 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<DocumentPayment['method']>('VIREMENT');
   const [payRef, setPayRef] = useState('');
+  const [dispatchedClientAccess, setDispatchedClientAccess] =
+    useState<ClientPortalAccessDispatch | null>(null);
+  const [manualAccessTarget, setManualAccessTarget] =
+    useState<ManualClientAccessTarget | null>(null);
+  const [sendingPortalDocId, setSendingPortalDocId] = useState<string | null>(null);
+  const [signatureTarget, setSignatureTarget] = useState<{
+    title: string;
+    sourceId: string;
+    sourceRef: string;
+    payload: CommercialDocumentPdfInput;
+    defaultRecipients: SignatureRecipientDraft[];
+  } | null>(null);
 
   // Campaigns state
   const [showNewCampaign, setShowNewCampaign] = useState(false);
@@ -666,6 +710,42 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
       if (status === 'VALIDATED' || status === 'PAID') {
         notify('Document validé et synchronisé avec la comptabilité SYSCOHADA.');
       }
+    }
+  }
+
+  async function sendQuoteToClientPortal(doc: CommercialDocument) {
+    if (isStrictReadOnly) return;
+    setSendingPortalDocId(doc.id);
+    try {
+      const targetContact =
+        contacts.find((c) => c.id === doc.contactId) ||
+        contacts.find((c) => c.name.toLowerCase() === doc.contactName.toLowerCase());
+      const res = await fetch(`/api/crm/documents/${doc.id}/send-to-client`, {
+        method: 'POST',
+        headers: buildAuthHeaders(activeSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({
+          email: targetContact?.email,
+          clientName: targetContact?.name || doc.contactName,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        clientPortalAccess?: ClientPortalAccessDispatch | null;
+      };
+      if (!res.ok) {
+        notify(data.error || 'Impossible d’envoyer le devis au Portail Client.');
+        return;
+      }
+      await refreshCrm();
+      if (data.clientPortalAccess) {
+        setDispatchedClientAccess(data.clientPortalAccess);
+      }
+      notify(
+        `Devis ${doc.number} validé pour le client. Vous pourrez créer manuellement ses accès Portail Client après enregistrement du règlement de l’acompte.`,
+      );
+    } finally {
+      setSendingPortalDocId(null);
     }
   }
 
@@ -2021,9 +2101,50 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
           </div>
 
           <div className="lg:col-span-7">
-            {selectedDoc ? (
+            {selectedDoc ? (() => {
+              const totals = calcTotals(selectedDoc.lines);
+              const totalPaid = selectedDoc.payments.reduce((s, p) => s + p.amount, 0);
+              const remaining = Math.max(0, totals.ttc - totalPaid);
+              const matchedContact = contacts.find((c) => c.id === selectedDoc.contactId);
+              const issuer = resolveActiveIssuerProfile();
+              const officialDocPayload: CommercialDocumentPdfInput = {
+                docType: CRM_DOC_TYPE_MAP[selectedDoc.kind] || 'FACTURE',
+                docNumber: selectedDoc.number,
+                date: selectedDoc.date,
+                dueLabel: selectedDoc.kind === 'QUOTE' ? 'Validité :' : 'Échéance :',
+                dueDateOrValidity: selectedDoc.kind === 'QUOTE' ? issuer.quoteValidityLabel : 'À réception',
+                client: {
+                  name: selectedDoc.contactName,
+                  company: selectedDoc.contactName,
+                  address: matchedContact?.address || matchedContact?.email || 'Dakar, Sénégal',
+                  city: issuer.cityCountry || 'Sénégal',
+                  email: matchedContact?.email,
+                  phone: matchedContact?.phone,
+                },
+                lines: selectedDoc.lines.map((l) => ({
+                  label: l.label,
+                  quantity: l.quantity,
+                  unitPriceHt: l.unitPrice,
+                  totalHt: Math.round(l.quantity * l.unitPrice),
+                  vatRate: l.vatRate,
+                })),
+                totals: {
+                  ht: totals.ht,
+                  tva: totals.tva,
+                  ttc: totals.ttc,
+                  paid: totalPaid,
+                  remaining,
+                },
+                paymentTerms:
+                  selectedDoc.kind === 'QUOTE'
+                    ? issuer.quotePaymentTerms
+                    : `${issuer.invoicePaymentTerms}${issuer.raisonSociale ? ` (À l'ordre de ${issuer.raisonSociale})` : ''}`,
+                notes: selectedDoc.notes,
+              };
+
+              return (
               <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-6 space-y-6">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-gray-100 dark:border-gray-800 pb-4">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-gray-100 dark:border-gray-800 pb-4 no-print">
                   <div>
                     <div className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                       {KIND_LABELS[selectedDoc.kind]}
@@ -2048,19 +2169,89 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                         Valider
                       </button>
                     )}
+                    {!isStrictReadOnly && selectedDoc.kind === 'QUOTE' && (
+                      <button
+                        type="button"
+                        disabled={sendingPortalDocId === selectedDoc.id}
+                        onClick={() => void sendQuoteToClientPortal(selectedDoc)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {sendingPortalDocId === selectedDoc.id
+                          ? 'Validation…'
+                          : 'Valider & publier le devis'}
+                      </button>
+                    )}
+                    {!isStrictReadOnly &&
+                      ['QUOTE', 'CUSTOMER_ORDER', 'CUSTOMER_INVOICE'].includes(selectedDoc.kind) &&
+                      (() => {
+                        const relatedDocs = selectedDoc.linkedSourceKey
+                          ? documents.filter((d) => d.linkedSourceKey === selectedDoc.linkedSourceKey)
+                          : [selectedDoc];
+                        const groupPaid = relatedDocs.reduce(
+                          (sum, d) => sum + d.payments.reduce((ps, p) => ps + Number(p.amount || 0), 0),
+                          0,
+                        );
+                        const hasDepositOrPayment =
+                          groupPaid > 0 ||
+                          relatedDocs.some((d) => d.status === 'PAID' || d.status === 'PARTIAL');
+                        return (
+                          <button
+                            type="button"
+                            disabled={!hasDepositOrPayment}
+                            title={
+                              hasDepositOrPayment
+                                ? 'Créer manuellement et envoyer les accès Portail Client'
+                                : 'Bloqué : enregistrez d’abord le paiement de l’acompte dans le suivi des règlements ci-dessous'
+                            }
+                            onClick={() =>
+                              setManualAccessTarget({
+                                sourceType: 'CRM_QUOTE',
+                                sourceId: selectedDoc.id,
+                                clientName: matchedContact?.name || selectedDoc.contactName,
+                                companyName: matchedContact?.name || selectedDoc.contactName,
+                                defaultEmail:
+                                  selectedDoc.clientPortalLogin || matchedContact?.email || '',
+                                phone: matchedContact?.phone,
+                                quoteNumber: selectedDoc.number,
+                                requestRef: selectedDoc.number,
+                                offerTitle: selectedDoc.lines[0]?.label || selectedDoc.number,
+                                amountFcfa: totals.ttc,
+                                depositPaidFcfa: groupPaid,
+                              })
+                            }
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border ${
+                              !hasDepositOrPayment
+                                ? 'border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-500 cursor-not-allowed'
+                                : selectedDoc.clientAccessSentAt
+                                  ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100'
+                                  : 'border-indigo-600 bg-indigo-600 hover:bg-indigo-700 text-white'
+                            }`}
+                          >
+                            {hasDepositOrPayment ? (
+                              <KeyRound className="w-3.5 h-3.5" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5" />
+                            )}
+                            {!hasDepositOrPayment
+                              ? 'Accès Portail (acompte requis)'
+                              : selectedDoc.clientAccessSentAt
+                                ? 'Accès envoyés ✓ · Renvoyer'
+                                : 'Créer & envoyer accès Portail'}
+                          </button>
+                        );
+                      })()}
                     {!isReadOnlyAccounting && selectedDoc.status !== 'PAID' && (
                       <button
                         type="button"
                         onClick={() => {
                           const targetContact = contacts.find((c) => c.id === selectedDoc.contactId);
                           if (!targetContact) return;
-                          const totals = calcTotals(selectedDoc.lines);
-                          const paid = selectedDoc.payments.reduce((s, p) => s + p.amount, 0);
-                          const remaining = Math.max(0, totals.ttc - paid);
+                          const issuerName = resolveActiveIssuerProfile().nomCommercial;
                           const msg =
                             selectedDoc.kind === 'QUOTE'
-                              ? `Bonjour ${targetContact.name}, nous revenons vers vous concernant le devis ${selectedDoc.number} d'un montant de ${formatFcfa(totals.ttc)}. Avez-vous besoin de précisions ? — ${organization.name}`
-                              : `Bonjour ${targetContact.name}, petit rappel concernant la pièce ${selectedDoc.number} (solde restant : ${formatFcfa(remaining)}). Merci pour votre retour. — ${organization.name}`;
+                              ? `Bonjour ${targetContact.name}, nous revenons vers vous concernant le devis ${selectedDoc.number} d'un montant de ${formatFcfa(totals.ttc)}. Avez-vous besoin de précisions ? — ${issuerName}`
+                              : `Bonjour ${targetContact.name}, petit rappel concernant la pièce ${selectedDoc.number} (solde restant : ${formatFcfa(remaining)}). Merci pour votre retour. — ${issuerName}`;
                           void queueWhatsappForContact(targetContact, msg, selectedDoc.number);
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
@@ -2079,154 +2270,152 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
                     </button>
                     <button
                       type="button"
+                      onClick={() => void downloadCommercialDocumentPdf(officialDocPayload)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0B1E33] hover:bg-[#132f4f] text-white text-xs font-semibold rounded-lg"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#E2B963]" />
+                      Télécharger PDF
+                    </button>
+                    {!isStrictReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clientEmail = matchedContact?.email?.trim() || '';
+                          const clientName = matchedContact?.name || selectedDoc.contactName;
+                          setSignatureTarget({
+                            title: `${officialDocPayload.docType} — ${selectedDoc.contactName}`,
+                            sourceId: selectedDoc.id,
+                            sourceRef: selectedDoc.number,
+                            payload: officialDocPayload,
+                            defaultRecipients: [{ name: clientName, email: clientEmail, type: 'signer' }],
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg"
+                      >
+                        <FileSignature className="w-3.5 h-3.5" />
+                        SignatureAPI
+                      </button>
+                    )}
+                    <button
+                      type="button"
                       onClick={() => window.print()}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 text-xs font-medium rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      Imprimer / PDF
+                      Imprimer
                     </button>
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-gray-200 dark:border-gray-800 text-left text-xs uppercase text-gray-500 dark:text-gray-400">
-                        <th className="py-2 pr-3">Désignation</th>
-                        <th className="py-2 px-2 text-right">Qté</th>
-                        <th className="py-2 px-2 text-right">Livré</th>
-                        <th className="py-2 px-2 text-right">PU HT</th>
-                        <th className="py-2 pl-2 text-right">Total HT</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                      {selectedDoc.lines.map((line) => (
-                        <tr key={line.id}>
-                          <td className="py-3 pr-3 font-medium text-gray-900 dark:text-gray-100">{line.label}</td>
-                          <td className="py-3 px-2 text-right font-mono text-gray-700 dark:text-gray-300">
-                            {line.quantity}
-                          </td>
-                          <td className="py-3 px-2 text-right font-mono text-gray-700 dark:text-gray-300">
-                            <div className="inline-flex items-center gap-1.5">
-                              <span>
-                                {line.deliveredQuantity}/{line.quantity}
-                              </span>
-                              {!isReadOnlyAccounting && line.deliveredQuantity < line.quantity && (
-                                <button
-                                  type="button"
-                                  onClick={() => recordPartialDelivery(selectedDoc.id, line.id, 1)}
-                                  className="no-print p-1 rounded bg-gray-100 dark:bg-gray-800 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-blue-600 dark:text-blue-400"
-                                  title="Enregistrer livraison partielle (+1)"
-                                >
-                                  <Truck className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-3 px-2 text-right font-mono text-gray-700 dark:text-gray-300">
-                            {formatFcfa(line.unitPrice)}
-                          </td>
-                          <td className="py-3 pl-2 text-right font-mono font-semibold text-gray-900 dark:text-gray-100">
-                            {formatFcfa(line.quantity * line.unitPrice)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                {/* Aperçu officiel imprimable selon le modèle personnalisé de l'entreprise */}
+                <CommercialDocumentSheet
+                  document={officialDocPayload}
+                  showActionsBar={true}
+                  onCustomizeTemplate={onCustomizeTemplates}
+                />
 
-                {(() => {
-                  const totals = calcTotals(selectedDoc.lines);
-                  const totalPaid = selectedDoc.payments.reduce((s, p) => s + p.amount, 0);
-                  const remaining = Math.max(0, totals.ttc - totalPaid);
-                  return (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-gray-100 dark:border-gray-800">
-                      <div className="space-y-3">
-                        <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
-                          <Wallet className="w-3.5 h-3.5" />
-                          Suivi des règlements ({selectedDoc.payments.length})
-                        </h4>
-                        {selectedDoc.payments.length === 0 ? (
-                          <p className="text-xs text-gray-400 dark:text-gray-500">Aucun règlement enregistré.</p>
-                        ) : (
-                          <div className="space-y-1.5">
-                            {selectedDoc.payments.map((p) => (
-                              <div
-                                key={p.id}
-                                className="flex items-center justify-between text-xs bg-gray-50 dark:bg-gray-800/60 px-3 py-2 rounded-lg text-gray-700 dark:text-gray-200"
-                              >
-                                <span>
-                                  {p.date} · {p.method} ({p.reference})
-                                </span>
-                                <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                                  {formatFcfa(p.amount)}
-                                </span>
-                              </div>
-                            ))}
+                {/* Gestion opérationnelle des livraisons et règlements (hors impression) */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-gray-100 dark:border-gray-800 no-print">
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                      <Wallet className="w-3.5 h-3.5" />
+                      Suivi des règlements ({selectedDoc.payments.length})
+                    </h4>
+                    {selectedDoc.payments.length === 0 ? (
+                      <p className="text-xs text-gray-400 dark:text-gray-500">Aucun règlement enregistré.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {selectedDoc.payments.map((p) => (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between text-xs bg-gray-50 dark:bg-gray-800/60 px-3 py-2 rounded-lg text-gray-700 dark:text-gray-200"
+                          >
+                            <span>
+                              {p.date} · {p.method} ({p.reference})
+                            </span>
+                            <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                              {formatFcfa(p.amount)}
+                            </span>
                           </div>
-                        )}
-
-                        {!isStrictReadOnly && remaining > 0 && (
-                          <form onSubmit={handleAddPayment} className="no-print flex flex-wrap gap-2 pt-2">
-                            <input
-                              type="number"
-                              min={1}
-                              max={remaining}
-                              value={payAmount}
-                              onChange={(e) => setPayAmount(e.target.value)}
-                              placeholder={`Montant (reste ${remaining})`}
-                              className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
-                            />
-                            <select
-                              value={payMethod}
-                              onChange={(e) => setPayMethod(e.target.value as DocumentPayment['method'])}
-                              className="px-2 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
-                            >
-                              <option value="VIREMENT">Virement</option>
-                              <option value="MOBILE_MONEY">Wave / OM</option>
-                              <option value="CHEQUE">Chèque</option>
-                              <option value="ESPECES">Espèces</option>
-                            </select>
-                            <input
-                              type="text"
-                              value={payRef}
-                              onChange={(e) => setPayRef(e.target.value)}
-                              placeholder="Réf."
-                              className="w-24 px-2 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
-                            />
-                            <button
-                              type="submit"
-                              className="px-3 py-1.5 bg-gray-900 dark:bg-blue-600 text-white text-xs font-semibold rounded-lg"
-                            >
-                              Encaisser
-                            </button>
-                          </form>
-                        )}
+                        ))}
                       </div>
+                    )}
 
-                      <div className="bg-gray-50 dark:bg-gray-800/50 rounded-xl p-4 space-y-2 text-sm">
-                        <div className="flex justify-between text-gray-600 dark:text-gray-400">
-                          <span>Total HT</span>
-                          <span className="font-mono">{formatFcfa(totals.ht)}</span>
+                    {!isStrictReadOnly && remaining > 0 && (
+                      <form onSubmit={handleAddPayment} className="flex flex-wrap gap-2 pt-2">
+                        <input
+                          type="number"
+                          min={1}
+                          max={remaining}
+                          value={payAmount}
+                          onChange={(e) => setPayAmount(e.target.value)}
+                          placeholder={`Montant (reste ${remaining})`}
+                          className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                        />
+                        <select
+                          value={payMethod}
+                          onChange={(e) => setPayMethod(e.target.value as DocumentPayment['method'])}
+                          className="px-2 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                        >
+                          <option value="VIREMENT">Virement</option>
+                          <option value="MOBILE_MONEY">Wave / OM</option>
+                          <option value="CHEQUE">Chèque</option>
+                          <option value="ESPECES">Espèces</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={payRef}
+                          onChange={(e) => setPayRef(e.target.value)}
+                          placeholder="Réf."
+                          className="w-24 px-2 py-1.5 text-xs border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 bg-gray-900 dark:bg-blue-600 text-white text-xs font-semibold rounded-lg"
+                        >
+                          Encaisser
+                        </button>
+                      </form>
+                    )}
+                  </div>
+
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                      <Truck className="w-3.5 h-3.5" />
+                      Suivi des livraisons par ligne
+                    </h4>
+                    <div className="space-y-1.5">
+                      {selectedDoc.lines.map((line) => (
+                        <div
+                          key={line.id}
+                          className="flex items-center justify-between gap-2 text-xs bg-gray-50 dark:bg-gray-800/60 px-3 py-2 rounded-lg"
+                        >
+                          <span className="truncate font-medium text-gray-800 dark:text-gray-200">
+                            {line.label}
+                          </span>
+                          <div className="inline-flex items-center gap-2 shrink-0 font-mono">
+                            <span>
+                              {line.deliveredQuantity}/{line.quantity}
+                            </span>
+                            {!isReadOnlyAccounting && line.deliveredQuantity < line.quantity && (
+                              <button
+                                type="button"
+                                onClick={() => recordPartialDelivery(selectedDoc.id, line.id, 1)}
+                                className="p-1 rounded bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 hover:bg-blue-50 text-blue-600 dark:text-blue-400"
+                                title="Enregistrer livraison partielle (+1)"
+                              >
+                                <Truck className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex justify-between text-gray-600 dark:text-gray-400">
-                          <span>TVA</span>
-                          <span className="font-mono">{formatFcfa(totals.tva)}</span>
-                        </div>
-                        <div className="flex justify-between font-bold text-gray-900 dark:text-gray-100 pt-2 border-t border-gray-200 dark:border-gray-700">
-                          <span>Total TTC</span>
-                          <span className="font-mono">{formatFcfa(totals.ttc)}</span>
-                        </div>
-                        <div className="flex justify-between text-xs text-emerald-700 dark:text-emerald-400 pt-1">
-                          <span>Reste à régler</span>
-                          <span className="font-mono font-semibold">{formatFcfa(remaining)}</span>
-                        </div>
-                      </div>
+                      ))}
                     </div>
-                  );
-                })()}
+                  </div>
+                </div>
               </div>
-            ) : (
+              );
+            })() : (
               <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-10 text-center text-sm text-gray-500 dark:text-gray-400">
                 Aucun document sélectionné.
               </div>
@@ -2807,6 +2996,40 @@ export const CrmDocumentsModule: React.FC<Props> = ({ organization, session }) =
           </div>
         </div>
       )}
+
+      <ClientPortalAccessModal
+        access={dispatchedClientAccess}
+        onClose={() => setDispatchedClientAccess(null)}
+      />
+      <ManualClientAccessModal
+        target={manualAccessTarget}
+        activeSpace={activeSpace}
+        onClose={() => setManualAccessTarget(null)}
+        onCreated={(dispatch) => {
+          setManualAccessTarget(null);
+          setDispatchedClientAccess(dispatch);
+          void refreshCrm();
+          notify(`Accès Portail Client créés et prêts à envoyer à ${dispatch.email}.`);
+        }}
+      />
+      <SignatureApiModal
+        open={Boolean(signatureTarget)}
+        space={activeSpace}
+        onClose={() => setSignatureTarget(null)}
+        sourceType="CRM"
+        sourceId={signatureTarget?.sourceId}
+        sourceRef={signatureTarget?.sourceRef}
+        defaultTitle={signatureTarget?.title || ''}
+        defaultRecipients={signatureTarget?.defaultRecipients}
+        preloadedPdf={
+          signatureTarget
+            ? () => generateCommercialDocumentPdfBase64(signatureTarget.payload)
+            : undefined
+        }
+        onCreated={(env) => {
+          notify(`Document envoyé pour signature via SignatureAPI (« ${env.title} »).`);
+        }}
+      />
     </div>
   );
 };

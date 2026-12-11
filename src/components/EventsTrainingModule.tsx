@@ -518,8 +518,8 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
                     <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 text-[11px] font-semibold">
                       {offer.category}
                     </span>
-                    <span className="font-mono text-xs font-bold text-gray-900 dark:text-gray-100">
-                      À partir de {formatFcfa(offer.priceFcfa)}
+                    <span className="text-xs font-bold text-gray-900 dark:text-gray-100">
+                      Sur devis
                     </span>
                   </div>
                   <h4 className="font-semibold text-sm text-gray-900 dark:text-gray-100">{offer.title}</h4>
@@ -839,7 +839,7 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
               placeholder="Domaine"
               className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
             />
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 items-center">
               <input
                 type="number"
                 min={7}
@@ -848,15 +848,9 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
                 placeholder="Heures"
                 className="px-3 py-2 text-sm border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
               />
-              <input
-                type="number"
-                min={0}
-                step={10000}
-                value={trFee}
-                onChange={(e) => setTrFee(Number(e.target.value))}
-                placeholder="Tarif FCFA"
-                className="px-3 py-2 text-sm border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
-              />
+              <div className="px-3 py-2 text-xs font-semibold border border-dashed border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-700 dark:text-gray-300 rounded-lg text-center">
+                Tarif affiché : Sur devis
+              </div>
             </div>
             <button
               type="submit"
@@ -905,8 +899,8 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
                               <span>·</span>
                               <span className="font-mono">{prog.durationHours}h</span>
                               <span>·</span>
-                              <span className="font-mono font-medium text-gray-700 dark:text-gray-300">
-                                {formatFcfa(prog.feeFcfa)}
+                              <span className="font-semibold text-gray-700 dark:text-gray-300">
+                                Sur devis
                               </span>
                             </div>
                           </td>
@@ -920,13 +914,20 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
                             {prog.nextSession}
                           </td>
                           <td className="py-3.5 px-4">
-                            <div className="flex flex-col items-start gap-1">
+                            <div className="flex flex-col items-start gap-1.5">
                               <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${badge.className}`}>
                                 {badge.label}
                               </span>
                               <span className="font-mono text-[11px] text-gray-500 dark:text-gray-400">
                                 {prog.enrolled}/{prog.maxSeats} places
                               </span>
+                              <button
+                                type="button"
+                                onClick={() => setTrainingView('requests')}
+                                className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold whitespace-nowrap"
+                              >
+                                Demander un devis
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -967,13 +968,22 @@ export const EventsTrainingModule: React.FC<Props> = ({ organization, mode, sess
                       </span>
                       <span className="font-mono">{prog.durationHours}h</span>
                     </div>
-                    <div className="pt-2 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between text-sm">
-                      <span className="font-mono font-bold text-gray-900 dark:text-gray-100">
-                        {formatFcfa(prog.feeFcfa)}
+                    <div className="pt-2 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2 text-sm">
+                      <span className="font-bold text-gray-900 dark:text-gray-100">
+                        Sur devis
                       </span>
-                      <span className="text-xs font-mono text-gray-600 dark:text-gray-400">
-                        {prog.enrolled}/{prog.maxSeats} apprenants
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono text-gray-600 dark:text-gray-400">
+                          {prog.enrolled}/{prog.maxSeats} apprenants
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTrainingView('requests')}
+                          className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap"
+                        >
+                          Demander un devis
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

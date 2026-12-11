@@ -97,7 +97,7 @@ export const NgoDashboardWidgets: React.FC<Props> = ({ session, onNavigate }) =>
         {[1, 2, 3, 4].map((i) => (
           <div
             key={i}
-            className="h-28 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900"
+            className="h-28 rounded-xl border border-white bg-white dark:bg-gray-900"
           />
         ))}
       </div>
@@ -106,7 +106,7 @@ export const NgoDashboardWidgets: React.FC<Props> = ({ session, onNavigate }) =>
 
   if (!data) {
     return (
-      <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-8 flex flex-col items-center justify-center gap-3 text-center">
+      <div className="rounded-xl border border-white bg-white dark:bg-gray-900 p-8 flex flex-col items-center justify-center gap-3 text-center">
         <FolderKanban className="w-8 h-8 text-gray-400" />
         <div className="text-sm font-semibold text-gray-900 dark:text-gray-100">
           Données ONG indisponibles
@@ -227,6 +227,50 @@ export const NgoDashboardWidgets: React.FC<Props> = ({ session, onNavigate }) =>
     ];
   }
 
+  const cappedWidgets = roleWidgets.slice(0, 4);
+  const ngoPriorities: Array<{ id: string; title: string; detail: string; target: string }> = [
+    ...(upcomingDeadlines.length > 0
+      ? [
+          {
+            id: 'ngo-p1',
+            title: 'Échéances bailleurs à venir',
+            detail: `${upcomingDeadlines.length} rapport(s) · ${upcomingDeadlines.filter((d) => d.status === 'EN_RETARD').length} en retard`,
+            target: 'ngo_reports',
+          },
+        ]
+      : []),
+    ...(s.pendingValidationsCount > 0 || s.missingSupportingDocsCount > 0
+      ? [
+          {
+            id: 'ngo-p2',
+            title: 'Contrôles finance & justificatifs',
+            detail: `${s.pendingValidationsCount} validation(s) · ${s.missingSupportingDocsCount} pièce(s) manquante(s)`,
+            target: 'ngo_finance',
+          },
+        ]
+      : []),
+    ...(unvalidatedFieldForms.length > 0
+      ? [
+          {
+            id: 'ngo-p3',
+            title: 'Collectes terrain à valider',
+            detail: `${unvalidatedFieldForms.length} formulaire(s) S&E en attente`,
+            target: 'ngo_field',
+          },
+        ]
+      : []),
+    ...(unsignedPolicies.length > 0
+      ? [
+          {
+            id: 'ngo-p4',
+            title: 'Politiques & chartes à signer',
+            detail: `${unsignedPolicies.length} document(s) de conformité`,
+            target: 'ngo_governance',
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -242,7 +286,7 @@ export const NgoDashboardWidgets: React.FC<Props> = ({ session, onNavigate }) =>
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onNavigate(roleWidgets[0]?.target || 'ngo_projects')}
+            onClick={() => onNavigate(cappedWidgets[0]?.target || 'ngo_projects')}
             className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <span>Ouvrir l’espace métier</span>
@@ -251,24 +295,20 @@ export const NgoDashboardWidgets: React.FC<Props> = ({ session, onNavigate }) =>
         </div>
       </div>
 
-      {/* 3 to 5 Role KPI Widgets */}
+      {/* 3 to 4 Clean Role KPI Widgets */}
       <div
         className={`grid grid-cols-1 sm:grid-cols-2 ${
-          roleWidgets.length >= 5
-            ? 'xl:grid-cols-5'
-            : roleWidgets.length === 4
-              ? 'xl:grid-cols-4'
-              : 'xl:grid-cols-3'
+          cappedWidgets.length >= 4 ? 'xl:grid-cols-4' : 'xl:grid-cols-3'
         } gap-4`}
       >
-        {roleWidgets.map((w) => {
+        {cappedWidgets.map((w) => {
           const Icon = w.icon;
           return (
             <button
               key={w.id}
               type="button"
               onClick={() => onNavigate(w.target)}
-              className="text-left rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 hover:border-blue-400 dark:hover:border-blue-600 transition-colors"
+              className="text-left rounded-xl border border-white bg-white dark:bg-gray-900 p-4 hover:border-blue-400 dark:hover:border-blue-600 transition-colors"
             >
               <div className="flex items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
                 <span className="font-medium truncate">{w.label}</span>
@@ -287,31 +327,76 @@ export const NgoDashboardWidgets: React.FC<Props> = ({ session, onNavigate }) =>
         })}
       </div>
 
-      {/* Budget vs Spent Chart (compact, only when projects exist) */}
-      {chartData.length > 0 && roleCode !== 'NGO_VOLUNTEER' && roleCode !== 'NGO_BOARD' && (
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5">
-          <div className="flex items-center justify-between gap-3 mb-4">
+      {/* Priorités du jour + Budget Chart */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {chartData.length > 0 && roleCode !== 'NGO_VOLUNTEER' && roleCode !== 'NGO_BOARD' && (
+          <div className="lg:col-span-7 rounded-xl border border-white bg-white dark:bg-gray-900 p-5">
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                Budget prévu vs dépensé par projet (M FCFA)
+              </h3>
+              <span className="text-xs font-mono tabular-nums text-gray-500 dark:text-gray-400">
+                {s.budgetExecutionPct}% exécuté
+              </span>
+            </div>
+            <div className="h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData}>
+                  <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
+                  <XAxis dataKey="code" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="prevuM" name="Prévu (M FCFA)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="depenseM" name="Dépensé (M FCFA)" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+
+        <div
+          className={`${
+            chartData.length > 0 && roleCode !== 'NGO_VOLUNTEER' && roleCode !== 'NGO_BOARD'
+              ? 'lg:col-span-5'
+              : 'lg:col-span-12'
+          } rounded-xl border border-white bg-white dark:bg-gray-900 p-5 space-y-3`}
+        >
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-              Budget prévu vs dépensé par projet (M FCFA)
+              Actions prioritaires
             </h3>
             <span className="text-xs font-mono tabular-nums text-gray-500 dark:text-gray-400">
-              {s.budgetExecutionPct}% exécuté
+              {ngoPriorities.length} point(s)
             </span>
           </div>
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
-                <XAxis dataKey="code" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="prevuM" name="Prévu (M FCFA)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="depenseM" name="Dépensé (M FCFA)" fill="#2563eb" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {ngoPriorities.length === 0 ? (
+            <div className="py-8 text-center text-xs text-gray-500 dark:text-gray-400">
+              Aucune alerte ou validation en attente.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {ngoPriorities.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onNavigate(p.target)}
+                  className="w-full text-left p-3 rounded-lg border border-white hover:bg-gray-50 dark:hover:bg-gray-800/50 flex items-center justify-between gap-3 transition"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate">
+                      {p.title}
+                    </div>
+                    <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                      {p.detail}
+                    </div>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };

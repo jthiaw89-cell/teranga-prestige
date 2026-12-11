@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Download,
   FileCheck2,
   FileText,
   FolderOpen,
@@ -44,6 +45,7 @@ import type {
   TrainingModality,
 } from '../types';
 import { resolveMediaUrl } from '../lib/mediaAssets';
+import { downloadCommercialDocumentPdf } from '../lib/commercialDocumentPdf';
 import { CompanyLogo, ProfileAvatar } from '../components/ui/MediaAvatar';
 import LogoCloudSwap from '../components/ui/logo-clouds';
 import {
@@ -54,7 +56,6 @@ import {
   VITRINE_IMAGES,
 } from './vitrineData';
 import {
-  BureauInteractiveDemos,
   DeploymentProcessSection,
   InteractiveNoCodeCustomizer,
   VitrinePhotoFrame,
@@ -167,7 +168,7 @@ export const HomePage: React.FC<PageDataProps> = () => {
         {/* OFFRE 01 : BUREAU NUMÉRIQUE (TEXTE À GAUCHE · IMAGE À DROITE) */}
         <article
           id="offre-bureau-numerique"
-          className="relative overflow-hidden rounded-3xl bg-[#061121] text-white shadow-2xl border border-[#0B1F3A]/15"
+          className="relative overflow-hidden rounded-3xl bg-[#061121] text-white shadow-2xl border border-slate-800"
         >
           <div className="relative h-56 sm:h-72 lg:h-auto lg:w-[55%] lg:absolute lg:inset-y-0 lg:right-0">
             <img
@@ -224,7 +225,7 @@ export const HomePage: React.FC<PageDataProps> = () => {
         {/* OFFRE 02 : ÉVÉNEMENTIEL (IMAGE À GAUCHE · TEXTE À DROITE — ZIG-ZAG) */}
         <article
           id="offre-evenementiel"
-          className="relative overflow-hidden rounded-3xl bg-[#061121] text-white shadow-2xl border border-[#0B1F3A]/15"
+          className="relative overflow-hidden rounded-3xl bg-[#061121] text-white shadow-2xl border border-slate-800"
         >
           <div className="relative h-56 sm:h-72 lg:h-auto lg:w-[55%] lg:absolute lg:inset-y-0 lg:left-0">
             <img
@@ -281,7 +282,7 @@ export const HomePage: React.FC<PageDataProps> = () => {
         {/* OFFRE 03 : FORMATION EN LIGNE (TEXTE À GAUCHE · IMAGE À DROITE) */}
         <article
           id="offre-formation"
-          className="relative overflow-hidden rounded-3xl bg-[#061121] text-white shadow-2xl border border-[#0B1F3A]/15"
+          className="relative overflow-hidden rounded-3xl bg-[#061121] text-white shadow-2xl border border-slate-800"
         >
           <div className="relative h-56 sm:h-72 lg:h-auto lg:w-[55%] lg:absolute lg:inset-y-0 lg:right-0">
             <img
@@ -687,68 +688,65 @@ export const BureauNumeriquePage: React.FC = () => {
           1. HERO PHOTOGRAPHIQUE EXÉCUTIF + BANDEAU DE CONFIANCE
          =================================================================== */}
       <div>
-        <section className="relative overflow-hidden bg-[#061121] text-white">
-          <div className="relative h-64 sm:h-80 lg:h-auto lg:w-[58%] lg:absolute lg:inset-y-0 lg:right-0">
-            <img
-              src={VITRINE_IMAGES.executiveOffice}
-              alt="Bureau de direction moderne équipé du Bureau Numérique Teranex à Dakar"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-center"
-            />
-            <div className="hidden lg:block absolute inset-0 bg-gradient-to-r from-[#061121] via-[#061121]/75 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#061121] via-[#061121]/35 to-transparent" />
-          </div>
-
-          <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 pt-6 pb-12 sm:py-16 lg:py-24 space-y-8">
-            <motion.div
-              initial={{ opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45 }}
-              className="max-w-2xl space-y-5"
-            >
-              <div className="text-xs sm:text-sm font-semibold text-slate-200 tracking-wide">
-                Offre 01 · Bureau Numérique &amp; Intranet Souverain · Sénégal &amp; UEMOA
-              </div>
-
-              <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.35rem] font-bold leading-[1.08] tracking-tight text-balance">
-                <span className="text-white block">Le siège social numérique</span>
-                <span className="text-[#F26B4E] block">
-                  de votre direction et de vos équipes
-                </span>
+        <section className="bg-gradient-to-br from-[#071426] via-[#0B1F3A] to-[#4a2214] text-white py-14 lg:py-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
+            <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
+              <h1 className="font-display text-3xl sm:text-5xl font-bold leading-[1.12] tracking-tight text-balance">
+                Le bureau numérique de votre direction
               </h1>
 
-              <p className="text-base sm:text-[17px] text-slate-200 leading-[1.6] max-w-xl">
-                Structurez vos <strong className="font-semibold text-white">ressources humaines, congés sénégalais, plannings, notes de service et archives GED</strong> dans un espace privé configuré à vos couleurs, conçu pour les circuits hiérarchiques exigeants.
+              <p className="text-slate-200 text-base sm:text-[17px] leading-[1.6] max-w-2xl">
+                Structurez vos ressources humaines, congés sénégalais, plannings, notes de service, procès-verbaux et archives GED dans un espace privé configuré à vos couleurs, conçu pour les circuits hiérarchiques exigeants.
               </p>
-            </motion.div>
 
-            {/* BOUTON D'ACTION UNIQUE */}
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <Link
-                to="/contact?offre=BUREAU_NUMERIQUE"
-                className="min-h-[48px] inline-flex items-center justify-center px-6 py-3.5 rounded-xl bg-[#D68910] hover:bg-[#b8750b] text-white text-sm font-bold shadow-lg transition whitespace-nowrap shrink-0"
-              >
-                Demander une démo
-              </Link>
+              <div className="flex flex-wrap items-center gap-3.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => document.getElementById('modules-bureau')?.scrollIntoView({ behavior: 'smooth' })}
+                  className="px-6 py-3.5 rounded-xl bg-[#D68910] hover:bg-[#b8750b] text-white text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-lg"
+                >
+                  Découvrir les modules
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <Link
+                  to="/contact?offre=BUREAU_NUMERIQUE"
+                  className="px-6 py-3.5 rounded-xl border border-white/25 hover:bg-white/10 text-white text-sm font-semibold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0"
+                >
+                  Demander une démo
+                </Link>
+              </div>
+
+              <div className="pt-5 border-t border-white/15 flex flex-wrap items-start gap-x-8 sm:gap-x-10 gap-y-4 max-w-2xl">
+                <div className="space-y-0.5">
+                  <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#F5C15C] whitespace-nowrap leading-tight">
+                    48 h
+                  </div>
+                  <div className="text-xs text-slate-300 whitespace-nowrap">Déploiement initial</div>
+                </div>
+                <div className="space-y-0.5">
+                  <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-white whitespace-nowrap leading-tight">
+                    100 %
+                  </div>
+                  <div className="text-xs text-slate-300 whitespace-nowrap">Traçabilité des visas</div>
+                </div>
+                <div className="space-y-0.5">
+                  <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#6ee7b7] whitespace-nowrap leading-tight">
+                    {modules.length}
+                  </div>
+                  <div className="text-xs text-slate-300 whitespace-nowrap">Modules métier intégrés</div>
+                </div>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs font-mono text-slate-300 pt-1">
-              <span className="tabular-nums">
-                Déploiement initial en <strong className="text-white">48 heures</strong>
-              </span>
-              <span aria-hidden="true" className="text-slate-500">·</span>
-              <span className="tabular-nums">
-                <strong className="text-white">100 %</strong> de traçabilité des visas
-              </span>
-              <span aria-hidden="true" className="text-slate-500">·</span>
-              <span>Calendrier légal sénégalais intégré</span>
+            <div className="lg:col-span-5 flex flex-col">
+              <div className="relative rounded-3xl overflow-hidden border border-white/15 shadow-2xl flex-1 min-h-[280px]">
+                <VitrinePhotoFrame
+                  src={VITRINE_IMAGES.executiveOffice}
+                  alt="Bureau de direction moderne équipé du Bureau Numérique Teranex à Dakar"
+                  className="w-full h-full min-h-[280px]"
+                />
+              </div>
             </div>
-          </div>
-
-          <div className="relative z-10 h-1.5 w-full grid grid-cols-3 bg-white/10">
-            <div className="bg-[#F26B4E]" />
-            <div />
-            <div />
           </div>
         </section>
 
@@ -779,14 +777,14 @@ export const BureauNumeriquePage: React.FC = () => {
           2. AVANT / APRÈS : IMPACT OPÉRATIONNEL MESURABLE
          =================================================================== */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-10">
-        <div className="max-w-3xl space-y-2">
+        <div className="space-y-2">
           <div className="text-xs font-mono font-bold uppercase tracking-widest text-[#F26B4E]">
             Impact mesurable au quotidien
           </div>
-          <h2 className="font-display text-3xl sm:text-4xl font-bold text-[#0B1F3A] text-balance">
+          <h2 className="font-display text-2xl sm:text-3xl lg:text-[2rem] font-bold text-[#0B1F3A] lg:whitespace-nowrap">
             Remplacez les circuits informels par une gouvernance tracée
           </h2>
-          <p className="text-base sm:text-[17px] text-slate-600 leading-[1.6]">
+          <p className="text-base sm:text-[17px] text-slate-600 leading-[1.6] max-w-3xl">
             Conçu avec des directions générales et RH basées à Dakar, le Bureau Numérique met fin aux pertes d’information entre services.
           </p>
         </div>
@@ -831,14 +829,14 @@ export const BureauNumeriquePage: React.FC = () => {
          =================================================================== */}
       <section id="modules-bureau" className="max-w-7xl mx-auto px-4 sm:px-6 space-y-8 scroll-mt-24">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-          <div className="max-w-2xl space-y-2">
+          <div className="flex-1 min-w-0 space-y-2">
             <div className="text-xs font-mono font-bold uppercase tracking-widest text-[#D68910]">
               Suite modulaire unifiée
             </div>
-            <h2 className="font-display text-3xl sm:text-4xl font-bold text-[#0B1F3A] text-balance">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A] lg:whitespace-nowrap">
               Huit modules interconnectés sans couture
             </h2>
-            <p className="text-base sm:text-[17px] text-slate-600 leading-[1.6]">
+            <p className="text-base sm:text-[17px] text-slate-600 leading-[1.6] max-w-2xl">
               Chaque demande, note ou document alimente automatiquement l’annuaire, le planning et le coffre-fort GED sans double saisie.
             </p>
           </div>
@@ -985,33 +983,15 @@ export const BureauNumeriquePage: React.FC = () => {
       </section>
 
       {/* ===================================================================
-          5. DÉMONSTRATION INTERACTIVE EN DIRECT
-         =================================================================== */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6">
-        <div className="max-w-2xl space-y-2">
-          <div className="text-xs font-mono font-bold uppercase tracking-widest text-[#0F9D73]">
-            Aperçu fonctionnel sans création de compte
-          </div>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A]">
-            Testez le planning d’équipe et la validation hiérarchique en direct
-          </h2>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Changez de jour pour inspecter la répartition multi-équipes ou simulez un visa sur un ordre de mission.
-          </p>
-        </div>
-        <BureauInteractiveDemos />
-      </section>
-
-      {/* ===================================================================
-          6. BÉNÉFICES PAR PROFIL UTILISATEUR
+          5. BÉNÉFICES PAR PROFIL UTILISATEUR
          =================================================================== */}
       <section className="bg-white border-y border-slate-200 py-16 lg:py-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-10">
-          <div className="max-w-2xl space-y-2">
+          <div className="space-y-2">
             <div className="text-xs font-mono font-bold uppercase tracking-widest text-[#0B1F3A]">
               Adoption rapide par métier
             </div>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A]">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A] lg:whitespace-nowrap">
               Un espace pensé pour chaque niveau de responsabilité
             </h2>
           </div>
@@ -1129,7 +1109,7 @@ export const BureauNumeriquePage: React.FC = () => {
             </Link>
           </div>
 
-          <div className="rounded-2xl border border-[#0B1F3A]/15 bg-[#0B1F3A] text-white p-6 space-y-3 shadow-md">
+          <div className="rounded-2xl border border-slate-800 bg-[#0B1F3A] text-white p-6 space-y-3 shadow-md">
             <div className="w-10 h-10 rounded-xl bg-white/10 text-[#F5C15C] flex items-center justify-center">
               <Wallet className="w-5 h-5" />
             </div>
@@ -1284,7 +1264,7 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedProviderId, setSelectedProviderId] = useState<string>('ALL');
-  const [sortBy, setSortBy] = useState<'recommended' | 'price_asc' | 'capacity_desc'>('recommended');
+  const [sortBy, setSortBy] = useState<'recommended' | 'capacity_desc'>('recommended');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
   // Matchmaking / Quote Modal State
@@ -1376,7 +1356,6 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
     })
     .slice()
     .sort((a, b) => {
-      if (sortBy === 'price_asc') return a.priceFcfa - b.priceFcfa;
       if (sortBy === 'capacity_desc') return b.capacityGuests - a.capacityGuests;
       return b.requestsCount - a.requestsCount;
     });
@@ -1513,12 +1492,8 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
       <section className="bg-gradient-to-br from-[#071426] via-[#0B1F3A] to-[#5e3808] text-white py-14 lg:py-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-            <div className="text-xs font-semibold tracking-wide text-[#F5C15C]">
-              Offre 02 · Place de Services Événementiels &amp; Mise en Relation Directe
-            </div>
-
             <h1 className="font-display text-3xl sm:text-5xl font-bold leading-[1.12] tracking-tight text-balance">
-              Tous les prestataires événementiels vérifiés, en direct avec votre événement.
+              Vos prestataires événementiels en direct
             </h1>
 
             <p className="text-slate-200 text-base sm:text-[17px] leading-[1.6] max-w-2xl">
@@ -1540,17 +1515,6 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
                 className="px-6 py-3.5 rounded-xl border border-white/25 hover:bg-white/10 text-white text-sm font-semibold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0"
               >
                 Demander un devis sur mesure
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTrackError(null);
-                  setTrackModalOpen(true);
-                }}
-                className="px-5 py-3.5 rounded-xl border border-white/20 bg-white/5 hover:bg-white/15 text-[#F5C15C] text-sm font-semibold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0"
-              >
-                <FileCheck2 className="w-4 h-4" />
-                Suivre mon devis
               </button>
             </div>
 
@@ -1588,50 +1552,7 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
         </div>
       </section>
 
-      {/* 2. COMMENT FONCTIONNE LA MISE EN RELATION */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
-        <div className="max-w-2xl space-y-2">
-          <div className="text-xs font-semibold text-[#D68910]">
-            Fonctionnement en 3 étapes
-          </div>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A] text-balance">
-            De la recherche de prestataire au déroulement le jour J
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {[
-            {
-              num: '01.',
-              title: 'Comparez les prestations validées',
-              desc: 'Consultez les fiches détaillées, tarifs indicatifs en FCFA, capacités d’accueil et prestations incluses validées par le Responsable Événementiel Teranex.',
-            },
-            {
-              num: '02.',
-              title: 'Transmettez votre besoin',
-              desc: 'Votre demande est reçue par le Responsable Événementiel qui l’oriente vers le prestataire concerné pour un chiffrage poste par poste.',
-            },
-            {
-              num: '03.',
-              title: 'Recevez votre devis final & suivi',
-              desc: 'Le Responsable Événementiel consolide le devis détaillé, applique les conditions finales et vous transmet votre devis officiel en FCFA.',
-            },
-          ].map((step) => (
-            <div
-              key={step.num}
-              className="rounded-2xl border border-slate-200 bg-white p-6 space-y-2.5"
-            >
-              <div className="text-xl font-extrabold font-mono tabular-nums text-[#D68910]">
-                {step.num}
-              </div>
-              <h3 className="text-lg font-bold text-[#0B1F3A]">{step.title}</h3>
-              <p className="text-sm text-slate-600 leading-relaxed">{step.desc}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* 3. CATALOGUE COMPLET DES SERVICES DES PRESTATAIRES */}
+      {/* 2. CATALOGUE COMPLET DES SERVICES DES PRESTATAIRES */}
       <section id="services-catalogue" className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6 scroll-mt-24">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1.5">
@@ -1704,13 +1625,12 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
             <select
               value={sortBy}
               onChange={(e) =>
-                setSortBy(e.target.value as 'recommended' | 'price_asc' | 'capacity_desc')
+                setSortBy(e.target.value as 'recommended' | 'capacity_desc')
               }
               aria-label="Trier les prestations"
               className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#D68910]/40"
             >
               <option value="recommended">Les plus demandées</option>
-              <option value="price_asc">Tarif croissant</option>
               <option value="capacity_desc">Capacité d’accueil</option>
             </select>
 
@@ -1844,16 +1764,25 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
                   </div>
 
                   <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-                    <span className="font-mono tabular-nums text-sm font-bold text-[#0B1F3A]">
-                      À partir de {formatFcfa(offer.priceFcfa)}
+                    <span className="text-sm font-bold text-[#0B1F3A]">
+                      Sur devis
                     </span>
-                    <Link
-                      to={`/evenementiel/prestation/${offer.id}`}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 bg-white hover:border-[#0B1F3A] hover:bg-slate-50 text-xs font-semibold text-[#0B1F3A] transition whitespace-nowrap"
-                    >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      Voir la prestation
-                    </Link>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openMatchModal(offer)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D68910] hover:bg-[#b8750b] text-white text-xs font-bold transition whitespace-nowrap"
+                      >
+                        Demander un devis
+                      </button>
+                      <Link
+                        to={`/evenementiel/prestation/${offer.id}`}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 bg-white hover:border-[#0B1F3A] hover:bg-slate-50 text-xs font-semibold text-[#0B1F3A] transition whitespace-nowrap"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                        Voir
+                      </Link>
+                    </div>
                   </div>
                 </div>
               </article>
@@ -1899,23 +1828,74 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
                     </span>
                   </div>
 
-                  <div className="pt-3.5 mt-3.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <span className="font-mono tabular-nums text-[11px] font-bold text-[#0B1F3A]">
-                      À partir de {formatFcfa(offer.priceFcfa)}
-                    </span>
-                    <Link
-                      to={`/evenementiel/prestation/${offer.id}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0B1F3A] hover:bg-slate-50 text-xs font-semibold text-[#0B1F3A] transition whitespace-nowrap shrink-0"
+                  <div className="pt-3.5 mt-3.5 border-t border-slate-100 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0B1F3A]">
+                        Sur devis
+                      </span>
+                      <Link
+                        to={`/evenementiel/prestation/${offer.id}`}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1F3A] hover:text-[#D68910] transition whitespace-nowrap shrink-0"
+                      >
+                        Voir <ArrowRight className="w-3.5 h-3.5" />
+                      </Link>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMatchModal(offer)}
+                      className="w-full py-2 px-3 rounded-lg bg-[#D68910] hover:bg-[#b8750b] text-white text-xs font-bold transition"
                     >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      Voir
-                    </Link>
+                      Demander un devis
+                    </button>
                   </div>
                 </div>
               </article>
             ))}
           </div>
         )}
+      </section>
+
+      {/* 3. COMMENT FONCTIONNE LA MISE EN RELATION */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-[#D68910]">
+            Fonctionnement en 3 étapes
+          </div>
+          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A] lg:whitespace-nowrap">
+            De la recherche de prestataire au déroulement le jour J
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {[
+            {
+              num: '01.',
+              title: 'Comparez les prestations validées',
+              desc: 'Consultez les fiches détaillées (prestations sur devis), capacités d’accueil et prestations incluses validées par le Responsable Événementiel Teranex.',
+            },
+            {
+              num: '02.',
+              title: 'Transmettez votre besoin',
+              desc: 'Votre demande est reçue par le Responsable Événementiel qui l’oriente vers le prestataire concerné pour un chiffrage poste par poste.',
+            },
+            {
+              num: '03.',
+              title: 'Recevez votre devis final & suivi',
+              desc: 'Le Responsable Événementiel consolide le devis détaillé, applique les conditions finales et vous transmet votre devis officiel en FCFA.',
+            },
+          ].map((step) => (
+            <div
+              key={step.num}
+              className="rounded-2xl border border-slate-200 bg-white p-6 space-y-2.5"
+            >
+              <div className="text-xl font-extrabold font-mono tabular-nums text-[#D68910]">
+                {step.num}
+              </div>
+              <h3 className="text-lg font-bold text-[#0B1F3A]">{step.title}</h3>
+              <p className="text-sm text-slate-600 leading-relaxed">{step.desc}</p>
+            </div>
+          ))}
+        </div>
       </section>
 
       {/* 4. PRESTATAIRES & ORGANISATEURS VÉRIFIÉS */}
@@ -2228,7 +2208,7 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
                     >
                       {allServices.map((s) => (
                         <option key={s.id} value={s.id}>
-                          {s.title} — {s.companyName} (à partir de {formatFcfa(s.priceFcfa)})
+                          {s.title} — {s.companyName} (Sur devis)
                         </option>
                       ))}
                     </select>
@@ -2249,8 +2229,8 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
                             ({activeModalOffer.companyName})
                           </span>
                         </div>
-                        <span className="font-mono tabular-nums font-bold text-[#D68910]">
-                          À partir de {formatFcfa(activeModalOffer.priceFcfa)}
+                        <span className="font-bold text-[#D68910]">
+                          Sur devis
                         </span>
                       </div>
                     )}
@@ -2546,13 +2526,64 @@ export const EvenementielPage: React.FC<PageDataProps> = ({ liveData, onRefreshL
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#FAF7F2] border border-slate-200">
                         <div className="text-xs text-slate-600">
-                          {trackResult.finalQuoteNotes || 'Validité 15 jours · Coordination Teranex incluse.'}
+                          {trackResult.finalQuoteNotes || 'Validité 15 jours · Coordination TERANGA PRESTIGE incluse.'}
                         </div>
-                        <div className="text-right">
-                          <div className="text-[11px] text-slate-500">Montant Total TTC</div>
-                          <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B1F3A]">
-                            {formatFcfa(trackResult.finalClientTotalFcfa)}
+                        <div className="flex items-center gap-3">
+                          <div className="text-right">
+                            <div className="text-[11px] text-slate-500">Montant Total TTC</div>
+                            <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B1F3A]">
+                              {formatFcfa(trackResult.finalClientTotalFcfa)}
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const items = trackResult.clientQuoteItems || [];
+                              const ttc = trackResult.finalClientTotalFcfa || 0;
+                              const htSum = items.reduce((s, i) => s + i.totalFcfa, 0) || ttc;
+                              const tva = Math.max(0, ttc - htSum);
+                              void downloadCommercialDocumentPdf({
+                                docType: 'DEVIS',
+                                docNumber: trackResult.finalQuoteNumber || trackResult.requestReference,
+                                date: new Date().toISOString().slice(0, 10),
+                                dueLabel: 'Validité :',
+                                dueDateOrValidity: '15 jours',
+                                reference: trackResult.requestReference,
+                                subject: `${trackResult.offerTitle} — ${trackResult.eventType}`,
+                                client: {
+                                  name: trackResult.companyName,
+                                  company: trackResult.companyName,
+                                  address: trackEmail,
+                                  city: trackResult.eventLocation || 'Sénégal',
+                                  email: trackEmail,
+                                },
+                                lines:
+                                  items.length > 0
+                                    ? items.map((it) => ({
+                                        label: it.label,
+                                        details: it.details,
+                                        quantity: it.quantity,
+                                        unitPriceHt: it.unitPriceFcfa,
+                                        totalHt: it.totalFcfa,
+                                      }))
+                                    : [
+                                        {
+                                          label: trackResult.offerTitle,
+                                          details: trackResult.eventType,
+                                          quantity: 1,
+                                          unitPriceHt: htSum,
+                                          totalHt: htSum,
+                                        },
+                                      ],
+                                totals: { ht: htSum, tva, ttc },
+                                notes: trackResult.finalQuoteNotes ?? undefined,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B1E33] hover:bg-[#132f4f] text-white text-xs font-bold transition"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#E2B963]" />
+                            Devis PDF
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -2643,7 +2674,7 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedModality, setSelectedModality] = useState<string>('ALL');
   const [selectedInstructorId, setSelectedInstructorId] = useState<string>('ALL');
-  const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'rating_desc'>('popular');
+  const [sortBy, setSortBy] = useState<'popular' | 'rating_desc'>('popular');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
   // Matchmaking Modal State (Formateur <-> Particulier / Entreprise)
@@ -2655,6 +2686,8 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
   const [organizationName, setOrganizationName] = useState('');
   const [requesterEmail, setRequesterEmail] = useState('');
   const [requesterPhone, setRequesterPhone] = useState('');
+  const [supportType, setSupportType] = useState('Accompagnement individuel / Coaching exécutif');
+  const [functionRole, setFunctionRole] = useState('Diplomate');
   const [requestModality, setRequestModality] = useState<TrainingModality>('HYBRIDE');
   const [participantsCount, setParticipantsCount] = useState<number>(10);
   const [desiredStartDate, setDesiredStartDate] = useState('2026-12-15');
@@ -2754,7 +2787,6 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
     })
     .slice()
     .sort((a, b) => {
-      if (sortBy === 'price_asc') return a.priceFcfa - b.priceFcfa;
       if (sortBy === 'rating_desc') return b.rating - a.rating;
       return b.enrolledCount - a.enrolledCount;
     });
@@ -2763,6 +2795,7 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
     selectedCourseId === 'CUSTOM'
       ? null
       : allCourses.find((c) => c.id === selectedCourseId) || allCourses[0] || null;
+  const isDiplomateModalCourse = activeModalCourse?.id === 'ic-5';
 
   const activeModalInstructor: PublicShowcaseInstructorCard | null =
     featuredInstructors.find(
@@ -2794,6 +2827,14 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
     setSelectedModalInstructorId(
       options.instructorId || chosenCourse?.instructorId || featuredInstructors[0]?.id || '',
     );
+    if (chosenCourse?.id === 'ic-5') {
+      setSupportType(
+        nextAudience === 'PARTICULIER'
+          ? 'Accompagnement individuel / Coaching exécutif'
+          : 'Accompagnement de cabinet & direction',
+      );
+      setFunctionRole('Diplomate');
+    }
     setRequestModality(chosenCourse?.modality || 'HYBRIDE');
     setParticipantsCount(nextAudience === 'PARTICULIER' ? 1 : 12);
     setLocationOrCity(
@@ -2833,19 +2874,28 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const effectiveAudience =
+        isDiplomateModalCourse && supportType === 'Accompagnement individuel / Coaching exécutif'
+          ? 'PARTICULIER'
+          : isDiplomateModalCourse
+            ? 'ENTREPRISE'
+            : audienceType;
       const res = await fetch('/api/public/training-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          audienceType,
+          audienceType: effectiveAudience,
           courseId: selectedCourseId || 'CUSTOM',
           instructorId: activeModalInstructor?.id,
           requesterName,
           organizationName,
           requesterEmail,
           requesterPhone,
+          supportType: isDiplomateModalCourse ? supportType : undefined,
+          functionRole: isDiplomateModalCourse ? functionRole : undefined,
           modality: requestModality,
-          participantsCount,
+          participantsCount:
+            isDiplomateModalCourse && effectiveAudience === 'PARTICULIER' ? 1 : participantsCount,
           desiredStartDate,
           locationOrCity,
           objectives,
@@ -2914,12 +2964,8 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
       <section className="bg-gradient-to-br from-[#071426] via-[#0B1F3A] to-[#0a4a39] text-white py-14 lg:py-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
           <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-            <div className="text-xs font-semibold tracking-wide text-[#6ee7b7]">
-              Offre 03 · Catalogue de Formation &amp; Mise en Relation Formateurs
-            </div>
-
             <h1 className="font-display text-3xl sm:text-5xl font-bold leading-[1.12] tracking-tight text-balance">
-              Tous nos modules de formation, en direct avec des formateurs certifiés.
+              Vos formations avec formateurs certifiés
             </h1>
 
             <p className="text-slate-200 text-base sm:text-[17px] leading-[1.6] max-w-2xl">
@@ -2927,14 +2973,6 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
             </p>
 
             <div className="flex flex-wrap items-center gap-3.5 pt-1">
-              <button
-                type="button"
-                onClick={scrollToCatalogue}
-                className="px-6 py-3.5 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-sm font-bold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-lg"
-              >
-                Explorer tous les modules
-                <ArrowRight className="w-4 h-4" />
-              </button>
               <button
                 type="button"
                 onClick={() => openTrainingModal({ audience: 'PARTICULIER' })}
@@ -2949,38 +2987,28 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
               >
                 Cohorte Entreprise
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTrackError(null);
-                  setTrackModalOpen(true);
-                }}
-                className="px-5 py-3.5 rounded-xl border border-white/25 hover:bg-white/10 text-white text-sm font-semibold transition whitespace-nowrap shrink-0"
-              >
-                Suivre mon devis
-              </button>
             </div>
 
-            <div className="pt-5 border-t border-white/15 grid grid-cols-3 gap-6 max-w-xl">
-              <div>
-                <div className="text-2xl font-bold font-mono tabular-nums text-[#6ee7b7]">
+            <div className="pt-5 border-t border-white/15 flex flex-wrap items-start gap-x-8 sm:gap-x-10 gap-y-4 max-w-2xl">
+              <div className="space-y-0.5">
+                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#6ee7b7] whitespace-nowrap leading-tight">
                   {allCourses.length} parcours · {totalModulesCount} modules
                 </div>
-                <div className="text-xs text-slate-300">
+                <div className="text-xs text-slate-300 whitespace-nowrap">
                   <span className="font-mono tabular-nums">{totalLessonsCount}</span> séquences détaillées
                 </div>
               </div>
-              <div>
-                <div className="text-2xl font-bold font-mono tabular-nums text-white">
+              <div className="space-y-0.5">
+                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-white leading-tight">
                   {featuredInstructors.length}
                 </div>
-                <div className="text-xs text-slate-300">Formateurs certifiés</div>
+                <div className="text-xs text-slate-300 whitespace-nowrap">Formateurs certifiés</div>
               </div>
-              <div>
-                <div className="text-2xl font-bold font-mono tabular-nums text-[#F5C15C]">
+              <div className="space-y-0.5">
+                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[#F5C15C] leading-tight">
                   {totalEnrolledCount}
                 </div>
-                <div className="text-xs text-slate-300">Apprenants formés</div>
+                <div className="text-xs text-slate-300 whitespace-nowrap">Apprenants formés</div>
               </div>
             </div>
           </div>
@@ -2997,69 +3025,7 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
         </div>
       </section>
 
-      {/* 2. DOUBLE PARCOURS PARTICULIERS & ENTREPRISES */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
-        <div className="max-w-2xl space-y-2">
-          <div className="text-xs font-semibold text-[#0F9D73]">
-            Une place de formation ouverte à deux publics
-          </div>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A] text-balance">
-            Inscription individuelle ou déploiement sur mesure en entreprise
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-7 flex flex-col justify-between gap-5">
-            <div className="space-y-3">
-              <div className="text-xs font-semibold text-[#0F9D73]">
-                01. Particuliers &amp; Cadres en évolution
-              </div>
-              <h3 className="text-xl font-bold text-[#0B1F3A]">
-                Accès immédiat aux modules certifiants en ligne ou à Dakar
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Développez des compétences directement monnayables sur le marché sénégalais et UEMOA (Cloud souverain, SYSCOHADA révisé, Cybersécurité CDP, Protocole). Payez à l’unité en FCFA, posez vos questions au formateur et recevez votre attestation vérifiable par QR code.
-              </p>
-            </div>
-            <div>
-              <button
-                type="button"
-                onClick={() => openTrainingModal({ audience: 'PARTICULIER' })}
-                className="px-4 py-2.5 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-xs font-bold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0"
-              >
-                M’inscrire en tant que particulier
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-7 flex flex-col justify-between gap-5">
-            <div className="space-y-3">
-              <div className="text-xs font-semibold text-[#0B1F3A]">
-                02. Entreprises, Banques &amp; Institutions
-              </div>
-              <h3 className="text-xl font-bold text-[#0B1F3A]">
-                Cohortes dédiées, émargement numérique et suivi des habilitations
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Commandez une session intra-entreprise ou un parcours hybride pour 5 à 200 collaborateurs. Le formateur adapte ses chapitres à votre contexte métier, transmet un devis en FCFA et synchronise les feuilles de présence dans le Portail Responsable Formation.
-              </p>
-            </div>
-            <div>
-              <button
-                type="button"
-                onClick={() => openTrainingModal({ audience: 'ENTREPRISE' })}
-                className="px-4 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#13325c] text-white text-xs font-bold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0"
-              >
-                Demander une cohorte entreprise
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 3. CATALOGUE COMPLET DE TOUS LES MODULES DE FORMATION */}
+      {/* 2. CATALOGUE COMPLET DE TOUS LES MODULES DE FORMATION */}
       <section id="modules-catalogue" className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6 scroll-mt-24">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1.5">
@@ -3130,14 +3096,13 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
             <select
               value={sortBy}
               onChange={(e) =>
-                setSortBy(e.target.value as 'popular' | 'price_asc' | 'rating_desc')
+                setSortBy(e.target.value as 'popular' | 'rating_desc')
               }
               aria-label="Trier les formations"
               className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
             >
               <option value="popular">Ordre par popularité</option>
               <option value="rating_desc">Meilleures notes</option>
-              <option value="price_asc">Tarif croissant</option>
             </select>
 
             {/* Sélecteur Vue Grille / Vue Liste */}
@@ -3257,14 +3222,14 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                   <div className="p-5 flex-1 flex flex-col justify-between gap-4">
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        {course.priceFcfa === 0 && (
-                          <span className="px-2 py-0.5 rounded bg-[#0F9D73] text-white text-[10px] font-bold uppercase tracking-wider">
-                            Gratuit
-                          </span>
-                        )}
                         <span className="text-xs font-medium text-slate-500">
                           {course.category} · {course.instructorName}
                         </span>
+                        {course.targetAudience && (
+                          <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                            {course.targetAudience}
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-lg font-bold text-[#0B1F3A] leading-snug">
                         <Link
@@ -3302,17 +3267,28 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                           <Clock className="w-3.5 h-3.5 text-slate-400" />
                           {course.estimatedDuration}
                         </span>
-                        <span className="font-mono tabular-nums font-bold text-[#0B1F3A]">
-                          {course.priceFcfa === 0 ? 'Gratuit' : formatFcfa(course.priceFcfa)}
+                        <span className="font-bold text-[#0B1F3A]">
+                          Sur devis
                         </span>
                       </div>
-                      <Link
-                        to={`/formation/cours/${course.id}`}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 bg-white hover:border-[#0B1F3A] hover:bg-slate-50 text-xs font-semibold text-[#0B1F3A] transition whitespace-nowrap"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                        Voir le cours
-                      </Link>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openTrainingModal({ audience: 'ENTREPRISE', course })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F9D73] hover:bg-[#0c825f] text-white text-xs font-bold transition whitespace-nowrap"
+                        >
+                          {course.ctaLabel || 'Demander un devis'}
+                        </button>
+                        <Link
+                          to={`/formation/cours/${course.id}`}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 bg-white hover:border-[#0B1F3A] hover:bg-slate-50 text-xs font-semibold text-[#0B1F3A] transition whitespace-nowrap"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" />
+                          Voir le cours
+                        </Link>
+                      </div>
                     </div>
                   </div>
                 </article>
@@ -3341,12 +3317,6 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                   </Link>
 
                   <div className="p-5 flex-1 flex flex-col">
-                    {course.priceFcfa === 0 && (
-                      <span className="inline-block w-fit px-2 py-0.5 rounded bg-[#0F9D73] text-white text-[10px] font-bold uppercase tracking-wider mb-2">
-                        Gratuit
-                      </span>
-                    )}
-
                     <h3 className="text-[15px] font-bold text-[#0B1F3A] leading-snug line-clamp-2 min-h-[42px]">
                       <Link
                         to={`/formation/cours/${course.id}`}
@@ -3374,7 +3344,13 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                       {course.description}
                     </p>
 
-                    <div className="flex items-center gap-4 text-xs text-slate-500 mt-4">
+                    {course.targetAudience && (
+                      <div className="mt-2.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md line-clamp-1">
+                        {course.targetAudience}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-4 text-xs text-slate-500 mt-3">
                       <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
                         <BookOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         {lessonCount} leçon{lessonCount > 1 ? 's' : ''}
@@ -3385,17 +3361,27 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                       </span>
                     </div>
 
-                    <div className="pt-3.5 mt-3.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                      <span className="font-mono tabular-nums text-xs font-bold text-[#0B1F3A] truncate">
-                        {course.priceFcfa === 0 ? 'Gratuit' : formatFcfa(course.priceFcfa)}
-                      </span>
-                      <Link
-                        to={`/formation/cours/${course.id}`}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#0B1F3A] hover:bg-slate-50 text-xs font-semibold text-[#0B1F3A] transition whitespace-nowrap shrink-0"
+                    <div className="pt-3.5 mt-3.5 border-t border-slate-100 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#0B1F3A] truncate">
+                          Sur devis
+                        </span>
+                        <Link
+                          to={`/formation/cours/${course.id}`}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1F3A] hover:text-[#0F9D73] transition whitespace-nowrap shrink-0"
+                        >
+                          Voir le cours <ArrowRight className="w-3.5 h-3.5" />
+                        </Link>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openTrainingModal({ audience: 'ENTREPRISE', course })
+                        }
+                        className="w-full py-2 px-3 rounded-lg bg-[#0F9D73] hover:bg-[#0c825f] text-white text-xs font-bold transition"
                       >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                        Voir le cours
-                      </Link>
+                        {course.ctaLabel || 'Demander un devis'}
+                      </button>
                     </div>
                   </div>
                 </article>
@@ -3403,6 +3389,68 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
             })}
           </div>
         )}
+      </section>
+
+      {/* 3. DOUBLE PARCOURS PARTICULIERS & ENTREPRISES */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-[#0F9D73]">
+            Une place de formation ouverte à deux publics
+          </div>
+          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#0B1F3A] lg:whitespace-nowrap">
+            Inscription individuelle ou déploiement sur mesure en entreprise
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-7 flex flex-col justify-between gap-5">
+            <div className="space-y-3">
+              <div className="text-xs font-semibold text-[#0F9D73]">
+                01. Particuliers &amp; Cadres en évolution
+              </div>
+              <h3 className="text-xl font-bold text-[#0B1F3A]">
+                Accès immédiat aux modules certifiants en ligne ou à Dakar
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Développez des compétences directement monnayables sur le marché sénégalais et UEMOA (Cloud souverain, SYSCOHADA révisé, Cybersécurité CDP, Protocole). Demandez un devis adapté à votre parcours, posez vos questions au formateur et recevez votre attestation vérifiable par QR code.
+              </p>
+            </div>
+            <div>
+              <button
+                type="button"
+                onClick={() => openTrainingModal({ audience: 'PARTICULIER' })}
+                className="px-4 py-2.5 rounded-xl bg-[#0F9D73] hover:bg-[#0c825f] text-white text-xs font-bold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0"
+              >
+                M’inscrire en tant que particulier
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-7 flex flex-col justify-between gap-5">
+            <div className="space-y-3">
+              <div className="text-xs font-semibold text-[#0B1F3A]">
+                02. Entreprises, Banques &amp; Institutions
+              </div>
+              <h3 className="text-xl font-bold text-[#0B1F3A]">
+                Cohortes dédiées, émargement numérique et suivi des habilitations
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Commandez une session intra-entreprise ou un parcours hybride pour 5 à 200 collaborateurs. Le formateur adapte ses chapitres à votre contexte métier, transmet un devis en FCFA et synchronise les feuilles de présence dans le Portail Responsable Formation.
+              </p>
+            </div>
+            <div>
+              <button
+                type="button"
+                onClick={() => openTrainingModal({ audience: 'ENTREPRISE' })}
+                className="px-4 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#13325c] text-white text-xs font-bold inline-flex items-center gap-2 transition whitespace-nowrap shrink-0"
+              >
+                Demander une cohorte entreprise
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* 4. FORMATEURS CERTIFIÉS SUR TERANEX */}
@@ -3426,7 +3474,7 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
               </Link>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {featuredInstructors.map((inst) => (
                 <div
                   key={inst.id}
@@ -3693,30 +3741,36 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
               ) : (
                 <form onSubmit={(e) => void handleTrainingSubmit(e)} className="space-y-4">
                   {/* Sélecteur d'audience Particulier / Entreprise */}
-                  <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#FAF7F2] border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchAudience('PARTICULIER')}
-                      className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
-                        audienceType === 'PARTICULIER'
-                          ? 'bg-[#0F9D73] text-white shadow-xs'
-                          : 'text-slate-600 hover:text-[#0B1F3A]'
-                      }`}
-                    >
-                      Particulier / Apprenant individuel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchAudience('ENTREPRISE')}
-                      className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
-                        audienceType === 'ENTREPRISE'
-                          ? 'bg-[#0B1F3A] text-white shadow-xs'
-                          : 'text-slate-600 hover:text-[#0B1F3A]'
-                      }`}
-                    >
-                      Entreprise / Institution (Groupe)
-                    </button>
-                  </div>
+                  {!isDiplomateModalCourse ? (
+                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#FAF7F2] border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchAudience('PARTICULIER')}
+                        className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
+                          audienceType === 'PARTICULIER'
+                            ? 'bg-[#0F9D73] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-[#0B1F3A]'
+                        }`}
+                      >
+                        Particulier / Apprenant individuel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchAudience('ENTREPRISE')}
+                        className={`py-2 px-3 rounded-lg text-xs font-bold transition ${
+                          audienceType === 'ENTREPRISE'
+                            ? 'bg-[#0B1F3A] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-[#0B1F3A]'
+                        }`}
+                      >
+                        Entreprise / Institution (Groupe)
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-amber-50/70 px-4 py-2.5 text-xs font-semibold text-amber-900">
+                      Demande dédiée Diplomate performance · Réservé aux politiciens, cadres et directeurs
+                    </div>
+                  )}
 
                   {/* Choix du module/parcours */}
                   <div className="rounded-2xl border border-slate-200 bg-[#FAF7F2] p-4 space-y-3">
@@ -3742,7 +3796,7 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                     >
                       {allCourses.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.title} — {c.instructorName} ({formatFcfa(c.priceFcfa)})
+                          {c.title} — {c.instructorName} (Sur devis)
                         </option>
                       ))}
                       <option value="CUSTOM">Parcours sur mesure (programme personnalisé)</option>
@@ -3765,8 +3819,8 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                           </span>
                         </div>
                         {activeModalCourse && (
-                          <span className="font-mono tabular-nums font-bold text-[#0F9D73]">
-                            Tarif : {formatFcfa(activeModalCourse.priceFcfa)}
+                          <span className="font-bold text-[#0F9D73]">
+                            Tarification : Sur devis
                           </span>
                         )}
                       </div>
@@ -3782,137 +3836,266 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Votre nom complet *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={requesterName}
-                        onChange={(e) => setRequesterName(e.target.value)}
-                        placeholder="Ex. Moussa Ndiaye"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
-                      />
-                    </div>
-
-                    {audienceType === 'ENTREPRISE' ? (
+                  {isDiplomateModalCourse ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Entreprise / Institution *
+                          Numéro téléphone *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={requesterPhone}
+                          onChange={(e) => setRequesterPhone(e.target.value)}
+                          placeholder="+221 77 000 00 00"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Type d’accompagnement *
+                        </label>
+                        <select
+                          required
+                          value={supportType}
+                          onChange={(e) => setSupportType(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        >
+                          <option value="Accompagnement individuel / Coaching exécutif">
+                            Accompagnement individuel / Coaching exécutif
+                          </option>
+                          <option value="Accompagnement de cabinet & direction">
+                            Accompagnement de cabinet &amp; direction
+                          </option>
+                          <option value="Intervention diplomatique & médiation stratégique">
+                            Intervention diplomatique &amp; médiation stratégique
+                          </option>
+                          <option value="Séminaire équipe / Projet politique">
+                            Séminaire équipe / Projet politique
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Fonction *
+                        </label>
+                        <select
+                          required
+                          value={functionRole}
+                          onChange={(e) => setFunctionRole(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        >
+                          <option value="Diplomate">Diplomate</option>
+                          <option value="Cadre">Cadre</option>
+                          <option value="Autorité">Autorité</option>
+                          <option value="Projet politique">Projet politique</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Votre nom complet *
                         </label>
                         <input
                           type="text"
                           required
-                          value={organizationName}
-                          onChange={(e) => setOrganizationName(e.target.value)}
-                          placeholder="Ex. Banque Atlantique Sénégal"
+                          value={requesterName}
+                          onChange={(e) => setRequesterName(e.target.value)}
+                          placeholder="Ex. Cheikh Diallo"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
                         />
                       </div>
-                    ) : (
+
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Profil / Fonction actuelle
+                          Adresse e-mail *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={requesterEmail}
+                          onChange={(e) => setRequesterEmail(e.target.value)}
+                          placeholder="nom@institution.sn"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Cabinet / Institution / Organisation
                         </label>
                         <input
                           type="text"
                           value={organizationName}
                           onChange={(e) => setOrganizationName(e.target.value)}
-                          placeholder="Ex. Auditeur comptable, Étudiant, Indépendant"
+                          placeholder="Ex. Ministère, Direction Générale, Mouvement..."
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
                         />
                       </div>
-                    )}
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Adresse e-mail *
-                      </label>
-                      <input
-                        type="email"
-                        required
-                        value={requesterEmail}
-                        onChange={(e) => setRequesterEmail(e.target.value)}
-                        placeholder="moussa.ndiaye@exemple.sn"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Modalité souhaitée *
+                        </label>
+                        <select
+                          value={requestModality}
+                          onChange={(e) => setRequestModality(e.target.value as TrainingModality)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        >
+                          <option value="HYBRIDE">Hybride (Visio + Présentiel)</option>
+                          <option value="PRESENTIEL">Présentiel (Dakar / Sur site)</option>
+                          <option value="EN_LIGNE">100% En ligne</option>
+                        </select>
+                      </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Téléphone / WhatsApp *
-                      </label>
-                      <input
-                        type="tel"
-                        required
-                        value={requesterPhone}
-                        onChange={(e) => setRequesterPhone(e.target.value)}
-                        placeholder="+221 77 000 00 00"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
-                      />
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Date de démarrage souhaitée *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={desiredStartDate}
+                          onChange={(e) => setDesiredStartDate(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
                     </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Votre nom complet *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={requesterName}
+                          onChange={(e) => setRequesterName(e.target.value)}
+                          placeholder="Ex. Moussa Ndiaye"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Modalité souhaitée *
-                      </label>
-                      <select
-                        value={requestModality}
-                        onChange={(e) => setRequestModality(e.target.value as TrainingModality)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
-                      >
-                        <option value="EN_LIGNE">100% En ligne</option>
-                        <option value="HYBRIDE">Hybride (Visio + Présentiel)</option>
-                        <option value="PRESENTIEL">Présentiel (Dakar / Sur site)</option>
-                      </select>
-                    </div>
+                      {audienceType === 'ENTREPRISE' ? (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Entreprise / Institution *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={organizationName}
+                            onChange={(e) => setOrganizationName(e.target.value)}
+                            placeholder="Ex. Banque Atlantique Sénégal"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Profil / Fonction actuelle
+                          </label>
+                          <input
+                            type="text"
+                            value={organizationName}
+                            onChange={(e) => setOrganizationName(e.target.value)}
+                            placeholder="Ex. Auditeur comptable, Étudiant, Indépendant"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                          />
+                        </div>
+                      )}
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {audienceType === 'PARTICULIER'
-                          ? 'Nombre de places *'
-                          : 'Nombre de participants *'}
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={audienceType === 'PARTICULIER' ? 5 : 500}
-                        required
-                        value={participantsCount}
-                        onChange={(e) => setParticipantsCount(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tabular-nums text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Adresse e-mail *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={requesterEmail}
+                          onChange={(e) => setRequesterEmail(e.target.value)}
+                          placeholder="moussa.ndiaye@exemple.sn"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Date de démarrage souhaitée *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={desiredStartDate}
-                        onChange={(e) => setDesiredStartDate(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Téléphone / WhatsApp *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={requesterPhone}
+                          onChange={(e) => setRequesterPhone(e.target.value)}
+                          placeholder="+221 77 000 00 00"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Ville / Lieu *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={locationOrCity}
-                        onChange={(e) => setLocationOrCity(e.target.value)}
-                        placeholder="Dakar Plateau, Diamniadio ou En ligne"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
-                      />
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Modalité souhaitée *
+                        </label>
+                        <select
+                          value={requestModality}
+                          onChange={(e) => setRequestModality(e.target.value as TrainingModality)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        >
+                          <option value="EN_LIGNE">100% En ligne</option>
+                          <option value="HYBRIDE">Hybride (Visio + Présentiel)</option>
+                          <option value="PRESENTIEL">Présentiel (Dakar / Sur site)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          {audienceType === 'PARTICULIER'
+                            ? 'Nombre de places *'
+                            : 'Nombre de participants *'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={audienceType === 'PARTICULIER' ? 5 : 500}
+                          required
+                          value={participantsCount}
+                          onChange={(e) => setParticipantsCount(Math.max(1, Number(e.target.value) || 1))}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tabular-nums text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Date de démarrage souhaitée *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={desiredStartDate}
+                          onChange={(e) => setDesiredStartDate(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Ville / Lieu *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={locationOrCity}
+                          onChange={(e) => setLocationOrCity(e.target.value)}
+                          placeholder="Dakar Plateau, Diamniadio ou En ligne"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-[#0B1F3A] focus:outline-none focus:ring-2 focus:ring-[#0F9D73]/40"
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -3942,9 +4125,11 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                     >
                       {submitting
                         ? 'Transmission en cours...'
-                        : audienceType === 'PARTICULIER'
-                          ? 'Envoyer mon inscription au formateur'
-                          : 'Transmettre la demande de cohorte'}
+                        : isDiplomateModalCourse
+                          ? 'Envoyer la demande de prestation'
+                          : audienceType === 'PARTICULIER'
+                            ? 'Envoyer mon inscription au formateur'
+                            : 'Transmettre la demande de cohorte'}
                       <Send className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -4093,13 +4278,63 @@ export const FormationPage: React.FC<PageDataProps> = ({ liveData, onRefreshLive
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#FAF7F2] border border-slate-200">
                         <div className="text-xs text-slate-600">
-                          {trackResult.finalQuoteNotes || 'Validité 30 jours · Coordination & attestations QR Teranex incluses.'}
+                          {trackResult.finalQuoteNotes || 'Validité 30 jours · Coordination & attestations QR TERANGA PRESTIGE incluses.'}
                         </div>
-                        <div className="text-right">
-                          <div className="text-[11px] text-slate-500">Montant Total Net</div>
-                          <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B1F3A]">
-                            {formatFcfa(trackResult.finalClientTotalFcfa)}
+                        <div className="flex items-center gap-3">
+                          <div className="text-right">
+                            <div className="text-[11px] text-slate-500">Montant Total Net</div>
+                            <div className="text-lg font-extrabold font-mono tabular-nums text-[#0B1F3A]">
+                              {formatFcfa(trackResult.finalClientTotalFcfa)}
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const items = trackResult.clientQuoteItems || [];
+                              const ttc = trackResult.finalClientTotalFcfa || 0;
+                              const htSum = items.reduce((s, i) => s + i.totalFcfa, 0) || ttc;
+                              const tva = Math.max(0, ttc - htSum);
+                              void downloadCommercialDocumentPdf({
+                                docType: 'DEVIS',
+                                docNumber: trackResult.finalQuoteNumber || trackResult.reference,
+                                date: new Date().toISOString().slice(0, 10),
+                                dueLabel: 'Validité :',
+                                dueDateOrValidity: '30 jours',
+                                reference: trackResult.reference,
+                                subject: `${trackResult.title} (${trackResult.participantsCount} participant(s))`,
+                                client: {
+                                  name: trackResult.organizationName,
+                                  company: trackResult.organizationName,
+                                  address: trackEmail,
+                                  city: trackResult.locationOrCity || 'Sénégal',
+                                  email: trackEmail,
+                                },
+                                lines:
+                                  items.length > 0
+                                    ? items.map((it) => ({
+                                        label: it.label,
+                                        details: it.details,
+                                        quantity: it.quantity,
+                                        unitPriceHt: it.unitPriceFcfa,
+                                        totalHt: it.totalFcfa,
+                                      }))
+                                    : [
+                                        {
+                                          label: trackResult.title,
+                                          quantity: 1,
+                                          unitPriceHt: htSum,
+                                          totalHt: htSum,
+                                        },
+                                      ],
+                                totals: { ht: htSum, tva, ttc },
+                                notes: trackResult.finalQuoteNotes,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B1E33] hover:bg-[#132f4f] text-white text-xs font-bold transition"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#E2B963]" />
+                            Devis PDF
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -4243,7 +4478,7 @@ export const TarifsPage: React.FC = () => {
             key={tier.id}
             className={`rounded-3xl bg-white p-7 flex flex-col justify-between border ${
               tier.recommended
-                ? 'border-2 border-[#D68910] shadow-xl'
+                ? 'border-slate-200 shadow-xl'
                 : 'border-slate-200 shadow-xs'
             }`}
           >
@@ -4527,17 +4762,11 @@ export const ContactDemoPage: React.FC<{ defaultMode?: 'demo' | 'contact' }> = (
             </Link>
           </div>
         </div>
-
-        <VitrinePhotoFrame
-          src={VITRINE_IMAGES.dakarSkyline}
-          alt="Dakar Plateau, Sénégal"
-          className="rounded-2xl aspect-[16/9]"
-        />
       </div>
 
       <div className="lg:col-span-7">
         {submittedRef ? (
-          <div className="rounded-3xl border border-emerald-200 bg-white p-8 sm:p-10 shadow-xl space-y-5">
+          <div className="rounded-3xl border border-slate-200 bg-white p-8 sm:p-10 shadow-xl space-y-5">
             <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-[#0F9D73] flex items-center justify-center">
               <CheckCircle2 className="w-7 h-7" />
             </div>

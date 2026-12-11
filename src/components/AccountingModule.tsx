@@ -6,12 +6,19 @@ import {
   Download,
   LayoutList,
   Lock,
+  Paperclip,
   Plus,
   Scale,
   Search,
   Table2,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import type { ChatFileAttachment } from '../types';
+import { DIRECT_CHAT_FILE_ACCEPT, readChatFilesFromInput } from '../lib/chatAttachments';
+import { MessageAttachmentList, PendingChatAttachments } from './ui/ChatAttachments';
+import { AccountingTaxDeclarationsTab } from './AccountingTaxDeclarationsTab';
 
 interface AccountingUser {
   id: string;
@@ -62,14 +69,17 @@ interface Entry {
   reference: string;
   description: string;
   lines: EntryLine[];
+  supportingAttachments?: ChatFileAttachment[];
   createdBy: string;
 }
 
-type AccountingTab = 'entries' | 'balance' | 'accounts' | 'setup';
+type AccountingTab = 'entries' | 'balance' | 'accounts' | 'fiscal' | 'setup';
 type LedgerDisplayMode = 'ledger' | 'vouchers';
 
 function formatAmount(n: number): string {
-  return new Intl.NumberFormat('fr-FR').format(Math.round(n));
+  return new Intl.NumberFormat('fr-FR')
+    .format(Math.round(n))
+    .replace(/[\u00A0\u202F]/g, ' ');
 }
 
 function formatFcfa(n: number): string {
@@ -107,6 +117,8 @@ export const AccountingModule: React.FC = () => {
   const [debitAccount, setDebitAccount] = useState('411');
   const [creditAccount, setCreditAccount] = useState('706');
   const [amount, setAmount] = useState('500000');
+  const [pendingAttachments, setPendingAttachments] = useState<ChatFileAttachment[]>([]);
+  const [uploadingEntryId, setUploadingEntryId] = useState<string | null>(null);
 
   // New account form
   const [newAccCode, setNewAccCode] = useState('');
@@ -143,7 +155,7 @@ export const AccountingModule: React.FC = () => {
     })();
   }, [fetchOverview, token]);
 
-  async function login(demoQuickAccess: boolean) {
+  async function login() {
     setError('');
     setLoading(true);
     try {
@@ -151,7 +163,7 @@ export const AccountingModule: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(demoQuickAccess ? { demoQuickAccess: true } : { email, password }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -193,6 +205,7 @@ export const AccountingModule: React.FC = () => {
         entryDate,
         reference,
         description,
+        supportingAttachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         lines: [
           {
             accountCode: debitAccount,
@@ -219,8 +232,75 @@ export const AccountingModule: React.FC = () => {
     }
     setDescription('');
     setReference('');
+    setPendingAttachments([]);
     setShowEntryForm(false);
     setSuccessMsg(`Écriture ${data.entry?.entryNumber || ''} comptabilisée en partie double.`);
+    await fetchOverview(token);
+  }
+
+  async function handleFormAttachmentsPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files;
+    e.target.value = '';
+    const { files, error: readErr } = await readChatFilesFromInput(picked, pendingAttachments.length);
+    if (readErr) setError(readErr);
+    if (files.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...files]);
+    }
+  }
+
+  async function attachFilesToEntry(entryId: string, e: React.ChangeEvent<HTMLInputElement>) {
+    if (user?.role === 'READ_ONLY') return;
+    const picked = e.target.files;
+    e.target.value = '';
+    const targetEntry = entries.find((item) => item.id === entryId);
+    const existingCount = targetEntry?.supportingAttachments?.length || 0;
+    const { files, error: readErr } = await readChatFilesFromInput(picked, existingCount);
+    if (readErr) {
+      setError(readErr);
+      return;
+    }
+    if (files.length === 0) return;
+
+    setUploadingEntryId(entryId);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const res = await fetch(`/api/accounting/entries/${encodeURIComponent(entryId)}/attachments`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        credentials: 'include',
+        body: JSON.stringify({ attachments: files }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Impossible de joindre la pièce justificative.');
+        return;
+      }
+      setSuccessMsg(`${files.length} pièce(s) justificative(s) ajoutée(s) à ${targetEntry?.entryNumber || 'l’écriture'}.`);
+      await fetchOverview(token);
+    } finally {
+      setUploadingEntryId(null);
+    }
+  }
+
+  async function removeEntryAttachment(entryId: string, attId: string) {
+    if (user?.role === 'READ_ONLY') return;
+    setError('');
+    setSuccessMsg('');
+    const res = await fetch(
+      `/api/accounting/entries/${encodeURIComponent(entryId)}/attachments/${encodeURIComponent(attId)}`,
+      {
+        method: 'DELETE',
+        headers: authHeaders,
+        credentials: 'include',
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(data.error || 'Impossible de retirer cette pièce justificative.');
+      return;
+    }
+    setSuccessMsg('Pièce justificative retirée de l’écriture.');
     await fetchOverview(token);
   }
 
@@ -341,7 +421,55 @@ export const AccountingModule: React.FC = () => {
     [accounts],
   );
 
-  function exportCsv() {
+  async function exportCsv() {
+    if (view === 'fiscal') {
+      const res = await fetch('/api/accounting/tax-declarations/overview', {
+        headers: authHeaders,
+        credentials: 'include',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const decls = Array.isArray(data.declarations) ? data.declarations : [];
+      const rows = [
+        [
+          'Référence',
+          'Type',
+          'Période',
+          'Échéance DGID',
+          'Base imposable',
+          'Impôt brut',
+          'Déductible & crédits',
+          'Net à payer',
+          'Crédit report',
+          'Statut',
+          'Quittance DGID',
+        ].join(';'),
+        ...decls.map((d: Record<string, unknown>) =>
+          [
+            d.reference,
+            d.type,
+            d.periodLabel,
+            d.dueDate,
+            Math.round(Number(d.taxableBaseFcfa || 0)),
+            Math.round(Number(d.grossTaxFcfa || 0)),
+            Math.round(Number(d.deductibleOrCreditFcfa || 0) + Number(d.priorCreditCarryforwardFcfa || 0)),
+            Math.round(Number(d.netPayableFcfa || 0)),
+            Math.round(Number(d.creditToCarryForwardFcfa || 0)),
+            d.status,
+            d.receiptNumber || '',
+          ].join(';'),
+        ),
+      ];
+      const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `syscohada-declarations-fiscales-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     const rows =
       view === 'balance'
         ? [
@@ -410,7 +538,7 @@ export const AccountingModule: React.FC = () => {
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="E-mail comptable (ex. comptabilite@teranga-demo.sn)"
+            placeholder="E-mail comptable (ex. comptabilite@entreprise.com)"
             className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
           />
           <input
@@ -423,21 +551,10 @@ export const AccountingModule: React.FC = () => {
           <button
             type="button"
             disabled={loading}
-            onClick={() => login(false)}
+            onClick={() => login()}
             className="w-full py-2.5 bg-gray-900 dark:bg-blue-600 hover:bg-gray-800 dark:hover:bg-blue-700 text-white text-sm font-semibold rounded-lg transition-colors"
           >
             Se connecter au module comptable
-          </button>
-        </div>
-
-        <div className="pt-4 border-t border-gray-100 dark:border-gray-800">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => login(true)}
-            className="w-full py-2.5 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-sm font-semibold rounded-lg transition-colors"
-          >
-            Accès Démonstration SYSCOHADA
           </button>
         </div>
       </div>
@@ -447,6 +564,7 @@ export const AccountingModule: React.FC = () => {
   const TABS: { id: AccountingTab; label: string; count?: number }[] = [
     { id: 'entries', label: 'Journal & Écritures', count: entries.length },
     { id: 'balance', label: 'Balance générale', count: trialBalance.length },
+    { id: 'fiscal', label: 'Déclarations fiscales' },
     { id: 'accounts', label: 'Plan SYSCOHADA', count: accounts.length },
     { id: 'setup', label: 'Exercices & Journaux', count: journals.length },
   ];
@@ -531,8 +649,9 @@ export const AccountingModule: React.FC = () => {
         </div>
       )}
 
-      {/* 2. 4-Column Financial Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-gray-200 dark:divide-gray-800">
+      {/* 2. 4-Column Financial Summary Strip (hidden on Fiscal tab which renders its own KPI strip) */}
+      {view !== 'fiscal' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-gray-200 dark:divide-gray-800">
         <div className="p-4">
           <div className="text-xs font-medium text-gray-500 dark:text-gray-400">Total Débits (sélection)</div>
           <div className="font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1">
@@ -577,6 +696,7 @@ export const AccountingModule: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* TAB 1: JOURNAL & ÉCRITURES (FULL-WIDTH LEDGER + COLLAPSIBLE ENTRY COMPOSER) */}
       {view === 'entries' && (
@@ -706,6 +826,35 @@ export const AccountingModule: React.FC = () => {
                 </div>
               </div>
 
+              <div className="rounded-lg border border-dashed border-gray-300 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-950/60 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                      <Paperclip className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      Pièce justificative numérisée (optionnel, max 5 fichiers)
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Facture fournisseur, reçu, bordereau bancaire ou justificatif (PDF, PNG, JPG, Excel, Word…).
+                    </p>
+                  </div>
+                  <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-gray-900 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                    <Upload className="w-3.5 h-3.5" />
+                    Uploader une pièce justificative
+                    <input
+                      type="file"
+                      multiple
+                      accept={DIRECT_CHAT_FILE_ACCEPT}
+                      onChange={(e) => void handleFormAttachmentsPick(e)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <PendingChatAttachments
+                  attachments={pendingAttachments}
+                  onRemove={(id) => setPendingAttachments((prev) => prev.filter((f) => f.id !== id))}
+                />
+              </div>
+
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -735,7 +884,7 @@ export const AccountingModule: React.FC = () => {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Rechercher pièce, compte, libellé..."
-                  className="pl-9 pr-3 py-2 text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 w-64"
+                  className="pl-9 pr-3 py-2 text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 w-64 sm:w-72 transition-colors"
                 />
               </div>
 
@@ -832,76 +981,155 @@ export const AccountingModule: React.FC = () => {
               <div className="overflow-x-auto">
                 <table className="w-full text-sm border-collapse">
                   <thead>
-                    <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/80 dark:bg-gray-800/50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                      <th className="py-3 px-4">Date</th>
-                      <th className="py-3 px-3">Pièce</th>
-                      <th className="py-3 px-3">Journal</th>
-                      <th className="py-3 px-3">Compte</th>
+                    <tr className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/90 dark:bg-gray-800/60 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                      <th className="py-3 px-4 whitespace-nowrap w-[104px]">Date</th>
+                      <th className="py-3 px-3 whitespace-nowrap w-[118px]">Pièce</th>
+                      <th className="py-3 px-3 whitespace-nowrap w-[76px]">Journal</th>
+                      <th className="py-3 px-3 whitespace-nowrap w-[86px]">Compte</th>
                       <th className="py-3 px-4">Intitulé &amp; libellé d&apos;opération</th>
-                      <th className="py-3 px-4 text-right">Débit (FCFA)</th>
-                      <th className="py-3 px-4 text-right">Crédit (FCFA)</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap w-[140px]">Débit (FCFA)</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap w-[140px]">Crédit (FCFA)</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                    {filteredEntries.map((entry) => (
-                      <React.Fragment key={entry.id}>
-                        <tr className="bg-gray-50/50 dark:bg-gray-800/25">
-                          <td className="py-2 px-4 font-mono text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap">
-                            {entry.entryDate}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-xs font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
-                            {entry.entryNumber}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-xs text-gray-700 dark:text-gray-300">
-                            {entry.journalCode}
-                          </td>
-                          <td colSpan={4} className="py-2 px-4 text-xs text-gray-700 dark:text-gray-200">
-                            <span className="font-semibold">{entry.description}</span>
-                            <span aria-hidden="true" className="mx-2 text-gray-400">·</span>
-                            <span className="font-mono text-gray-500 dark:text-gray-400">
-                              Réf. {entry.reference}
-                            </span>
-                            <span aria-hidden="true" className="mx-2 text-gray-400">·</span>
-                            <span className="text-gray-400 dark:text-gray-500">Par {entry.createdBy}</span>
-                          </td>
-                        </tr>
-                        {entry.lines.map((line, idx) => (
+                  <tbody>
+                    {filteredEntries.map((entry, entryIdx) => {
+                      const entryTotal = entry.lines.reduce((sum, l) => sum + l.debit, 0);
+                      const attachmentCount = entry.supportingAttachments?.length || 0;
+                      return (
+                        <React.Fragment key={entry.id}>
                           <tr
-                            key={`${entry.id}-${idx}`}
-                            className="hover:bg-gray-50/80 dark:hover:bg-gray-800/40 transition-colors"
+                            className={`bg-slate-50/85 dark:bg-slate-800/45 ${
+                              entryIdx > 0 ? 'border-t border-gray-200 dark:border-gray-700/80' : ''
+                            }`}
                           >
-                            <td className="py-2.5 px-4 text-xs text-gray-400 dark:text-gray-600" />
-                            <td className="py-2.5 px-3 text-xs text-gray-400 dark:text-gray-600" />
-                            <td className="py-2.5 px-3 text-xs text-gray-400 dark:text-gray-600" />
-                            <td className="py-2.5 px-3 font-mono text-xs font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                              {line.accountCode}
+                            <td className="py-3 px-4 font-mono text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap align-top">
+                              {entry.entryDate}
                             </td>
-                            <td className="py-2.5 px-4 text-xs text-gray-700 dark:text-gray-300">
-                              <span className="font-medium text-gray-900 dark:text-gray-100">{line.accountLabel}</span>
-                              {line.label && line.label !== entry.description && (
-                                <span className="text-gray-500 dark:text-gray-400"> — {line.label}</span>
+                            <td className="py-3 px-3 font-mono text-xs font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap align-top">
+                              {entry.entryNumber}
+                            </td>
+                            <td className="py-3 px-3 font-mono text-xs font-semibold text-gray-700 dark:text-gray-300 whitespace-nowrap align-top">
+                              {entry.journalCode}
+                            </td>
+                            <td colSpan={2} className="py-3 px-4 align-top">
+                              <div className="font-semibold text-[13px] leading-snug text-gray-900 dark:text-gray-100">
+                                {entry.description}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                                <span className="font-mono">Réf. {entry.reference}</span>
+                                <span aria-hidden="true" className="text-gray-300 dark:text-gray-600">·</span>
+                                <span>Par {entry.createdBy}</span>
+                                {attachmentCount > 0 && (
+                                  <>
+                                    <span aria-hidden="true" className="text-gray-300 dark:text-gray-600">·</span>
+                                    <span className="inline-flex items-center gap-1 font-medium text-blue-700 dark:text-blue-400">
+                                      <Paperclip className="w-3 h-3" />
+                                      {attachmentCount} justificatif{attachmentCount > 1 ? 's' : ''}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              {entry.supportingAttachments && entry.supportingAttachments.length > 0 && (
+                                <div className="mt-2.5 space-y-1.5 max-w-xl">
+                                  <MessageAttachmentList attachments={entry.supportingAttachments} />
+                                  {user.role !== 'READ_ONLY' && (
+                                    <div className="flex flex-wrap gap-2">
+                                      {entry.supportingAttachments.map((att) => (
+                                        <button
+                                          key={`rm-${att.id}`}
+                                          type="button"
+                                          onClick={() => void removeEntryAttachment(entry.id, att.id)}
+                                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
+                                        >
+                                          <Trash2 className="w-2.5 h-2.5" />
+                                          Retirer {att.filename}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </td>
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                              {line.debit > 0 ? formatAmount(line.debit) : '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                              {line.credit > 0 ? formatAmount(line.credit) : '—'}
+                            <td colSpan={2} className="py-3 px-4 text-right align-top whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-3">
+                                <span className="font-mono tabular-nums text-xs font-semibold text-gray-600 dark:text-gray-300">
+                                  {formatFcfa(entryTotal)}
+                                </span>
+                                {user.role !== 'READ_ONLY' && attachmentCount < 5 && (
+                                  <label
+                                    title="Uploader une pièce justificative sur cette écriture"
+                                    className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-blue-50/70 dark:hover:bg-blue-950/30 hover:border-blue-300 dark:hover:border-blue-700 text-[11px] font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap shrink-0 transition-colors"
+                                  >
+                                    <Upload className="w-3 h-3 shrink-0" />
+                                    {uploadingEntryId === entry.id
+                                      ? 'Envoi…'
+                                      : attachmentCount > 0
+                                        ? '+ Justificatif'
+                                        : 'Justificatif'}
+                                    <input
+                                      type="file"
+                                      multiple
+                                      accept={DIRECT_CHAT_FILE_ACCEPT}
+                                      onChange={(e) => void attachFilesToEntry(entry.id, e)}
+                                      className="hidden"
+                                    />
+                                  </label>
+                                )}
+                              </div>
                             </td>
                           </tr>
-                        ))}
-                      </React.Fragment>
-                    ))}
+                          {entry.lines.map((line, idx) => (
+                            <tr
+                              key={`${entry.id}-${idx}`}
+                              className="border-t border-gray-100 dark:border-gray-800/70 hover:bg-gray-50/80 dark:hover:bg-gray-800/35 transition-colors"
+                            >
+                              <td className="py-2.5 px-4" />
+                              <td className="py-2.5 px-3" />
+                              <td className="py-2.5 px-3" />
+                              <td className="py-2.5 px-3 font-mono text-xs font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                                {line.accountCode}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-gray-700 dark:text-gray-300">
+                                <span className="font-medium text-gray-900 dark:text-gray-100">
+                                  {line.accountLabel}
+                                </span>
+                                {line.label && line.label !== entry.description && (
+                                  <span className="text-gray-500 dark:text-gray-400"> — {line.label}</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[12.5px] font-medium whitespace-nowrap">
+                                {line.debit > 0 ? (
+                                  <span className="text-gray-900 dark:text-gray-100">
+                                    {formatAmount(line.debit)}
+                                  </span>
+                                ) : (
+                                  <span className="text-gray-300 dark:text-gray-600">—</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[12.5px] font-medium whitespace-nowrap">
+                                {line.credit > 0 ? (
+                                  <span className="text-gray-900 dark:text-gray-100">
+                                    {formatAmount(line.credit)}
+                                  </span>
+                                ) : (
+                                  <span className="text-gray-300 dark:text-gray-600">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                   <tfoot>
                     <tr className="border-t-2 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 font-semibold text-xs">
-                      <td colSpan={5} className="py-3 px-4 text-right uppercase tracking-wide text-gray-600 dark:text-gray-300">
-                        Totaux généraux ({filteredEntries.length} écriture(s))
+                      <td colSpan={5} className="py-3.5 px-4 text-right uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                        Totaux généraux ({filteredEntries.length} écriture{filteredEntries.length > 1 ? 's' : ''})
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-gray-900 dark:text-gray-100 whitespace-nowrap">
                         {formatFcfa(ledgerTotals.totalDebit)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-gray-900 dark:text-gray-100 whitespace-nowrap">
                         {formatFcfa(ledgerTotals.totalCredit)}
                       </td>
                     </tr>
@@ -969,6 +1197,48 @@ export const AccountingModule: React.FC = () => {
                           ))}
                         </tbody>
                       </table>
+                    </div>
+
+                    <div className="border-t border-gray-100 dark:border-gray-800 pt-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 inline-flex items-center gap-1">
+                          <Paperclip className="w-3 h-3" />
+                          Pièces justificatives ({entry.supportingAttachments?.length || 0}/5)
+                        </span>
+                        {user.role !== 'READ_ONLY' && (entry.supportingAttachments?.length || 0) < 5 && (
+                          <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 hover:bg-blue-100 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                            <Upload className="w-3 h-3" />
+                            {uploadingEntryId === entry.id ? 'Envoi…' : 'Uploader pièce'}
+                            <input
+                              type="file"
+                              multiple
+                              accept={DIRECT_CHAT_FILE_ACCEPT}
+                              onChange={(e) => void attachFilesToEntry(entry.id, e)}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
+                      </div>
+                      {entry.supportingAttachments && entry.supportingAttachments.length > 0 && (
+                        <div className="space-y-1.5">
+                          <MessageAttachmentList attachments={entry.supportingAttachments} />
+                          {user.role !== 'READ_ONLY' && (
+                            <div className="flex flex-wrap gap-2">
+                              {entry.supportingAttachments.map((att) => (
+                                <button
+                                  key={`card-rm-${att.id}`}
+                                  type="button"
+                                  onClick={() => void removeEntryAttachment(entry.id, att.id)}
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
+                                >
+                                  <Trash2 className="w-2.5 h-2.5" />
+                                  Retirer {att.filename}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1188,7 +1458,22 @@ export const AccountingModule: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: EXERCICES & JOURNAUX */}
+      {/* TAB 4: DÉCLARATIONS FISCALES DGID & SYSCOHADA */}
+      {view === 'fiscal' && (
+        <AccountingTaxDeclarationsTab
+          authHeaders={authHeaders}
+          userRole={user.role}
+          organizationName={user.organizationName}
+          onAccountingEntriesChanged={() => fetchOverview(token)}
+          onJumpToEntry={(entryNum) => {
+            setJournalFilter('ALL');
+            setSearchQuery(entryNum);
+            setView('entries');
+          }}
+        />
+      )}
+
+      {/* TAB 5: EXERCICES & JOURNAUX */}
       {view === 'setup' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl overflow-hidden">

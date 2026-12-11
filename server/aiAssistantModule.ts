@@ -79,10 +79,18 @@ function getErrorStatusAndMessage(err: unknown): { status: number; message: stri
   const statusMatch = raw.match(/\b(400|401|403|404|429|500|503)\b/);
   const parsedStatus = statusMatch ? Number(statusMatch[1]) : 500;
 
-  if (lower.includes('api_key_invalid') || parsedStatus === 400 && lower.includes('api key')) {
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api keys are not supported') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('invalid authentication credentials') ||
+    parsedStatus === 401 ||
+    (parsedStatus === 400 && lower.includes('api key'))
+  ) {
     return {
-      status: 400,
-      message: 'Clé API Gemini invalide. Vérifiez GEMINI_API_KEY dans le panneau Settings > Secrets.',
+      status: parsedStatus === 401 ? 401 : 400,
+      message: 'Clé API Gemini invalide ou refusée. Vérifiez GEMINI_API_KEY dans le panneau Settings > Secrets.',
     };
   }
   if (lower.includes('permission_denied') || parsedStatus === 403) {
@@ -109,14 +117,20 @@ function getErrorStatusAndMessage(err: unknown): { status: number; message: stri
   };
 }
 
+const FALLBACK_MODEL_NAME = 'gemini-2.5-flash';
+
 async function generateWithRetry(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
 ): Promise<string> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
+    const modelToUse = attempt >= 1 ? FALLBACK_MODEL_NAME : params.model;
     try {
-      const response = await ai.models.generateContent(params);
+      const response = await ai.models.generateContent({
+        ...params,
+        model: modelToUse,
+      });
       const text = (response.text ?? '').trim();
       if (!text) {
         throw new Error('Réponse vide reçue du modèle Gemini.');
@@ -128,13 +142,15 @@ async function generateWithRetry(
       const isTransient =
         msg.includes('429') ||
         msg.includes('503') ||
+        msg.includes('404') ||
+        msg.includes('high demand') ||
         msg.includes('unavailable') ||
         msg.includes('timeout') ||
         msg.includes('fetch');
       if (!isTransient || attempt === 2) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 600 * Math.pow(2, attempt)));
+      await new Promise((resolve) => setTimeout(resolve, 450 * Math.pow(2, attempt)));
     }
   }
   throw lastError;

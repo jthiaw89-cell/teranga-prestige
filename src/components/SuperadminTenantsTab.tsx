@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
 import { processUploadedImage } from '../lib/imageUpload';
+import { SupabaseSyncBanner } from './SupabaseSyncBanner';
 import { CompanyLogo, CompactImageUploader } from './ui/MediaAvatar';
 import type {
   AuthSessionSummary,
@@ -218,6 +219,7 @@ export const SuperadminTenantsTab: React.FC<Props> = ({ session }) => {
       )}
 
       {/* Commercial & SaaS KPIs */}
+      <SupabaseSyncBanner />
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
           <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">

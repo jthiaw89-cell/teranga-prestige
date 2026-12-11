@@ -25,9 +25,14 @@ export function formatDateFr(value?: string): string {
   return `${d}/${m}/${y}`;
 }
 
-export function formatMoney(amount: number, currency: NgoCurrency = 'FCFA'): string {
+function formatNumberAsciiSpace(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
-  const formatted = safe.toLocaleString('fr-FR');
+  const sign = safe < 0 ? '-' : '';
+  return `${sign}${String(Math.abs(safe)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`;
+}
+
+export function formatMoney(amount: number, currency: NgoCurrency = 'FCFA'): string {
+  const formatted = formatNumberAsciiSpace(amount);
   if (currency === 'EUR') return `${formatted} €`;
   if (currency === 'USD') return `$${formatted}`;
   return `${formatted} FCFA`;
@@ -77,7 +82,7 @@ export function exportDonorReportPdf(params: {
   const { report, project, donorName, budgetLines, indicators } = params;
   const doc = new jsPDF();
   doc.setFontSize(14);
-  doc.text(`Rapport Bailleur — ${donorName}`, 14, 18);
+  doc.text(`Rapport Bailleur - ${donorName}`, 14, 18);
   doc.setFontSize(10);
   doc.text(
     `Projet : ${project ? `${project.code} · ${project.title}` : report.projectId}`,
@@ -108,10 +113,10 @@ export function exportDonorReportPdf(params: {
     body: budgetLines.map((b) => [
       b.code,
       b.label,
-      Math.round(b.plannedFcfa).toLocaleString('fr-FR'),
-      Math.round(b.committedFcfa).toLocaleString('fr-FR'),
-      Math.round(b.spentFcfa).toLocaleString('fr-FR'),
-      Math.round(b.plannedFcfa - b.spentFcfa).toLocaleString('fr-FR'),
+      formatNumberAsciiSpace(b.plannedFcfa),
+      formatNumberAsciiSpace(b.committedFcfa),
+      formatNumberAsciiSpace(b.spentFcfa),
+      formatNumberAsciiSpace(b.plannedFcfa - b.spentFcfa),
     ]),
     styles: { fontSize: 8 },
   });

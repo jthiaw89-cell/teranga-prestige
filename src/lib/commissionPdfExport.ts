@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { resolveActiveIssuerProfile } from './commercialDocumentPdf';
 import type { CommissionRecord, CommissionStatus } from '../types';
 
 export interface MonthlyCommissionSummaryRow {
@@ -93,20 +94,26 @@ export function exportMonthlyCommissionsPdf({
   }).format(nowDate);
   const reportRef = `BIL-COM-${isSingleMonth ? selectedMonthKey.replace('-', '') : nowDate.toISOString().slice(0, 7).replace('-', '')}`;
 
+  const issuer = resolveActiveIssuerProfile(undefined, undefined, 'REPORT');
+  const orgTitle = (issuer.isWhiteLabel ? issuer.nomCommercial : 'TERANGA PRESTIGE DIGITAL').toUpperCase();
+  const bannerColor: [number, number, number] = issuer.primaryRgb;
+  const accentBarColor: [number, number, number] = issuer.accentRgb;
+  const tableHeadColor: [number, number, number] = issuer.tableHeaderRgb;
+
   // Executive Header Banner
-  doc.setFillColor(15, 23, 42); // slate-900
+  doc.setFillColor(...bannerColor);
   doc.rect(0, 0, pageWidth, 28, 'F');
-  doc.setFillColor(37, 99, 235); // blue-600 accent strip
+  doc.setFillColor(...accentBarColor);
   doc.rect(0, 28, pageWidth, 1.5, 'F');
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  doc.text('TERANGA PRESTIGE DIGITAL', 14, 11.5);
+  doc.text(pdfSafeText(orgTitle), 14, 11.5);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.setTextColor(191, 219, 254);
+  doc.setTextColor(...accentBarColor);
   doc.text(
     pdfSafeText('Bilan Financier Mensuel des Commissions - Formateurs Pro & Prestataires'),
     14,
@@ -243,9 +250,9 @@ export function exportMonthlyCommissionsPdf({
     ],
     theme: 'grid',
     margin: { left: 14, right: 14 },
-    styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.3, textColor: [30, 41, 59] },
-    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
-    footStyles: { fillColor: [239, 246, 255], textColor: [29, 78, 216], fontStyle: 'bold' },
+    styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.3, textColor: issuer.textRgb },
+    headStyles: { fillColor: tableHeadColor, textColor: [255, 255, 255], fontStyle: 'bold' },
+    footStyles: { fillColor: issuer.surfaceTintRgb, textColor: bannerColor, fontStyle: 'bold' },
     columnStyles: {
       1: { halign: 'center' },
       2: { halign: 'right' },
@@ -278,7 +285,7 @@ export function exportMonthlyCommissionsPdf({
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(...bannerColor);
   doc.text(pdfSafeText('2. Ventilation par statut de règlement'), 14, nextY);
 
   autoTable(doc, {
@@ -287,8 +294,9 @@ export function exportMonthlyCommissionsPdf({
     body: statusRows,
     theme: 'striped',
     margin: { left: 14, right: 14 },
-    styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.2, textColor: [30, 41, 59] },
-    headStyles: { fillColor: [51, 65, 85], textColor: [255, 255, 255], fontStyle: 'bold' },
+    styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.2, textColor: issuer.textRgb },
+    headStyles: { fillColor: tableHeadColor, textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: issuer.surfaceTintRgb },
     columnStyles: {
       1: { halign: 'center' },
       2: { halign: 'right' },
@@ -307,7 +315,7 @@ export function exportMonthlyCommissionsPdf({
   // Section 3: Registre détaillé des opérations
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(...bannerColor);
   doc.text(pdfSafeText(`3. Détail des opérations (${scopedRecords.length} écriture(s))`), 14, nextY);
 
   autoTable(doc, {
@@ -347,8 +355,8 @@ export function exportMonthlyCommissionsPdf({
         : [['-', '-', 'Aucune opération sur cette période', '-', '-', '0 FCFA', '-', '0 FCFA', '0 FCFA', '-']],
     theme: 'grid',
     margin: { left: 14, right: 14, bottom: 16 },
-    styles: { font: 'helvetica', fontSize: 7.4, cellPadding: 2, textColor: [30, 41, 59] },
-    headStyles: { fillColor: [37, 99, 235], textColor: [255, 255, 255], fontStyle: 'bold' },
+    styles: { font: 'helvetica', fontSize: 7.4, cellPadding: 2, textColor: issuer.textRgb },
+    headStyles: { fillColor: tableHeadColor, textColor: [255, 255, 255], fontStyle: 'bold' },
     columnStyles: {
       4: { cellWidth: 60 },
       5: { halign: 'right' },
@@ -368,7 +376,7 @@ export function exportMonthlyCommissionsPdf({
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      pdfSafeText(`Teranga Prestige Digital - Bilan financier certifié (${generatedBy})`),
+      pdfSafeText(`${issuer.isWhiteLabel ? issuer.nomCommercial : 'Teranga Prestige Digital'} - Bilan financier certifié (${generatedBy})`),
       14,
       pageHeight - 6.5,
     );

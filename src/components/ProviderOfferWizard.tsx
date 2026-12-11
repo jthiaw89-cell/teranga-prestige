@@ -17,6 +17,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { readApiJson } from '../lib/apiBase';
 import { buildAuthHeaders } from '../lib/authHeaders';
 import serviceTraiteurImg from '../assets/images/service_traiteur_gala_1794941483603.jpg';
 import serviceDjImg from '../assets/images/service_dj_sonorisation_1794941483737.jpg';
@@ -247,12 +248,17 @@ export const ProviderOfferWizard: React.FC<Props> = ({
           budgetHintFcfa: aiBudgetHint ? Number(aiBudgetHint) : undefined,
         }),
       });
-      const data = (await res.json()) as {
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
         draft?: ProviderOfferDraft & { coverKey?: string };
         error?: string;
-      };
-      if (!res.ok || !data.draft) {
-        setAiError(data.error || 'Génération IA impossible pour le moment.');
+      }>(res);
+      if (!res.ok || !data?.draft) {
+        setAiError(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Génération IA impossible pour le moment (HTTP ${rawStatus}).`),
+        );
         return;
       }
       const generated = data.draft;
@@ -299,12 +305,17 @@ export const ProviderOfferWizard: React.FC<Props> = ({
           instruction: aiRefineText.trim(),
         }),
       });
-      const data = (await res.json()) as {
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
         draft?: ProviderOfferDraft & { coverKey?: string };
         error?: string;
-      };
-      if (!res.ok || !data.draft) {
-        setAiError(data.error || 'Affinage IA impossible.');
+      }>(res);
+      if (!res.ok || !data?.draft) {
+        setAiError(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Affinage IA impossible (HTTP ${rawStatus}).`),
+        );
         return;
       }
       const refined = data.draft;
@@ -554,42 +565,8 @@ export const ProviderOfferWizard: React.FC<Props> = ({
               </select>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-800 dark:text-gray-200 mb-1.5">
-                  Tarif indicatif « à partir de » (FCFA)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={5000}
-                  value={draft.priceFcfa}
-                  onChange={(e) => setDraft((p) => ({ ...p, priceFcfa: Number(e.target.value) }))}
-                  placeholder="Ex. 250000"
-                  className="w-full px-4 py-2.5 text-sm font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-xl focus:outline-none focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-800 dark:text-gray-200 mb-1.5">
-                  Prix de référence barré (FCFA){' '}
-                  <span className="font-normal text-gray-400">Optionnel</span>
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={5000}
-                  value={draft.referencePriceFcfa ?? ''}
-                  onChange={(e) =>
-                    setDraft((p) => ({
-                      ...p,
-                      referencePriceFcfa: e.target.value ? Number(e.target.value) : undefined,
-                    }))
-                  }
-                  placeholder="Ex. 300000"
-                  className="w-full px-4 py-2.5 text-sm font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-xl focus:outline-none focus:border-orange-500"
-                />
-              </div>
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+              <span className="font-bold">Tarification publique : Sur devis</span> — Aucun prix fixe n’est affiché sur le site vitrine. Vous établirez votre devis détaillé poste par poste à chaque demande client.
             </div>
           </div>
         )}
@@ -874,13 +851,8 @@ export const ProviderOfferWizard: React.FC<Props> = ({
                       Jusqu’à {draft.capacityGuests} pers. · {draft.includedServices.length} services inclus
                     </div>
                     <div className="text-right">
-                      {draft.referencePriceFcfa && draft.referencePriceFcfa > draft.priceFcfa && (
-                        <div className="text-[11px] font-mono line-through text-gray-400">
-                          {new Intl.NumberFormat('fr-FR').format(draft.referencePriceFcfa)} FCFA
-                        </div>
-                      )}
-                      <div className="text-sm font-bold font-mono text-orange-600 dark:text-orange-400">
-                        À partir de {new Intl.NumberFormat('fr-FR').format(draft.priceFcfa)} FCFA
+                      <div className="text-sm font-bold text-orange-600 dark:text-orange-400">
+                        Sur devis
                       </div>
                     </div>
                   </div>

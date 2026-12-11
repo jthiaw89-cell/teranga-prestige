@@ -168,7 +168,7 @@ export const VerifyAttestationPage: React.FC = () => {
         )}
 
         {!loading && result && result.valid && result.code && (
-          <section className="rounded-3xl border-2 border-[#0F9D73]/40 bg-white p-6 sm:p-10 space-y-6 shadow-md">
+          <section className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-10 space-y-6 shadow-md">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-6">
               <div className="space-y-2">
                 <div className="inline-flex items-center gap-2 text-xs font-mono font-bold uppercase tracking-wider text-[#0F9D73]">
@@ -278,7 +278,7 @@ export const VerifyAttestationPage: React.FC = () => {
         )}
 
         {!loading && result && !result.valid && (
-          <section className="rounded-3xl border border-rose-200 bg-white p-6 sm:p-8 flex items-start gap-4 shadow-sm">
+          <section className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 flex items-start gap-4 shadow-sm">
             <div className="w-11 h-11 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
               <ShieldAlert className="w-6 h-6" />
             </div>

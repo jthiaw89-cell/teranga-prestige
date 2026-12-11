@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   ArrowRight,
   Award,
   BookOpen,
@@ -11,6 +13,7 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
+  CreditCard,
   Download,
   Edit3,
   ExternalLink,
@@ -19,12 +22,18 @@ import {
   Filter,
   Globe,
   GraduationCap,
+  KeyRound,
   LayoutGrid,
+  Link2,
   List,
   Loader2,
+  Lock,
+  Mail,
   MapPin,
   MessageSquare,
+  MessageSquareReply,
   Percent,
+  Play,
   Plus,
   Printer,
   QrCode,
@@ -56,14 +65,32 @@ import {
 import { buildAuthHeaders, getSpaceToken } from '../lib/authHeaders';
 import { CalendarView } from './CalendarView';
 import {
+  ClientPortalAccessModal,
+  ManualClientAccessModal,
+  RecordClientDepositModal,
+  type ManualClientAccessTarget,
+  type RecordClientDepositTarget,
+} from './ClientPortalAccessModal';
+import {
+  PreDepositMailModal,
+  type PreDepositMailTarget,
+} from './PreDepositMailModal';
+import {
   InstructorChatPanel,
   type InstructorChatInitialTarget,
 } from './InstructorChatPanel';
 import { TrainingRequestsRealtimePanel } from './TrainingRequestsRealtimePanel';
+import { TriPartyChannelPanel } from './TriPartyChannelPanel';
 import { ProfileAvatar } from './ui/MediaAvatar';
-import { buildAttestationVerifyUrl, VerifiableQrCode } from './ui/VerifiableQrCode';
+import { CommercialDocumentSheet } from './ui/CommercialDocumentSheet';
+import { OfficialAttestationSheet } from './ui/OfficialAttestationSheet';
+import {
+  resolveActiveIssuerProfile,
+  type CommercialDocumentPdfInput,
+} from '../lib/commercialDocumentPdf';
 import type {
   AuthSessionSummary,
+  ClientPortalAccessDispatch,
   CourseStatus,
   InstructorCourse,
   OrganizationOption,
@@ -91,7 +118,8 @@ type TrainingManagerTab =
   | 'attendance'
   | 'plan_budget'
   | 'requests'
-  | 'chat';
+  | 'chat'
+  | 'triparty';
 
 const REG_STATUS_LABELS: Record<TrainingRegistrationStatus, string> = {
   OUVERTE: 'Inscriptions ouvertes',
@@ -212,11 +240,15 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [chatTarget, setChatTarget] = useState<InstructorChatInitialTarget | null>(null);
+  const [showOverviewCharts, setShowOverviewCharts] = useState(false);
 
   // Filters
   const [sessionsLayout, setSessionsLayout] = useState<'cards' | 'calendar'>('cards');
   const [sessionSearch, setSessionSearch] = useState('');
   const [sessionModalityFilter, setSessionModalityFilter] = useState<'ALL' | TrainingModality>('ALL');
+  const [sessionLifecycleFilter, setSessionLifecycleFilter] = useState<
+    'ACTIVE' | 'CLOTUREE' | 'ARCHIVEE' | 'ALL'
+  >('ACTIVE');
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
 
   const [attendeeSearch, setAttendeeSearch] = useState('');
@@ -225,14 +257,13 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
     session: TrainingManagerSessionItem;
     attendee: TrainingSessionAttendee;
   } | null>(null);
-  const [copiedCertLink, setCopiedCertLink] = useState(false);
 
   // Session Create / Edit Modal
   const [sessionModalOpen, setSessionModalOpen] = useState(false);
   const [editingSession, setEditingSession] = useState<TrainingManagerSessionItem | null>(null);
   const [sTitle, setSTitle] = useState('');
   const [sCategory, setSCategory] = useState('Management & Gouvernance');
-  const [sInstructorId, setSInstructorId] = useState('inst-1');
+  const [sInstructorId, setSInstructorId] = useState('');
   const [sModality, setSModality] = useState<TrainingModality>('HYBRIDE');
   const [sDate, setSDate] = useState('2027-01-19');
   const [sStartHour, setSStartHour] = useState(9);
@@ -284,6 +315,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
     | 'WITH_TRAINER'
     | 'CONFIRMED'
     | 'DECLINED'
+    | 'ARCHIVED'
   >('ALL');
   const [showReqAdvancedFilter, setShowReqAdvancedFilter] = useState(false);
   const [reqSearch, setReqSearch] = useState('');
@@ -308,16 +340,34 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
   const [rejectCourseModal, setRejectCourseModal] = useState<InstructorCourse | null>(null);
   const [rejectCourseReason, setRejectCourseReason] = useState('');
 
-  // Mediation Modals: Forward to Trainer, Commission & Final Client Quote, Preview Final Quote
+  // Mediation Modals: Send Confirmation Email + Deposit Link, Forward to Trainer, Commission/Taxes/Extra Fees & Final Quote
+  const [preDepositMailTarget, setPreDepositMailTarget] =
+    useState<PreDepositMailTarget | null>(null);
   const [forwardModalReq, setForwardModalReq] = useState<TrainingRequestRecord | null>(null);
   const [forwardInstructorId, setForwardInstructorId] = useState('');
   const [forwardInstruction, setForwardInstruction] = useState('');
   const [commissionModalReq, setCommissionModalReq] = useState<TrainingRequestRecord | null>(null);
+  const [dispatchedClientAccess, setDispatchedClientAccess] =
+    useState<ClientPortalAccessDispatch | null>(null);
+  const [manualAccessTarget, setManualAccessTarget] =
+    useState<ManualClientAccessTarget | null>(null);
+  const [depositTarget, setDepositTarget] =
+    useState<RecordClientDepositTarget | null>(null);
   const [commissionPercent, setCommissionPercent] = useState<number>(10);
+  const [taxRatePercent, setTaxRatePercent] = useState<number>(0);
+  const [extraFeesFcfa, setExtraFeesFcfa] = useState<number>(0);
+  const [extraFeesLabel, setExtraFeesLabel] = useState<string>('');
   const [commissionNotes, setCommissionNotes] = useState('');
   const [finalQuotePreviewReq, setFinalQuotePreviewReq] = useState<TrainingRequestRecord | null>(
     null,
   );
+  const [triPartyModalChannelId, setTriPartyModalChannelId] = useState<string | null>(null);
+  const [closeArchiveTarget, setCloseArchiveTarget] = useState<
+    | { kind: 'SESSION'; item: TrainingManagerSessionItem }
+    | { kind: 'REQUEST'; item: TrainingRequestRecord }
+    | null
+  >(null);
+  const [closureNotesInput, setClosureNotesInput] = useState('');
 
   const notify = useCallback((kind: 'ok' | 'err', text: string) => {
     setFeedback({ kind, text });
@@ -371,6 +421,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
       const json = (await res.json().catch(() => ({}))) as TrainingManagerOverviewPayload & {
         error?: string;
         sessionId?: string;
+        clientPortalAccess?: ClientPortalAccessDispatch | null;
       };
       if (!res.ok) {
         notify('err', json.error || 'Action impossible.');
@@ -379,6 +430,9 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
       setOverview(json);
       if (json.sessionId) {
         setSelectedSessionId(json.sessionId);
+      }
+      if (json.clientPortalAccess) {
+        setDispatchedClientAccess(json.clientPortalAccess);
       }
       if (successMsg) notify('ok', successMsg);
       return true;
@@ -390,15 +444,68 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
     }
   };
 
+  async function handleCreateTriPartyChannel(reqItem: TrainingRequestRecord) {
+    setBusyAction(true);
+    try {
+      const res = await fetch('/api/tri-party-channels', {
+        method: 'POST',
+        headers: buildAuthHeaders(activeSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({
+          sourceKind: 'TRAINING',
+          sourceId: reqItem.id,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        channel?: { id: string };
+        alreadyExists?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.channel) {
+        notify('err', json.error || 'Impossible de créer le canal tripartite.');
+        return;
+      }
+      await loadOverview();
+      setTriPartyModalChannelId(json.channel.id);
+      notify(
+        'ok',
+        json.alreadyExists
+          ? 'Canal tripartite ouvert.'
+          : 'Canal Client · Responsable · Formateur créé avec succès.',
+      );
+    } catch {
+      notify('err', 'Erreur réseau lors de la création du canal tripartite.');
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleStartTrainingRequest(reqItem: TrainingRequestRecord) {
+    await mutateOverview(
+      `/api/training-manager/training-requests/${reqItem.id}/start`,
+      'PATCH',
+      {},
+      `Formation « ${reqItem.title} » démarrée (En cours).`,
+    );
+  }
+
   const sessions = useMemo(() => overview?.sessions || [], [overview?.sessions]);
   const selectedSession = useMemo(
-    () => sessions.find((s) => s.id === selectedSessionId) || sessions[0] || null,
+    () =>
+      sessions.find((s) => s.id === selectedSessionId) ||
+      sessions.find((s) => s.lifecycleStatus !== 'ARCHIVEE') ||
+      sessions[0] ||
+      null,
     [sessions, selectedSessionId],
   );
 
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
     return sessions.filter((s) => {
+      const life = s.lifecycleStatus || 'PLANIFIEE';
+      if (sessionLifecycleFilter === 'ACTIVE' && life === 'ARCHIVEE') return false;
+      if (sessionLifecycleFilter === 'CLOTUREE' && life !== 'CLOTUREE') return false;
+      if (sessionLifecycleFilter === 'ARCHIVEE' && life !== 'ARCHIVEE') return false;
       if (sessionModalityFilter !== 'ALL' && s.modality !== sessionModalityFilter) return false;
       if (q) {
         const hay = `${s.title} ${s.category} ${s.instructor} ${s.locationOrPlatform}`.toLowerCase();
@@ -406,7 +513,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
       }
       return true;
     });
-  }, [sessions, sessionSearch, sessionModalityFilter]);
+  }, [sessions, sessionSearch, sessionModalityFilter, sessionLifecycleFilter]);
 
   const filteredAttendees = useMemo(() => {
     if (!selectedSession) return [];
@@ -465,6 +572,11 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
     const maxAmt = reqMaxAmount.trim() ? Number(reqMaxAmount) : null;
 
     const list = reqs.filter((r) => {
+      if (reqQuickFilter === 'ARCHIVED') {
+        if (!r.isArchived) return false;
+      } else {
+        if (r.isArchived) return false;
+      }
       if (reqQuickFilter === 'TO_FORWARD' && r.stage !== 'RECUE_RESPONSABLE_FORMATION') return false;
       if (reqQuickFilter === 'QUOTES_RECEIVED' && r.stage !== 'DEVIS_ENVOYE') return false;
       if (reqQuickFilter === 'FINAL_CLIENT' && r.stage !== 'DEVIS_FINAL_CLIENT') return false;
@@ -549,7 +661,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
     setEditingSession(null);
     setSTitle('');
     setSCategory('Management & Gouvernance');
-    setSInstructorId(overview?.instructorsCatalog[0]?.id || 'inst-1');
+    setSInstructorId(overview?.instructorsCatalog[0]?.id || '');
     setSModality('HYBRIDE');
     setSDate('2027-01-19');
     setSStartHour(9);
@@ -565,7 +677,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
     setEditingSession(s);
     setSTitle(s.title);
     setSCategory(s.category);
-    setSInstructorId(s.instructorId || 'inst-1');
+    setSInstructorId(s.instructorId || overview?.instructorsCatalog[0]?.id || '');
     setSModality(s.modality || 'HYBRIDE');
     setSDate(s.nextSession);
     setSStartHour(s.startHour || 9);
@@ -609,6 +721,43 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
           'Nouvelle session de formation publiée au catalogue.',
         );
     if (ok) setSessionModalOpen(false);
+  }
+
+  function openCloseArchiveSession(s: TrainingManagerSessionItem) {
+    setCloseArchiveTarget({ kind: 'SESSION', item: s });
+    setClosureNotesInput(s.closureNotes || '');
+  }
+
+  function openCloseArchiveTrainingRequest(reqItem: TrainingRequestRecord) {
+    setCloseArchiveTarget({ kind: 'REQUEST', item: reqItem });
+    setClosureNotesInput(reqItem.closureNotes || '');
+  }
+
+  async function handleCloseArchiveAction(
+    action: 'CLOSE' | 'ARCHIVE' | 'CLOSE_AND_ARCHIVE' | 'UNARCHIVE',
+    targetOverride?:
+      | { kind: 'SESSION'; item: TrainingManagerSessionItem }
+      | { kind: 'REQUEST'; item: TrainingRequestRecord },
+    notesOverride?: string,
+  ) {
+    const target = targetOverride || closeArchiveTarget;
+    if (!target) return;
+    const notes = notesOverride !== undefined ? notesOverride : closureNotesInput;
+    const url =
+      target.kind === 'SESSION'
+        ? `/api/training-manager/sessions/${target.item.id}/close-archive`
+        : `/api/training-manager/training-requests/${target.item.id}/close-archive`;
+    const msg =
+      action === 'CLOSE'
+        ? `« ${target.item.title} » clôturée.`
+        : action === 'UNARCHIVE'
+          ? `« ${target.item.title} » désarchivée.`
+          : `« ${target.item.title} » clôturée et archivée.`;
+    const ok = await mutateOverview(url, 'POST', { action, closureNotes: notes }, msg);
+    if (ok) {
+      setCloseArchiveTarget(null);
+      setClosureNotesInput('');
+    }
   }
 
   async function handleEnrollAttendee(e: React.FormEvent) {
@@ -774,6 +923,41 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
     }
   }
 
+  function openConfirmClientModal(reqItem: TrainingRequestRecord) {
+    const totalAmount =
+      reqItem.finalClientTotalFcfa ?? reqItem.quotedAmountFcfa ?? reqItem.budgetEstimatedFcfa ?? 0;
+    const depRequired =
+      reqItem.depositRequiredFcfa ?? (totalAmount > 0 ? Math.round(totalAmount * 0.5) : 0);
+    setPreDepositMailTarget({
+      sourceType: 'TRAINING',
+      sourceId: reqItem.id,
+      reference: reqItem.reference,
+      title: reqItem.title,
+      clientName: reqItem.requesterName,
+      companyName: reqItem.organizationName || reqItem.requesterName,
+      clientEmail: reqItem.requesterEmail,
+      clientPhone: reqItem.requesterPhone,
+      eventDateLabel: `${reqItem.desiredStartDate} · ${reqItem.participantsCount} participant(s) · ${reqItem.locationOrCity}`,
+      totalAmountFcfa: totalAmount,
+      depositRequiredFcfa: depRequired,
+      depositPaidFcfa: reqItem.depositPaidFcfa,
+      depositPaymentToken: reqItem.depositPaymentToken,
+      existingMessage: reqItem.clientConfirmationMessage,
+      confirmationEmailsSent: reqItem.confirmationEmailsSent,
+      clientConfirmationReply: reqItem.clientConfirmationReply,
+      clientReplyAt: reqItem.clientReplyAt,
+    });
+  }
+
+  function openCommissionQuoteModal(reqItem: TrainingRequestRecord) {
+    setCommissionModalReq(reqItem);
+    setCommissionPercent(reqItem.commissionRatePercent ?? 10);
+    setTaxRatePercent(reqItem.taxRatePercent ?? 0);
+    setExtraFeesFcfa(reqItem.extraFeesFcfa ?? 0);
+    setExtraFeesLabel(reqItem.extraFeesLabel || '');
+    setCommissionNotes(reqItem.finalQuoteNotes || '');
+  }
+
   async function handleForwardRequestSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!forwardModalReq || !forwardInstructorId) return;
@@ -795,14 +979,20 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
   async function handleFinalizeQuoteSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!commissionModalReq) return;
+    const safeCommission = Math.max(0, Math.min(100, Number(commissionPercent) || 0));
+    const safeTax = Math.max(0, Math.min(100, Number(taxRatePercent) || 0));
+    const safeExtra = Math.max(0, Math.round(Number(extraFeesFcfa) || 0));
     const ok = await mutateOverview(
       `/api/training-manager/training-requests/${commissionModalReq.id}/finalize-quote`,
       'POST',
       {
-        commissionRatePercent: Number(commissionPercent),
+        commissionRatePercent: safeCommission,
+        taxRatePercent: safeTax,
+        extraFeesFcfa: safeExtra,
+        extraFeesLabel: extraFeesLabel.trim() || undefined,
         finalQuoteNotes: commissionNotes.trim() || undefined,
       },
-      `Devis final client généré (+${commissionPercent}% commission) et envoyé au client.`,
+      `Devis final client généré (Commission ${safeCommission}%${safeTax > 0 ? `, Taxes ${safeTax}%` : ''}${safeExtra > 0 ? `, Frais +${formatFcfa(safeExtra)}` : ''}). Les accès Portail Client pourront être créés manuellement après règlement de l’acompte.`,
     );
     if (ok) {
       setCommissionModalReq(null);
@@ -882,47 +1072,54 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
         </div>
       )}
 
-      {/* Navigation Tabs */}
-      <div className="border-b border-gray-200 dark:border-gray-800 overflow-x-auto no-print">
-        <nav className="flex items-center gap-5 min-w-max">
+      {/* Navigation Tabs — Simplified 6-Tab Bar + Messages Sub-switch */}
+      <nav
+        aria-label="Sections du portail responsable formation"
+        className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-2.5 space-y-2 no-print"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: 'overview', label: 'Tableau de bord', icon: TrendingUp },
+              {
+                id: 'overview',
+                label: 'Tableau de bord',
+                fullTitle: 'Tableau de bord & indicateurs',
+                icon: TrendingUp,
+              },
               {
                 id: 'sessions',
-                label: 'Sessions & Calendrier',
+                label: 'Sessions',
+                fullTitle: 'Sessions & Calendrier des cohortes',
                 icon: Calendar,
                 badge: sessions.length,
               },
               {
                 id: 'attendance',
-                label: 'Émargement & Attestations QR',
+                label: 'Émargement & QR',
+                fullTitle: 'Émargement & Attestations QR',
                 icon: QrCode,
                 badge: kpis?.certificatesCount,
               },
               {
                 id: 'plan_budget',
-                label: 'Plan annuel, Budget & Habilitations',
+                label: 'Plan & Budget',
+                fullTitle: 'Plan annuel, Budget & Habilitations',
                 icon: Wallet,
                 badge: kpis?.expiringHabilitationsCount,
               },
               {
                 id: 'requests',
-                label: 'Devis, Offres & Formateurs',
+                label: 'Devis & Formateurs',
+                fullTitle: 'Devis, Offres & Formateurs',
                 icon: Send,
                 badge:
                   (kpis?.pendingRequestsCount || 0) +
                     (kpis?.pendingValidationCoursesCount || 0) || undefined,
               },
-              {
-                id: 'chat',
-                label: 'Messagerie Formateurs',
-                icon: MessageSquare,
-                badge: chatUnreadCount || undefined,
-              },
             ] as Array<{
               id: TrainingManagerTab;
               label: string;
+              fullTitle: string;
               icon: React.ComponentType<{ className?: string }>;
               badge?: number;
             }>
@@ -933,42 +1130,104 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
               <button
                 key={tab.id}
                 type="button"
+                title={tab.fullTitle}
                 onClick={() => setActiveTab(tab.id)}
-                className={`pb-3 pt-1 text-sm inline-flex items-center gap-2 whitespace-nowrap border-b-2 transition ${
+                className={`px-3.5 py-2 rounded-xl text-xs inline-flex items-center gap-1.5 transition whitespace-nowrap ${
                   isActive
-                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400 font-semibold'
-                    : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 font-medium'
+                    ? 'bg-emerald-600 text-white font-semibold shadow-xs'
+                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white font-medium'
                 }`}
               >
-                <Icon className="w-4 h-4" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{tab.label}</span>
                 {typeof tab.badge === 'number' && tab.badge > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-[11px] font-mono tabular-nums text-gray-700 dark:text-gray-300">
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums ${
+                      isActive
+                        ? 'bg-white text-emerald-700'
+                        : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300'
+                    }`}
+                  >
                     {tab.badge}
                   </span>
                 )}
               </button>
             );
           })}
-        </nav>
-      </div>
 
-      {/* TAB 1: TABLEAU DE BORD */}
+          <button
+            type="button"
+            onClick={() => {
+              if (activeTab !== 'chat' && activeTab !== 'triparty') setActiveTab('chat');
+            }}
+            className={`px-3.5 py-2 rounded-xl text-xs inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+              activeTab === 'chat' || activeTab === 'triparty'
+                ? 'bg-emerald-600 text-white font-semibold shadow-xs'
+                : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white font-medium'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+            <span>Messages</span>
+            {chatUnreadCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums ${
+                  activeTab === 'chat' || activeTab === 'triparty'
+                    ? 'bg-white text-emerald-700'
+                    : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                {chatUnreadCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {(activeTab === 'chat' || activeTab === 'triparty') && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-800 px-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'chat'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Messagerie Formateurs{chatUnreadCount > 0 ? ` (${chatUnreadCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('triparty')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'triparty'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Canaux tripartites (
+              {(overview?.trainingRequests || []).filter((r) => Boolean(r.triPartyChannelId)).length}
+              )
+            </button>
+          </div>
+        )}
+      </nav>
+
+      {/* TAB 1: TABLEAU DE BORD ESSENTIEL */}
       {activeTab === 'overview' && kpis && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {((kpis.pendingValidationCoursesCount || 0) > 0 ||
             (kpis.vitrineRequestsToDispatchCount || 0) > 0) && (
-            <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 text-sm text-amber-900 dark:text-amber-200">
+            <div className="rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
                 <AlertCircle className="w-4 h-4 mt-0.5 text-amber-600 shrink-0" />
                 <div>
-                  <span className="font-semibold">Actions de médiation en attente :</span>{' '}
+                  <span className="font-semibold">À traiter en priorité :</span>{' '}
                   {(kpis.vitrineRequestsToDispatchCount || 0) > 0 && (
                     <span>
                       <strong className="font-mono tabular-nums">
                         {kpis.vitrineRequestsToDispatchCount}
                       </strong>{' '}
-                      demande(s) client vitrine à transmettre aux formateurs
+                      demande(s) client à transmettre aux formateurs
                     </span>
                   )}
                   {(kpis.vitrineRequestsToDispatchCount || 0) > 0 &&
@@ -978,7 +1237,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                       <strong className="font-mono tabular-nums">
                         {kpis.pendingValidationCoursesCount}
                       </strong>{' '}
-                      offre(s) de formation à valider avant publication sur la vitrine
+                      offre(s) de formation à valider
                     </span>
                   )}
                 </div>
@@ -986,28 +1245,26 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
               <button
                 type="button"
                 onClick={() => setActiveTab('requests')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-gray-950 text-xs font-bold whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-gray-950 text-xs font-bold whitespace-nowrap shrink-0"
               >
-                Traiter dans Devis, Offres &amp; Formateurs
+                Traiter maintenant
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
-          {/* 4 KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Clean 4-Column Summary Strip */}
+          <div className="rounded-2xl border border-white bg-white dark:bg-gray-900 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 overflow-hidden">
             <button
               type="button"
               onClick={() => setActiveTab('sessions')}
-              className="text-left rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-emerald-300 dark:hover:border-emerald-800 transition"
+              className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Sessions actives
-                </span>
+              <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+                <span>Sessions actives</span>
                 <BookOpen className="w-4 h-4 text-emerald-600" />
               </div>
-              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-2">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
                 {kpis.totalSessions}
               </div>
               <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -1018,15 +1275,13 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
             <button
               type="button"
               onClick={() => setActiveTab('attendance')}
-              className="text-left rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-emerald-300 dark:hover:border-emerald-800 transition"
+              className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Émargements &amp; Attestations QR
-                </span>
+              <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+                <span>Émargements &amp; QR</span>
                 <ClipboardCheck className="w-4 h-4 text-blue-600" />
               </div>
-              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-2">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
                 {kpis.signedCount} / {kpis.certificatesCount}
               </div>
               <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -1037,34 +1292,30 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
             <button
               type="button"
               onClick={() => setActiveTab('plan_budget')}
-              className="text-left rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-emerald-300 dark:hover:border-emerald-800 transition"
+              className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Budget formation engagé
-                </span>
+              <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+                <span>Budget engagé</span>
                 <Wallet className="w-4 h-4 text-amber-600" />
               </div>
-              <div className="font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-2">
+              <div className="font-display text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5 truncate">
                 {formatFcfa(kpis.budgetCommittedFcfa)}
               </div>
-              <div className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
-                {formatFcfa(kpis.budgetPaidFcfa)} payé / {formatFcfa(kpis.budgetEstimatedFcfa)} prévu
+              <div className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums truncate">
+                {formatFcfa(kpis.budgetPaidFcfa)} payé / {formatFcfa(kpis.budgetEstimatedFcfa)}
               </div>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('plan_budget')}
-              className="text-left rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 hover:border-emerald-300 dark:hover:border-emerald-800 transition"
+              className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  Avancement plan annuel
-                </span>
+              <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+                <span>Plan annuel</span>
                 <ShieldCheck className="w-4 h-4 text-rose-600" />
               </div>
-              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-2">
+              <div className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
                 {kpis.planCompletionPct}%
               </div>
               <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -1073,106 +1324,120 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
             </button>
           </div>
 
-          {/* Analytics Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                    Exécution budgétaire par action (k FCFA)
-                  </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Comparatif Prévu / Engagé / Réglé
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('plan_budget')}
-                  className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-                >
-                  Gérer le budget →
-                </button>
-              </div>
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={budgetChartData} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />
-                    <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#6b7280' }} axisLine={false} />
-                    <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} axisLine={false} />
-                    <Tooltip
-                      formatter={(val) => [`${new Intl.NumberFormat('fr-FR').format(Number(val ?? 0))} k FCFA`, '']}
-                    />
-                    <Bar dataKey="estime" name="Prévu" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="engage" name="Engagé" fill="#0F9D73" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="paye" name="Payé" fill="#D9A441" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setShowOverviewCharts((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition"
+            >
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+              {showOverviewCharts
+                ? 'Masquer analytique budget & pipeline'
+                : 'Voir analytique budget & pipeline'}
+            </button>
+          </div>
 
-            <div className="lg:col-span-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                    Pipeline des demandes intra-entreprise
-                  </h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    {overview.trainingRequests.length} dossier(s) de formation suivi(s)
-                  </p>
+          {showOverviewCharts && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-7 rounded-2xl border border-white bg-white dark:bg-gray-900 p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                      Exécution budgétaire par action (k FCFA)
+                    </h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Comparatif Prévu / Engagé / Réglé
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('plan_budget')}
+                    className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    Gérer le budget →
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('requests')}
-                  className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-                >
-                  Voir les dossiers →
-                </button>
-              </div>
-              {requestsPieData.length === 0 ? (
-                <div className="h-56 flex items-center justify-center text-sm text-gray-400">
-                  Aucune demande enregistrée.
-                </div>
-              ) : (
-                <div className="h-56 w-full flex items-center">
+                <div className="h-60 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={requestsPieData}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={48}
-                        outerRadius={78}
-                        paddingAngle={3}
-                      >
-                        {requestsPieData.map((entry, idx) => (
-                          <Cell key={idx} fill={entry.fill} />
-                        ))}
-                      </Pie>
-                      <Tooltip formatter={(v) => [`${Number(v ?? 0)} dossier(s)`, '']} />
-                    </PieChart>
+                    <BarChart data={budgetChartData} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#6b7280' }} axisLine={false} />
+                      <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} axisLine={false} />
+                      <Tooltip
+                        formatter={(val) => [`${new Intl.NumberFormat('fr-FR').format(Number(val ?? 0))} k FCFA`, '']}
+                      />
+                      <Bar dataKey="estime" name="Prévu" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="engage" name="Engagé" fill="#0F9D73" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="paye" name="Payé" fill="#D9A441" radius={[4, 4, 0, 0]} />
+                    </BarChart>
                   </ResponsiveContainer>
                 </div>
-              )}
-              <div className="flex flex-wrap gap-3 text-xs text-gray-600 dark:text-gray-300">
-                {requestsPieData.map((item) => (
-                  <span key={item.name} className="inline-flex items-center gap-1.5">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: item.fill }}
-                    />
-                    {item.name} ({item.value})
-                  </span>
-                ))}
+              </div>
+
+              <div className="lg:col-span-5 rounded-2xl border border-white bg-white dark:bg-gray-900 p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                      Pipeline des demandes intra-entreprise
+                    </h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {overview.trainingRequests.length} dossier(s) de formation suivi(s)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('requests')}
+                    className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    Voir les dossiers →
+                  </button>
+                </div>
+                {requestsPieData.length === 0 ? (
+                  <div className="h-52 flex items-center justify-center text-sm text-gray-400">
+                    Aucune demande enregistrée.
+                  </div>
+                ) : (
+                  <div className="h-52 w-full flex items-center">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={requestsPieData}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={45}
+                          outerRadius={72}
+                          paddingAngle={3}
+                        >
+                          {requestsPieData.map((entry, idx) => (
+                            <Cell key={idx} fill={entry.fill} />
+                          ))}
+                        </Pie>
+                        <Tooltip formatter={(v) => [`${Number(v ?? 0)} dossier(s)`, '']} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-3 text-xs text-gray-600 dark:text-gray-300">
+                  {requestsPieData.map((item) => (
+                    <span key={item.name} className="inline-flex items-center gap-1.5">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full"
+                        style={{ backgroundColor: item.fill }}
+                      />
+                      {item.name} ({item.value})
+                    </span>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Cockpit: Session active + Pending Requests Queue */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Active Session Quick Cockpit */}
-            <div className="lg:col-span-5 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+            <div className="lg:col-span-5 rounded-xl border border-white bg-white dark:bg-gray-900 p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
                   Cockpit session prioritaire
@@ -1194,8 +1459,20 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
               {selectedSession ? (
                 <div className="space-y-3">
                   <div className="p-3.5 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-100 dark:border-gray-800 space-y-1.5">
-                    <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">
-                      {selectedSession.title}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">
+                        {selectedSession.title}
+                      </div>
+                      {selectedSession.lifecycleStatus === 'CLOTUREE' && (
+                        <span className="px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-900/40 text-purple-800 dark:text-purple-200 text-[11px] font-semibold">
+                          Clôturée
+                        </span>
+                      )}
+                      {selectedSession.lifecycleStatus === 'ARCHIVEE' && (
+                        <span className="px-2 py-0.5 rounded-md bg-gray-200 dark:bg-gray-800 text-gray-700 dark:text-gray-300 text-[11px] font-semibold">
+                          Archivée
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-gray-500 dark:text-gray-400 flex flex-wrap gap-3">
                       <span className="inline-flex items-center gap-1">
@@ -1211,6 +1488,11 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                       Formateur : {selectedSession.instructor} ·{' '}
                       {MODALITY_LABELS[selectedSession.modality || 'HYBRIDE']}
                     </div>
+                    {selectedSession.closureNotes && (
+                      <div className="text-[11px] text-purple-700 dark:text-purple-300">
+                        Bilan clôture : {selectedSession.closureNotes}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-3 gap-2 text-center">
@@ -1243,6 +1525,32 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                       <QrCode className="w-3.5 h-3.5" />
                       Émarger &amp; Attester
                     </button>
+                    {selectedSession.lifecycleStatus === 'ARCHIVEE' ? (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() =>
+                          void handleCloseArchiveAction('UNARCHIVE', {
+                            kind: 'SESSION',
+                            item: selectedSession,
+                          })
+                        }
+                        className="min-h-[38px] px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5"
+                      >
+                        <ArchiveRestore className="w-3.5 h-3.5" />
+                        Désarchiver
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => openCloseArchiveSession(selectedSession)}
+                        className="min-h-[38px] px-3 py-2 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 text-xs font-semibold text-purple-800 dark:text-purple-200 inline-flex items-center gap-1.5"
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        Clôturer / Archiver
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1269,7 +1577,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
             </div>
 
             {/* Actionable Training Requests Queue */}
-            <div className="lg:col-span-7 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+            <div className="lg:col-span-7 rounded-xl border border-white bg-white dark:bg-gray-900 p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
@@ -1291,7 +1599,10 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
               <div className="space-y-3">
                 {overview.trainingRequests.slice(0, 4).map((reqItem) => {
                   const chosenTrainerId =
-                    assignTrainerMap[reqItem.id] || reqItem.instructorId || 'inst-1';
+                    assignTrainerMap[reqItem.id] ||
+                    reqItem.instructorId ||
+                    overview.instructorsCatalog[0]?.id ||
+                    '';
                   const canDecide = !['VALIDEE_PLANIFIEE', 'TERMINEE', 'REFUSEE'].includes(
                     reqItem.stage,
                   );
@@ -1342,7 +1653,46 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                         </div>
                       </div>
 
+                      {reqItem.clientConfirmedAt && (
+                        <div className="text-[11px] text-emerald-700 dark:text-emerald-400 flex flex-wrap items-center gap-2 pt-0.5">
+                          <Mail className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Mail + lien acompte envoyé le {formatShortDateTime(reqItem.clientConfirmedAt)}
+                          </span>
+                          {reqItem.depositPaymentToken && (
+                            <Link
+                              to={`/paiement-acompte?token=${encodeURIComponent(reqItem.depositPaymentToken)}`}
+                              className="underline font-semibold text-blue-700 dark:text-blue-300"
+                            >
+                              Lien acompte
+                            </Link>
+                          )}
+                        </div>
+                      )}
+                      {reqItem.clientReplyAt && reqItem.clientConfirmationReply && (
+                        <div className="text-[11px] text-blue-700 dark:text-blue-300 flex items-center gap-1 pt-0.5">
+                          <MessageSquareReply className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            Réponse client : « {reqItem.clientConfirmationReply} »
+                          </span>
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {reqItem.stage !== 'REFUSEE' && (
+                          <button
+                            type="button"
+                            onClick={() => openConfirmClientModal(reqItem)}
+                            className={`px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                              reqItem.clientConfirmedAt
+                                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                                : 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
+                            }`}
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            {reqItem.clientConfirmedAt ? 'Mail envoyé ✓ · Renvoyer' : 'Envoyer mail'}
+                          </button>
+                        )}
                         {reqItem.stage === 'RECUE_RESPONSABLE_FORMATION' && (
                           <button
                             type="button"
@@ -1351,7 +1701,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                               setForwardInstructorId(
                                 reqItem.instructorId ||
                                   overview.instructorsCatalog[0]?.id ||
-                                  'inst-1',
+                                  '',
                               );
                               setForwardInstruction('');
                             }}
@@ -1364,15 +1714,11 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                         {reqItem.stage === 'DEVIS_ENVOYE' && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setCommissionModalReq(reqItem);
-                              setCommissionPercent(reqItem.commissionRatePercent ?? 10);
-                              setCommissionNotes(reqItem.finalQuoteNotes || '');
-                            }}
+                            onClick={() => openCommissionQuoteModal(reqItem)}
                             className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                           >
                             <Percent className="w-3.5 h-3.5" />
-                            Appliquer commission (%) &amp; Devis final
+                            Commission, Taxes &amp; Devis final
                           </button>
                         )}
                         {canDecide && reqItem.stage !== 'RECUE_RESPONSABLE_FORMATION' && (
@@ -1447,7 +1793,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                           type="button"
                           onClick={() => {
                             setChatTarget({
-                              targetUserId: reqItem.instructorId || 'inst-1',
+                              targetUserId: reqItem.instructorId || overview.instructorsCatalog[0]?.id || '',
                               trainingRequestId: reqItem.id,
                               trainingTitle: reqItem.title,
                               desiredStartDate: reqItem.desiredStartDate,
@@ -1497,6 +1843,36 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                 <option value="PRESENTIEL">Présentiel</option>
                 <option value="EN_LIGNE">En ligne</option>
               </select>
+
+              <div className="inline-flex rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 p-0.5 text-xs">
+                {(
+                  [
+                    { id: 'ACTIVE', label: 'Actives' },
+                    {
+                      id: 'CLOTUREE',
+                      label: `Clôturées (${sessions.filter((s) => s.lifecycleStatus === 'CLOTUREE').length})`,
+                    },
+                    {
+                      id: 'ARCHIVEE',
+                      label: `Archives (${sessions.filter((s) => s.lifecycleStatus === 'ARCHIVEE').length})`,
+                    },
+                    { id: 'ALL', label: 'Toutes' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSessionLifecycleFilter(tab.id)}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition ${
+                      sessionLifecycleFilter === tab.id
+                        ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-white shadow-2xs'
+                        : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="flex items-center gap-2">
@@ -1544,7 +1920,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
               </div>
               <CalendarView
                 events={[]}
-                programs={sessions}
+                programs={sessions.filter((s) => s.lifecycleStatus !== 'ARCHIVEE')}
                 defaultFilter="trainings"
                 canRescheduleEvent={false}
                 canRescheduleTraining={true}
@@ -1565,13 +1941,25 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                         {s.category} · {MODALITY_LABELS[s.modality || 'HYBRIDE']}
                       </span>
-                      <span
-                        className={`text-xs font-semibold ${
-                          REG_STATUS_CLASSES[s.registrationStatus]
-                        }`}
-                      >
-                        {REG_STATUS_LABELS[s.registrationStatus]}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {s.lifecycleStatus === 'CLOTUREE' && (
+                          <span className="px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-800 dark:text-purple-200 text-[11px] font-semibold">
+                            Clôturée
+                          </span>
+                        )}
+                        {s.lifecycleStatus === 'ARCHIVEE' && (
+                          <span className="px-2 py-0.5 rounded bg-gray-200 dark:bg-gray-800 text-gray-700 dark:text-gray-300 text-[11px] font-semibold">
+                            Archivée
+                          </span>
+                        )}
+                        <span
+                          className={`text-xs font-semibold ${
+                            REG_STATUS_CLASSES[s.registrationStatus]
+                          }`}
+                        >
+                          {REG_STATUS_LABELS[s.registrationStatus]}
+                        </span>
+                      </div>
                     </div>
                     <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
                       {s.title}
@@ -1579,6 +1967,11 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                     <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">
                       {s.description || 'Programme certifiant Teranex.'}
                     </p>
+                    {s.closureNotes && (
+                      <p className="text-[11px] text-purple-700 dark:text-purple-300">
+                        Bilan clôture : {s.closureNotes}
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-gray-600 dark:text-gray-300">
                       <span className="inline-flex items-center gap-1.5">
                         <ProfileAvatar src={s.instructorAvatarUrl} name={s.instructor} size="xs" />
@@ -1601,8 +1994,8 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                         Inscrits : <strong>{s.enrolled}</strong>/{s.maxSeats} · Émargés :{' '}
                         <strong>{s.signedCount}</strong> · QR : <strong>{s.certificatesIssuedCount}</strong>
                       </span>
-                      <span className="font-bold text-gray-900 dark:text-gray-100">
-                        {formatFcfa(s.feeFcfa)}
+                      <span className="font-sans font-bold text-gray-900 dark:text-gray-100">
+                        Sur devis
                       </span>
                     </div>
 
@@ -1637,6 +2030,32 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                         <Edit3 className="w-3.5 h-3.5" />
                         Modifier
                       </button>
+                      {s.lifecycleStatus === 'ARCHIVEE' ? (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() =>
+                            void handleCloseArchiveAction('UNARCHIVE', {
+                              kind: 'SESSION',
+                              item: s,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1"
+                        >
+                          <ArchiveRestore className="w-3.5 h-3.5" />
+                          Désarchiver
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => openCloseArchiveSession(s)}
+                          className="px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/30 text-xs font-semibold text-purple-800 dark:text-purple-200 inline-flex items-center gap-1"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          Clôturer / Archiver
+                        </button>
+                      )}
                       {confirmDeleteSessionId === s.id ? (
                         <div className="ml-auto flex items-center gap-1.5">
                           <button
@@ -1844,7 +2263,12 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                             </button>
                             <button
                               type="button"
-                              disabled={busyAction}
+                              disabled={busyAction || att.status === 'ABSENT'}
+                              title={
+                                att.status === 'ABSENT'
+                                  ? 'Impossible : un apprenant absent ne peut jamais obtenir d’attestation'
+                                  : 'Générer et délivrer l’attestation QR sur le portail apprenant'
+                              }
                               onClick={() =>
                                 void handleAttendeeAction(
                                   selectedSession.id,
@@ -1852,7 +2276,11 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                                   'ISSUE_CERTIFICATE',
                                 )
                               }
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1"
+                              className={`px-2.5 py-1 rounded-lg font-semibold inline-flex items-center gap-1 transition ${
+                                att.status === 'ABSENT'
+                                  ? 'bg-gray-200 dark:bg-gray-800 text-gray-400 dark:text-gray-500 cursor-not-allowed'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              }`}
                             >
                               <Award className="w-3.5 h-3.5" />
                               Délivrer QR
@@ -2288,48 +2716,67 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
-                  { id: 'ALL', label: `Toutes (${overview.trainingRequests.length})` },
+                  {
+                    id: 'ALL',
+                    label: `Actives (${
+                      overview.trainingRequests.filter((r) => !r.isArchived).length
+                    })`,
+                  },
                   {
                     id: 'TO_FORWARD',
                     label: `À transmettre (${
                       overview.trainingRequests.filter(
-                        (r) => r.stage === 'RECUE_RESPONSABLE_FORMATION',
+                        (r) => !r.isArchived && r.stage === 'RECUE_RESPONSABLE_FORMATION',
                       ).length
                     })`,
                   },
                   {
                     id: 'QUOTES_RECEIVED',
                     label: `Devis formateurs reçus (${
-                      overview.trainingRequests.filter((r) => r.stage === 'DEVIS_ENVOYE').length
+                      overview.trainingRequests.filter(
+                        (r) => !r.isArchived && r.stage === 'DEVIS_ENVOYE',
+                      ).length
                     })`,
                   },
                   {
                     id: 'FINAL_CLIENT',
                     label: `Devis finals clients (${
-                      overview.trainingRequests.filter((r) => r.stage === 'DEVIS_FINAL_CLIENT')
-                        .length
+                      overview.trainingRequests.filter(
+                        (r) => !r.isArchived && r.stage === 'DEVIS_FINAL_CLIENT',
+                      ).length
                     })`,
                   },
                   {
                     id: 'WITH_TRAINER',
                     label: `En cours formateur (${
-                      overview.trainingRequests.filter((r) =>
-                        ['NOUVELLE_DEMANDE', 'ANALYSE_BESOIN'].includes(r.stage),
+                      overview.trainingRequests.filter(
+                        (r) =>
+                          !r.isArchived &&
+                          ['NOUVELLE_DEMANDE', 'ANALYSE_BESOIN'].includes(r.stage),
                       ).length
                     })`,
                   },
                   {
                     id: 'CONFIRMED',
                     label: `Validées / Planifiées (${
-                      overview.trainingRequests.filter((r) =>
-                        ['VALIDEE_PLANIFIEE', 'EN_COURS', 'TERMINEE'].includes(r.stage),
+                      overview.trainingRequests.filter(
+                        (r) =>
+                          !r.isArchived &&
+                          ['VALIDEE_PLANIFIEE', 'EN_COURS', 'TERMINEE'].includes(r.stage),
                       ).length
                     })`,
                   },
                   {
                     id: 'DECLINED',
                     label: `Refusées (${
-                      overview.trainingRequests.filter((r) => r.stage === 'REFUSEE').length
+                      overview.trainingRequests.filter((r) => !r.isArchived && r.stage === 'REFUSEE')
+                        .length
+                    })`,
+                  },
+                  {
+                    id: 'ARCHIVED',
+                    label: `Archives (${
+                      overview.trainingRequests.filter((r) => Boolean(r.isArchived)).length
                     })`,
                   },
                 ] as const
@@ -2631,6 +3078,40 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                             </span>
                           </div>
 
+                          {reqItem.clientConfirmedAt && (
+                            <div className="text-[11px] text-emerald-700 dark:text-emerald-400 flex flex-wrap items-center gap-2 pt-0.5">
+                              <Mail className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                Mail de confirmation + lien acompte envoyé le {formatShortDateTime(reqItem.clientConfirmedAt)}
+                                {reqItem.clientConfirmedByName ? ` par ${reqItem.clientConfirmedByName}` : ''}
+                              </span>
+                              {reqItem.depositPaymentToken && (
+                                <Link
+                                  to={`/paiement-acompte?token=${encodeURIComponent(reqItem.depositPaymentToken)}`}
+                                  className="inline-flex items-center gap-1 font-semibold text-blue-700 dark:text-blue-300 hover:underline"
+                                >
+                                  <Link2 className="w-3 h-3" />
+                                  Ouvrir lien acompte
+                                </Link>
+                              )}
+                            </div>
+                          )}
+
+                          {reqItem.clientReplyAt && reqItem.clientConfirmationReply && (
+                            <div className="p-2.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/25 text-[11px] text-blue-900 dark:text-blue-200 space-y-0.5 mt-1">
+                              <div className="font-bold flex items-center gap-1.5">
+                                <MessageSquareReply className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                                <span>
+                                  Réponse client reçue le {formatShortDateTime(reqItem.clientReplyAt)}
+                                  {reqItem.clientReplyEmail ? ` (${reqItem.clientReplyEmail})` : ''}
+                                </span>
+                              </div>
+                              <div className="italic text-blue-800 dark:text-blue-300">
+                                « {reqItem.clientConfirmationReply} »
+                              </div>
+                            </div>
+                          )}
+
                           {(reqItem.quoteItems && reqItem.quoteItems.length > 0) ||
                           reqItem.finalClientTotalFcfa !== undefined ? (
                             <div className="text-xs text-gray-600 dark:text-gray-300 pt-0.5 font-mono tabular-nums">
@@ -2648,27 +3129,97 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                                 <span className="text-purple-700 dark:text-purple-300 font-semibold">
                                   {reqItem.quoteItems?.length ? ' · ' : ''}
                                   Commission {reqItem.commissionRatePercent ?? 0}% (+
-                                  {formatFcfa(reqItem.commissionAmountFcfa ?? 0)}) → Devis client :{' '}
+                                  {formatFcfa(reqItem.commissionAmountFcfa ?? 0)})
+                                  {reqItem.extraFeesFcfa ? ` · Frais (+${formatFcfa(reqItem.extraFeesFcfa)})` : ''}
+                                  {reqItem.taxRatePercent ? ` · Taxes ${reqItem.taxRatePercent}% (+${formatFcfa(reqItem.taxAmountFcfa ?? 0)})` : ''}
+                                  {' '}→ Devis client :{' '}
                                   {formatFcfa(reqItem.finalClientTotalFcfa)}
                                 </span>
                               )}
                             </div>
                           ) : null}
+
+                          {(() => {
+                            const reqDep =
+                              reqItem.depositRequiredFcfa ?? Math.round((displayTotal || 0) * 0.5);
+                            const paidDep = reqItem.depositPaidFcfa || 0;
+                            const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                            const showDepositFlow =
+                              [
+                                'DEVIS_FINAL_CLIENT',
+                                'VALIDEE_PLANIFIEE',
+                                'EN_COURS',
+                                'TERMINEE',
+                              ].includes(reqItem.stage) ||
+                              Boolean(reqItem.confirmationEmailsSent?.length) ||
+                              paidDep > 0;
+                            if (!showDepositFlow || reqDep <= 0) {
+                              return null;
+                            }
+                            return (
+                              <div className="space-y-1 pt-0.5">
+                                <div
+                                  className={`text-[11px] flex flex-wrap items-center gap-1.5 font-medium ${
+                                    isDepPaid
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {isDepPaid ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  ) : (
+                                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span>
+                                    {isDepPaid
+                                      ? `Acompte 50% réglé (${formatFcfa(paidDep)}) — Création des accès portail, démarrage & canal tripartite débloqués`
+                                      : `Acompte 50% en attente : ${formatFcfa(reqDep)} requis (reçu : ${formatFcfa(paidDep)}) avant création des accès portail & démarrage`}
+                                  </span>
+                                </div>
+                                {reqItem.clientAccessSentAt && (
+                                  <div className="text-[11px] text-indigo-700 dark:text-indigo-300 flex flex-wrap items-center gap-1.5 font-medium">
+                                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      Accès Portail Client créés ({reqItem.clientPortalLogin || reqItem.requesterEmail}) le {formatShortDateTime(reqItem.clientAccessSentAt)}
+                                      {reqItem.clientAccessSentByName ? ` par ${reqItem.clientAccessSentByName}` : ''}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <div className="text-right mr-1">
-                            <div className="text-sm font-mono tabular-nums font-bold text-gray-900 dark:text-gray-100">
-                              {formatFcfa(displayTotal)}
-                            </div>
-                            <div className="text-[11px] text-gray-400">
-                              {reqItem.finalClientTotalFcfa !== undefined
-                                ? 'Total final client'
-                                : reqItem.trainerTotalFcfa !== undefined || reqItem.quotedAmountFcfa
-                                ? 'Devis formateur'
-                                : 'Budget estimé'}
-                            </div>
+                        <div className="shrink-0 text-left lg:text-right">
+                          <div className="text-sm font-mono tabular-nums font-bold text-gray-900 dark:text-gray-100">
+                            {formatFcfa(displayTotal)}
                           </div>
+                          <div className="text-[11px] text-gray-400">
+                            {reqItem.finalClientTotalFcfa !== undefined
+                              ? 'Total final client TTC'
+                              : reqItem.trainerTotalFcfa !== undefined || reqItem.quotedAmountFcfa
+                              ? 'Devis formateur'
+                              : 'Budget estimé'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-gray-200/70 dark:border-gray-800">
+
+                          {reqItem.stage !== 'REFUSEE' && (
+                            <button
+                              type="button"
+                              onClick={() => openConfirmClientModal(reqItem)}
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                                reqItem.clientConfirmedAt
+                                  ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
+                              }`}
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              {reqItem.clientConfirmedAt ? 'Mail envoyé ✓ · Renvoyer' : 'Envoyer mail'}
+                            </button>
+                          )}
 
                           {isToForward && (
                             <button
@@ -2678,7 +3229,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                                 setForwardInstructorId(
                                   reqItem.instructorId ||
                                     overview.instructorsCatalog[0]?.id ||
-                                    'inst-1',
+                                    '',
                                 );
                                 setForwardInstruction('');
                               }}
@@ -2692,15 +3243,11 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                           {isQuoteReceived && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setCommissionModalReq(reqItem);
-                                setCommissionPercent(reqItem.commissionRatePercent ?? 10);
-                                setCommissionNotes(reqItem.finalQuoteNotes || '');
-                              }}
+                              onClick={() => openCommissionQuoteModal(reqItem)}
                               className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                             >
                               <Percent className="w-3.5 h-3.5" />
-                              Appliquer commission (%) &amp; Devis final client
+                              Commission, Taxes &amp; Devis final client
                             </button>
                           )}
 
@@ -2718,14 +3265,10 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                           {isFinalClient && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setCommissionModalReq(reqItem);
-                                setCommissionPercent(reqItem.commissionRatePercent ?? 10);
-                                setCommissionNotes(reqItem.finalQuoteNotes || '');
-                              }}
+                              onClick={() => openCommissionQuoteModal(reqItem)}
                               className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-semibold whitespace-nowrap shrink-0"
                             >
-                              Ajuster %
+                              Ajuster devis
                             </button>
                           )}
 
@@ -2737,7 +3280,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                                 setForwardInstructorId(
                                   reqItem.instructorId ||
                                     overview.instructorsCatalog[0]?.id ||
-                                    'inst-1',
+                                    '',
                                 );
                                 setForwardInstruction(reqItem.managerInstruction || '');
                               }}
@@ -2768,6 +3311,169 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                             </button>
                           )}
 
+                          {reqItem.stage === 'VALIDEE_PLANIFIEE' && (() => {
+                            const reqDep =
+                              reqItem.depositRequiredFcfa ?? Math.round((displayTotal || 0) * 0.5);
+                            const paidDep = reqItem.depositPaidFcfa || 0;
+                            const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                            return (
+                              <button
+                                type="button"
+                                disabled={busyAction || !isDepPaid}
+                                title={
+                                  isDepPaid
+                                    ? 'Démarrer la formation'
+                                    : `Bloqué : acompte 50% (${formatFcfa(reqDep)}) requis avant démarrage`
+                                }
+                                onClick={() => void handleStartTrainingRequest(reqItem)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                                  isDepPaid
+                                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                    : 'bg-gray-100 dark:bg-gray-800 text-gray-500 border border-gray-200 dark:border-gray-700 cursor-not-allowed'
+                                }`}
+                              >
+                                {isDepPaid ? (
+                                  <Play className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5" />
+                                )}
+                                {isDepPaid ? 'Démarrer la formation' : 'Démarrer (acompte 50% requis)'}
+                              </button>
+                            );
+                          })()}
+
+                          {['VALIDEE_PLANIFIEE', 'EN_COURS', 'TERMINEE'].includes(reqItem.stage) &&
+                            (() => {
+                              const reqDep =
+                                reqItem.depositRequiredFcfa ?? Math.round((displayTotal || 0) * 0.5);
+                              const paidDep = reqItem.depositPaidFcfa || 0;
+                              const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                              if (reqItem.triPartyChannelId) {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setTriPartyModalChannelId(reqItem.triPartyChannelId!)
+                                    }
+                                    className="px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                                  >
+                                    <Users className="w-3.5 h-3.5" />
+                                    Canal tripartite ouvert ✓
+                                  </button>
+                                );
+                              }
+                              const canCreate = isDepPaid && Boolean(reqItem.instructorId);
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={busyAction || !canCreate}
+                                  title={
+                                    !isDepPaid
+                                      ? 'Disponible après paiement de l’acompte 50% par le client'
+                                      : !reqItem.instructorId
+                                      ? 'Assignez d’abord un formateur'
+                                      : 'Créer le canal Client · Responsable · Formateur'
+                                  }
+                                  onClick={() => void handleCreateTriPartyChannel(reqItem)}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border ${
+                                    canCreate
+                                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-600 hover:bg-emerald-700 text-white'
+                                      : 'border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-500 cursor-not-allowed'
+                                  }`}
+                                >
+                                  {canCreate ? (
+                                    <Users className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Lock className="w-3.5 h-3.5" />
+                                  )}
+                                  Créer canal Client · Resp. · Formateur
+                                </button>
+                              );
+                            })()}
+
+                          {(
+                            ['DEVIS_FINAL_CLIENT', 'VALIDEE_PLANIFIEE', 'EN_COURS', 'TERMINEE'].includes(
+                              reqItem.stage,
+                            ) ||
+                            Boolean(reqItem.confirmationEmailsSent?.length) ||
+                            (reqItem.depositPaidFcfa || 0) > 0
+                          ) &&
+                            (() => {
+                              const reqDep =
+                                reqItem.depositRequiredFcfa ?? Math.round((displayTotal || 0) * 0.5);
+                              const paidDep = reqItem.depositPaidFcfa || 0;
+                              const isDepPaid = reqDep > 0 ? paidDep >= reqDep : true;
+                              return (
+                                <>
+                                  {!isDepPaid && reqDep > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() =>
+                                        setDepositTarget({
+                                          sourceKind: 'TRAINING',
+                                          sourceId: reqItem.id,
+                                          reference: reqItem.finalQuoteNumber || reqItem.reference || reqItem.id,
+                                          title: reqItem.title,
+                                          clientName: reqItem.requesterName,
+                                          companyName: reqItem.organizationName || reqItem.requesterName,
+                                          totalClientTtcFcfa: displayTotal,
+                                          depositRequiredFcfa: reqDep,
+                                          depositPaidFcfa: paidDep,
+                                        })
+                                      }
+                                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-gray-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                                    >
+                                      <CreditCard className="w-3.5 h-3.5" />
+                                      Enregistrer acompte 50%
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={busyAction || !isDepPaid}
+                                    title={
+                                      isDepPaid
+                                        ? 'Créer manuellement et envoyer les accès Portail Client'
+                                        : `Bloqué : enregistrez d’abord le paiement de l’acompte (${formatFcfa(reqDep)})`
+                                    }
+                                    onClick={() =>
+                                      setManualAccessTarget({
+                                        sourceType: 'TRAINING',
+                                        sourceId: reqItem.id,
+                                        clientName: reqItem.requesterName,
+                                        companyName: reqItem.organizationName || reqItem.requesterName,
+                                        defaultEmail: reqItem.clientPortalLogin || reqItem.requesterEmail || '',
+                                        phone: reqItem.requesterPhone,
+                                        quoteNumber: reqItem.finalQuoteNumber || reqItem.quoteNumber || reqItem.reference,
+                                        requestRef: reqItem.reference,
+                                        offerTitle: reqItem.title,
+                                        amountFcfa: displayTotal,
+                                        depositPaidFcfa: paidDep,
+                                      })
+                                    }
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border ${
+                                      !isDepPaid
+                                        ? 'border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 text-gray-500 cursor-not-allowed'
+                                        : reqItem.clientAccessSentAt
+                                          ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100'
+                                          : 'border-indigo-600 bg-indigo-600 hover:bg-indigo-700 text-white'
+                                    }`}
+                                  >
+                                    {isDepPaid ? (
+                                      <KeyRound className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Lock className="w-3.5 h-3.5" />
+                                    )}
+                                    {!isDepPaid
+                                      ? 'Accès Portail (acompte requis)'
+                                      : reqItem.clientAccessSentAt
+                                        ? 'Accès envoyés ✓ · Renvoyer'
+                                        : 'Créer & envoyer accès Portail'}
+                                  </button>
+                                </>
+                              );
+                            })()}
+
                           {!['VALIDEE_PLANIFIEE', 'EN_COURS', 'TERMINEE', 'REFUSEE'].includes(
                             reqItem.stage,
                           ) && (
@@ -2788,11 +3494,38 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                             </button>
                           )}
 
+                          {reqItem.isArchived ? (
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() =>
+                                void handleCloseArchiveAction('UNARCHIVE', {
+                                  kind: 'REQUEST',
+                                  item: reqItem,
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <ArchiveRestore className="w-3.5 h-3.5" />
+                              Désarchiver
+                            </button>
+                          ) : ['VALIDEE_PLANIFIEE', 'EN_COURS', 'TERMINEE'].includes(reqItem.stage) ? (
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => openCloseArchiveTrainingRequest(reqItem)}
+                              className="px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 text-purple-800 dark:text-purple-200 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              {reqItem.stage === 'TERMINEE' ? 'Archiver' : 'Clôturer / Archiver'}
+                            </button>
+                          ) : null}
+
                           <button
                             type="button"
                             onClick={() => {
                               setChatTarget({
-                                targetUserId: reqItem.instructorId || 'inst-1',
+                                targetUserId: reqItem.instructorId || overview.instructorsCatalog[0]?.id || '',
                                 trainingRequestId: reqItem.id,
                                 trainingTitle: reqItem.title,
                                 desiredStartDate: reqItem.desiredStartDate,
@@ -2804,7 +3537,6 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                             <MessageSquare className="w-3.5 h-3.5" />
                             Discuter en direct
                           </button>
-                        </div>
                       </div>
                     </div>
                   );
@@ -2965,10 +3697,8 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                               </strong>
                             </span>
                             <span>·</span>
-                            <span className="font-mono tabular-nums font-semibold text-gray-800 dark:text-gray-200">
-                              {course.pricingModel === 'FREE'
-                                ? 'Gratuit'
-                                : formatFcfa(course.priceFcfa)}
+                            <span className="font-semibold text-gray-800 dark:text-gray-200">
+                              Sur devis
                             </span>
                             <span>·</span>
                             <span>{course.estimatedDuration}</span>
@@ -2981,7 +3711,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         {course.status !== 'PUBLISHED' && (
                           <button
                             type="button"
@@ -3095,6 +3825,16 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
           contextRequests={overview?.trainingRequests}
           contextCourses={overview?.coursesCatalog}
           onUnreadChange={(n) => setChatUnreadCount(n)}
+        />
+      )}
+
+      {/* TAB 7: CANAUX TRIPARTITES CLIENT · RESPONSABLE · FORMATEUR */}
+      {activeTab === 'triparty' && (
+        <TriPartyChannelPanel
+          authSpace="intranet"
+          defaultSourceKind="TRAINING"
+          canManage={true}
+          onChannelsChanged={() => void loadOverview()}
         />
       )}
 
@@ -3365,128 +4105,30 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
 
       {/* MODAL: OFFICIAL QR CERTIFICATE PREVIEW & PRINT */}
       {certificatePreview && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-xl w-full p-6 sm:p-8 space-y-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-gray-200 dark:border-gray-800 pb-4">
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
-                  Attestation Officielle de Formation
-                </div>
-                <h3 className="text-xl font-bold text-gray-900 dark:text-gray-100 mt-1">
-                  {organization.name}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCertificatePreview(null)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 no-print"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-sm text-gray-700 dark:text-gray-300">
-              <p>
-                Nous attestons par la présente que{' '}
-                <strong className="text-gray-900 dark:text-gray-100">
-                  {certificatePreview.attendee.name}
-                </strong>{' '}
-                ({certificatePreview.attendee.department}) a suivi et validé la session :
-              </p>
-              <div className="p-4 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 space-y-1">
-                <div className="text-base font-bold text-gray-900 dark:text-gray-100">
-                  {certificatePreview.session.title}
-                </div>
-                <div className="text-xs text-gray-500">
-                  Formateur : {certificatePreview.session.instructor} · Durée :{' '}
-                  {certificatePreview.session.durationHours}h · Modalité :{' '}
-                  {MODALITY_LABELS[certificatePreview.session.modality || 'HYBRIDE']}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-gray-200 dark:border-gray-800">
-              <div className="space-y-1.5 text-xs min-w-0 flex-1">
-                <div className="text-gray-500">Référence vérifiable par QR Code</div>
-                <div className="font-mono font-bold text-gray-900 dark:text-gray-100">
-                  {certificatePreview.attendee.certificateCode || 'ATT-TRN-2026'}
-                </div>
-                <div className="text-gray-400">
-                  Délivrée le{' '}
-                  {certificatePreview.attendee.issuedAt
-                    ? new Date(certificatePreview.attendee.issuedAt).toLocaleDateString('fr-FR')
-                    : '22/11/2026'}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1.5 no-print">
-                  <Link
-                    to={`/verifier-attestation/${encodeURIComponent(
-                      certificatePreview.attendee.certificateCode || 'ATT-TRN-2026',
-                    )}`}
-                    onClick={() => setCertificatePreview(null)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Vérifier en direct
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const url = buildAttestationVerifyUrl(
-                        certificatePreview.attendee.certificateCode || 'ATT-TRN-2026',
-                      );
-                      navigator.clipboard?.writeText(url).catch(() => {});
-                      setCopiedCertLink(true);
-                      setTimeout(() => setCopiedCertLink(false), 2200);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 font-semibold hover:bg-gray-50 dark:hover:bg-gray-800 transition"
-                  >
-                    {copiedCertLink ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        Lien copié
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copier le lien
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <Link
-                to={`/verifier-attestation/${encodeURIComponent(
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-4xl w-full p-4 sm:p-5 shadow-2xl max-h-[94vh] overflow-y-auto">
+            <OfficialAttestationSheet
+              attestation={{
+                certificateNumber:
                   certificatePreview.attendee.certificateCode || 'ATT-TRN-2026',
-                )}`}
-                onClick={() => setCertificatePreview(null)}
-                title="Scanner avec un téléphone ou cliquer pour ouvrir la page de vérification"
-                className="shrink-0 hover:opacity-90 transition"
-              >
-                <VerifiableQrCode
-                  code={certificatePreview.attendee.certificateCode || 'ATT-TRN-2026'}
-                  size={112}
-                />
-              </Link>
-            </div>
-
-            <div className="flex justify-end gap-2 no-print pt-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-4 py-2 rounded-lg bg-[#0B1F3A] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <Printer className="w-4 h-4" />
-                Imprimer / PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => setCertificatePreview(null)}
-                className="px-4 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold"
-              >
-                Fermer
-              </button>
-            </div>
+                recipientName: certificatePreview.attendee.name,
+                recipientRoleOrDepartment: certificatePreview.attendee.department,
+                organizationName: organization.name,
+                courseTitle: certificatePreview.session.title,
+                instructorName: certificatePreview.session.instructor,
+                modalityLabel:
+                  MODALITY_LABELS[certificatePreview.session.modality || 'HYBRIDE'],
+                durationHours: certificatePreview.session.durationHours,
+                issuedAt:
+                  certificatePreview.attendee.issuedAt ||
+                  new Date().toISOString().slice(0, 10),
+                issuedBy:
+                  certificatePreview.attendee.issuedByName ||
+                  `Responsable de Formation · ${resolveActiveIssuerProfile().nomCommercial}`,
+              }}
+              onClose={() => setCertificatePreview(null)}
+              onNavigateVerify={() => setCertificatePreview(null)}
+            />
           </div>
         </div>
       )}
@@ -3555,6 +4197,20 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
         </div>
       )}
 
+      {/* MODAL: ENVOI MAIL DE CONFIRMATION & LIEN ACOMPTE AU CLIENT */}
+      <PreDepositMailModal
+        target={preDepositMailTarget}
+        activeSpace="intranet"
+        onClose={() => setPreDepositMailTarget(null)}
+        onSent={(sentEmail) => {
+          notify(
+            'ok',
+            `Mail de confirmation + lien acompte envoyé à ${sentEmail.toEmail}.`,
+          );
+          void loadOverview();
+        }}
+      />
+
       {/* MODAL: FORWARD TRAINING REQUEST TO TRAINER */}
       {forwardModalReq && overview && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
@@ -3582,6 +4238,11 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                 Client : {forwardModalReq.requesterName} ({forwardModalReq.organizationName}) ·{' '}
                 {forwardModalReq.participantsCount} pers. · {forwardModalReq.desiredStartDate}
               </div>
+              {forwardModalReq.clientConfirmedAt && (
+                <div className="text-emerald-700 dark:text-emerald-400 pt-1 font-medium">
+                  ✓ Client confirmé le {formatShortDateTime(forwardModalReq.clientConfirmedAt)}
+                </div>
+              )}
             </div>
 
             <form onSubmit={(e) => void handleForwardRequestSubmit(e)} className="space-y-3.5">
@@ -3636,22 +4297,26 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
         </div>
       )}
 
-      {/* MODAL: APPLY COMMISSION (%) & DISPATCH FINAL CLIENT QUOTE */}
+      {/* MODAL: APPLY COMMISSION (%), TAXES & EXTRA FEES & DISPATCH FINAL CLIENT QUOTE */}
       {commissionModalReq && (() => {
         const trainerBase =
           commissionModalReq.trainerTotalFcfa ??
           commissionModalReq.quotedAmountFcfa ??
           commissionModalReq.budgetEstimatedFcfa;
         const rate = Math.max(0, Math.min(100, Number(commissionPercent) || 0));
+        const safeTaxRate = Math.max(0, Math.min(100, Number(taxRatePercent) || 0));
+        const safeExtraFees = Math.max(0, Math.round(Number(extraFeesFcfa) || 0));
         const commissionAmount = Math.round((trainerBase * rate) / 100);
-        const clientTotal = trainerBase + commissionAmount;
+        const subTotalHt = trainerBase + commissionAmount + safeExtraFees;
+        const taxAmount = Math.round((subTotalHt * safeTaxRate) / 100);
+        const clientTotal = subTotalHt + taxAmount;
 
         return (
           <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-3xl w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
-                  Appliquer la commission &amp; Émettre le devis final client
+                  Commission, Taxes &amp; Frais supplémentaires — Devis final client
                 </h3>
                 <button
                   type="button"
@@ -3710,33 +4375,101 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
               )}
 
               <form onSubmit={(e) => void handleFinalizeQuoteSubmit(e)} className="space-y-4">
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
-                    Taux de commission Teranga Formation (%)
-                  </label>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {[5, 10, 12, 15, 20].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCommissionPercent(preset)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition ${
-                          commissionPercent === preset
-                            ? 'bg-amber-400 border-amber-500 text-gray-950'
-                            : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
-                        }`}
-                      >
-                        {preset}%
-                      </button>
-                    ))}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 p-3.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20">
+                  {/* Commission (%) */}
+                  <div className="space-y-2 p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                    <label className="block text-xs font-bold text-gray-800 dark:text-gray-200">
+                      Commission Teranex (%)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        required
+                        value={commissionPercent}
+                        onChange={(e) => setCommissionPercent(Number(e.target.value))}
+                        className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold tabular-nums rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950"
+                      />
+                      <span className="text-xs font-bold text-gray-500">%</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[5, 10, 12, 15, 20].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setCommissionPercent(preset)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border transition ${
+                            rate === preset
+                              ? 'bg-amber-400 border-amber-500 text-gray-950'
+                              : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {preset}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Taxes (optionnel) */}
+                  <div className="space-y-2 p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                    <label className="block text-xs font-bold text-gray-800 dark:text-gray-200">
+                      Taxes / TVA (%) <span className="font-normal text-gray-400">(optionnel)</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={taxRatePercent}
+                        onChange={(e) => setTaxRatePercent(Number(e.target.value))}
+                        className="w-24 px-2.5 py-1.5 text-sm font-mono font-bold tabular-nums rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950"
+                      />
+                      <span className="text-xs font-bold text-gray-500">%</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[0, 10, 18].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setTaxRatePercent(preset)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border transition ${
+                            safeTaxRate === preset
+                              ? 'bg-amber-400 border-amber-500 text-gray-950'
+                              : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {preset === 0 ? 'Exonéré (0%)' : `${preset}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Frais supplémentaires (optionnel) */}
+                  <div className="space-y-2 p-3 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+                    <label className="block text-xs font-bold text-gray-800 dark:text-gray-200">
+                      Frais supplémentaires <span className="font-normal text-gray-400">(optionnel)</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={extraFeesFcfa}
+                        onChange={(e) => setExtraFeesFcfa(Number(e.target.value))}
+                        placeholder="0"
+                        className="w-full px-2.5 py-1.5 text-sm font-mono font-bold tabular-nums rounded-lg border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950"
+                      />
+                      <span className="text-[11px] font-bold text-gray-500 shrink-0">FCFA</span>
+                    </div>
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      value={commissionPercent}
-                      onChange={(e) => setCommissionPercent(Number(e.target.value))}
-                      className="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950"
+                      type="text"
+                      value={extraFeesLabel}
+                      onChange={(e) => setExtraFeesLabel(e.target.value)}
+                      placeholder="Libellé (ex. Supports / salle / dossier)"
+                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950"
                     />
                   </div>
                 </div>
@@ -3750,8 +4483,24 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                     <span>Commission appliquée ({rate}%)</span>
                     <span>+ {formatFcfa(commissionAmount)}</span>
                   </div>
+                  {safeExtraFees > 0 && (
+                    <div className="flex justify-between text-indigo-700 dark:text-indigo-300">
+                      <span>{extraFeesLabel.trim() || 'Frais supplémentaires'} (optionnel)</span>
+                      <span>+ {formatFcfa(safeExtraFees)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-gray-700 dark:text-gray-300 pt-1 border-t border-dashed border-emerald-200 dark:border-emerald-800">
+                    <span>Sous-total HT</span>
+                    <span>{formatFcfa(subTotalHt)}</span>
+                  </div>
+                  {safeTaxRate > 0 && (
+                    <div className="flex justify-between text-blue-700 dark:text-blue-300">
+                      <span>Taxes / TVA ({safeTaxRate}%)</span>
+                      <span>+ {formatFcfa(taxAmount)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between pt-1.5 border-t border-emerald-200 dark:border-emerald-800 text-sm font-bold text-emerald-800 dark:text-emerald-200">
-                    <span>Montant total devis final client</span>
+                    <span>Montant total devis final client TTC</span>
                     <span>{formatFcfa(clientTotal)}</span>
                   </div>
                 </div>
@@ -3783,7 +4532,7 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
                     className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    Envoyer le devis final au client
+                    Envoyer le devis final au client ({formatFcfa(clientTotal)})
                   </button>
                 </div>
               </form>
@@ -3802,132 +4551,231 @@ export const TrainingManagerPortalModule: React.FC<Props> = ({ organization, ses
           finalQuotePreviewReq.finalClientTotalFcfa ??
           finalQuotePreviewReq.quotedAmountFcfa ??
           trainerBase;
-        const factor = trainerBase > 0 ? finalTotal / trainerBase : 1;
+        const taxAmount = Math.max(0, Math.round(finalQuotePreviewReq.taxAmountFcfa || 0));
+        const extraFees = Math.max(0, Math.round(finalQuotePreviewReq.extraFeesFcfa || 0));
+        const totalHt = Math.max(0, finalTotal - taxAmount);
+        const servicesHt = Math.max(0, totalHt - extraFees);
+        const factor = trainerBase > 0 ? servicesHt / trainerBase : 1;
         const rawItems = finalQuotePreviewReq.quoteItems || [];
         let running = 0;
         const clientItems = rawItems.map((it, idx) => {
           const baseSub = it.quantity * it.unitPriceFcfa;
           const lineTotal =
             idx === rawItems.length - 1
-              ? Math.max(0, finalTotal - running)
+              ? Math.max(0, servicesHt - running)
               : Math.round(baseSub * factor);
           running += lineTotal;
           return { ...it, clientLineTotal: lineTotal };
         });
 
+        const docLines =
+          clientItems.length > 0
+            ? clientItems.map((it) => {
+                const qty = Math.max(1, it.quantity || 1);
+                return {
+                  label: it.label,
+                  details: it.details,
+                  quantity: qty,
+                  unitPriceHt: Math.round(it.clientLineTotal / qty),
+                  totalHt: it.clientLineTotal,
+                };
+              })
+            : [
+                {
+                  label: finalQuotePreviewReq.title,
+                  details: `${finalQuotePreviewReq.participantsCount} participant(s) · ${finalQuotePreviewReq.durationHours}h`,
+                  quantity: 1,
+                  unitPriceHt: servicesHt,
+                  totalHt: servicesHt,
+                },
+              ];
+        if (extraFees > 0) {
+          docLines.push({
+            label: finalQuotePreviewReq.extraFeesLabel || 'Frais supplémentaires & ingénierie',
+            details: 'Frais annexes optionnels',
+            quantity: 1,
+            unitPriceHt: extraFees,
+            totalHt: extraFees,
+          });
+        }
+
+        const officialTrainingQuote: CommercialDocumentPdfInput = {
+          docType: 'DEVIS',
+          docNumber: finalQuotePreviewReq.finalQuoteNumber || finalQuotePreviewReq.reference,
+          date:
+            finalQuotePreviewReq.finalQuoteSentAt ||
+            finalQuotePreviewReq.updatedAt ||
+            new Date().toISOString().slice(0, 10),
+          dueLabel: 'Validité :',
+          dueDateOrValidity: '30 jours',
+          reference: finalQuotePreviewReq.reference,
+          subject: `${finalQuotePreviewReq.title} (${finalQuotePreviewReq.participantsCount} pers. · ${finalQuotePreviewReq.durationHours}h)`,
+          client: {
+            name: finalQuotePreviewReq.requesterName,
+            company: finalQuotePreviewReq.organizationName,
+            address: finalQuotePreviewReq.requesterEmail,
+            city: finalQuotePreviewReq.locationOrCity || 'Dakar, Sénégal',
+            email: finalQuotePreviewReq.requesterEmail,
+          },
+          lines: docLines,
+          totals: {
+            ht: totalHt,
+            tva: taxAmount,
+            ttc: finalTotal,
+            vatRatePercent: finalQuotePreviewReq.taxRatePercent ?? (taxAmount > 0 ? 18 : 0),
+          },
+          paymentTerms: resolveActiveIssuerProfile().quotePaymentTerms,
+          notes: finalQuotePreviewReq.finalQuoteNotes,
+        };
+
         return (
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-xl w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-              <div className="flex items-start justify-between gap-4 border-b border-gray-200 dark:border-gray-800 pb-4">
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-3xl w-full p-5 sm:p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-4 no-print">
                 <div>
                   <div className="text-[11px] font-bold uppercase tracking-widest text-purple-700 dark:text-purple-400">
                     Devis Final Client · Formation Professionnelle
                   </div>
-                  <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mt-0.5">
-                    {finalQuotePreviewReq.finalQuoteNumber || finalQuotePreviewReq.reference}
+                  <h3 className="text-base font-bold text-gray-900 dark:text-gray-100 mt-0.5">
+                    {officialTrainingQuote.docNumber} — {finalQuotePreviewReq.title}
                   </h3>
-                  <div className="text-xs text-gray-500">
-                    Dossier {finalQuotePreviewReq.reference} · Émis le{' '}
-                    {formatShortDateTime(
-                      finalQuotePreviewReq.finalQuoteSentAt || finalQuotePreviewReq.updatedAt,
-                    )}
-                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setFinalQuotePreviewReq(null)}
-                  className="p-1 text-gray-400 hover:text-gray-700 no-print"
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs p-3.5 rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800">
-                <div>
-                  <div className="text-gray-400">Destinataire</div>
-                  <div className="font-bold text-gray-900 dark:text-gray-100">
-                    {finalQuotePreviewReq.requesterName}
-                  </div>
-                  <div className="text-gray-600 dark:text-gray-400">
-                    {finalQuotePreviewReq.organizationName}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-gray-400">Formation &amp; Intervenant</div>
-                  <div className="font-bold text-gray-900 dark:text-gray-100">
-                    {finalQuotePreviewReq.title}
-                  </div>
-                  <div className="text-gray-600 dark:text-gray-400">
-                    Formateur : {finalQuotePreviewReq.instructorName || 'Teranga Academy'} ·{' '}
-                    {finalQuotePreviewReq.participantsCount} pers. ({finalQuotePreviewReq.durationHours}h)
-                  </div>
-                </div>
-              </div>
-
-              {clientItems.length > 0 && (
-                <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden">
-                  <div className="px-3.5 py-2 bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800 text-xs font-bold text-gray-700 dark:text-gray-300">
-                    Détail de la proposition financière client
-                  </div>
-                  <div className="divide-y divide-gray-100 dark:divide-gray-800">
-                    {clientItems.map((it) => (
-                      <div
-                        key={it.id}
-                        className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
-                      >
-                        <div>
-                          <div className="font-semibold text-gray-900 dark:text-gray-100">
-                            {it.label}
-                          </div>
-                          {it.details && (
-                            <div className="text-[11px] text-gray-500">{it.details}</div>
-                          )}
-                        </div>
-                        <div className="font-mono tabular-nums font-bold text-gray-900 dark:text-gray-100 shrink-0">
-                          {formatFcfa(it.clientLineTotal)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="p-4 rounded-xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800 flex items-center justify-between">
-                <span className="text-sm font-bold text-purple-900 dark:text-purple-200">
-                  Total Net Client à Payer
-                </span>
-                <span className="text-lg font-mono tabular-nums font-bold text-purple-700 dark:text-purple-300">
-                  {formatFcfa(finalTotal)}
-                </span>
-              </div>
-
-              {finalQuotePreviewReq.finalQuoteNotes && (
-                <div className="text-xs text-gray-600 dark:text-gray-400">
-                  <strong>Notes :</strong> {finalQuotePreviewReq.finalQuoteNotes}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 no-print">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="px-4 py-2 rounded-lg bg-[#0B1F3A] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <Printer className="w-4 h-4" />
-                  Imprimer / PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFinalQuotePreviewReq(null)}
-                  className="px-4 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold"
-                >
-                  Fermer
-                </button>
-              </div>
+              <CommercialDocumentSheet
+                document={officialTrainingQuote}
+                extraActions={
+                  <button
+                    type="button"
+                    onClick={() => setFinalQuotePreviewReq(null)}
+                    className="px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold"
+                  >
+                    Fermer
+                  </button>
+                }
+              />
             </div>
           </div>
         );
       })()}
+
+      <ClientPortalAccessModal
+        access={dispatchedClientAccess}
+        onClose={() => setDispatchedClientAccess(null)}
+      />
+      <ManualClientAccessModal
+        target={manualAccessTarget}
+        activeSpace={activeSpace}
+        onClose={() => setManualAccessTarget(null)}
+        onCreated={(dispatch) => {
+          setManualAccessTarget(null);
+          setDispatchedClientAccess(dispatch);
+          void loadOverview();
+          notify('ok', `Accès Portail Client créés pour ${dispatch.clientName} (${dispatch.email}).`);
+        }}
+      />
+      <RecordClientDepositModal
+        target={depositTarget}
+        activeSpace={activeSpace}
+        onClose={() => setDepositTarget(null)}
+        onRecorded={() => {
+          setDepositTarget(null);
+          void loadOverview();
+          notify('ok', 'Acompte client enregistré. Vous pouvez maintenant créer et envoyer les accès Portail Client.');
+        }}
+      />
+
+      {triPartyModalChannelId && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
+          <div className="max-w-3xl w-full max-h-[90vh] overflow-y-auto">
+            <TriPartyChannelPanel
+              authSpace="intranet"
+              initialChannelId={triPartyModalChannelId}
+              defaultSourceKind="TRAINING"
+              canManage={true}
+              onChannelsChanged={() => void loadOverview()}
+              onCloseModal={() => setTriPartyModalChannelId(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CLÔTURER / ARCHIVER UNE SESSION OU DOSSIER DE FORMATION */}
+      {closeArchiveTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
+          <div className="max-w-lg w-full rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-purple-600" />
+                  Clôturer &amp; Archiver{' '}
+                  {closeArchiveTarget.kind === 'SESSION' ? 'la session de formation' : 'le dossier formation'}
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                  {closeArchiveTarget.item.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloseArchiveTarget(null)}
+                className="p-1 text-gray-400 hover:text-gray-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
+                Bilan / Notes de clôture (optionnel)
+              </label>
+              <textarea
+                rows={3}
+                value={closureNotesInput}
+                onChange={(e) => setClosureNotesInput(e.target.value)}
+                placeholder="Ex. Formation terminée, émargement complet, attestations QR délivrées…"
+                className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950"
+              />
+              <p className="text-[11px] text-gray-500">
+                L’archivage retire la session du catalogue actif et passe les canaux tripartites liés en lecture seule.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => setCloseArchiveTarget(null)}
+                className="px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-300"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleCloseArchiveAction('CLOSE')}
+                className="px-3.5 py-2 rounded-xl border border-purple-300 dark:border-purple-700 bg-purple-50 dark:bg-purple-950/30 text-purple-800 dark:text-purple-200 text-xs font-bold disabled:opacity-50"
+              >
+                Clôturer uniquement
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleCloseArchiveAction('CLOSE_AND_ARCHIVE')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                Clôturer &amp; Archiver
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

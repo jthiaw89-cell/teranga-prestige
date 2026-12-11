@@ -63,7 +63,7 @@ export const ProfileAvatar: React.FC<{
         alt={name}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className={`${sizeClass} ${shapeClass} object-cover shrink-0 border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 ${className}`}
+        className={`${sizeClass} ${shapeClass} object-cover object-top shrink-0 border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 ${className}`}
       />
     );
   }

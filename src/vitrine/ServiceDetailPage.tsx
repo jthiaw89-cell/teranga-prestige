@@ -606,14 +606,8 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
                     {activeOffer.category}
                   </span>
                   <div className="text-right shrink-0">
-                    {activeOffer.referencePriceFcfa &&
-                      activeOffer.referencePriceFcfa > activeOffer.priceFcfa && (
-                        <div className="text-[11px] font-mono tabular-nums text-slate-300 line-through">
-                          {formatFcfa(activeOffer.referencePriceFcfa)}
-                        </div>
-                      )}
-                    <div className="text-sm font-extrabold font-mono tabular-nums text-[#F5C15C]">
-                      À partir de {formatFcfa(activeOffer.priceFcfa)}
+                    <div className="text-sm font-extrabold text-[#F5C15C]">
+                      Sur devis
                     </div>
                   </div>
                 </div>
@@ -659,8 +653,8 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
           </nav>
 
           <div className="hidden md:flex items-center gap-3 shrink-0 py-2">
-            <span className="text-xs font-mono tabular-nums font-bold text-[#0B1F3A]">
-              À partir de {formatFcfa(activeOffer.priceFcfa)}
+            <span className="text-xs font-bold text-[#0B1F3A]">
+              Sur devis
             </span>
             <button
               type="button"
@@ -779,7 +773,7 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
                         <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-slate-500">
                           <span className="inline-flex items-center gap-1.5">
                             <CheckCircle2 className="w-3.5 h-3.5 text-[#0F9D73]" />
-                            Inclus dans le forfait de départ (à partir de {formatFcfa(activeOffer.priceFcfa)})
+                            Inclus dans la prestation (sur devis personnalisé)
                           </span>
                           <span className="inline-flex items-center gap-1.5">
                             <Clock className="w-3.5 h-3.5 text-[#D68910]" />
@@ -1177,21 +1171,15 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-md space-y-5">
             <div className="space-y-1">
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Tarif indicatif · À partir de
+                Tarification
               </div>
               <div className="flex items-baseline gap-2.5 flex-wrap">
-                <span className="text-3xl font-extrabold font-mono tabular-nums text-[#0B1F3A]">
-                  {formatFcfa(activeOffer.priceFcfa)}
+                <span className="text-3xl font-extrabold text-[#0B1F3A]">
+                  Sur devis
                 </span>
-                {activeOffer.referencePriceFcfa &&
-                  activeOffer.referencePriceFcfa > activeOffer.priceFcfa && (
-                    <span className="text-sm font-mono tabular-nums text-slate-400 line-through">
-                      {formatFcfa(activeOffer.referencePriceFcfa)}
-                    </span>
-                  )}
               </div>
               <div className="text-xs text-slate-500">
-                Estimation à partir de {formatFcfa(activeOffer.priceFcfa)} pour {activeOffer.capacityGuests} convives · Ajustable sur devis
+                Devis personnalisé jusqu’à {activeOffer.capacityGuests} convives · Chiffrage détaillé en FCFA
               </div>
             </div>
 
@@ -1324,8 +1312,8 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs gap-2">
-                    <span className="font-mono tabular-nums font-bold text-[#0B1F3A]">
-                      À partir de {formatFcfa(other.priceFcfa)}
+                    <span className="font-bold text-[#0B1F3A]">
+                      Sur devis
                     </span>
                     <span className="font-semibold text-[#D68910] inline-flex items-center gap-1">
                       Voir <ArrowRight className="w-3.5 h-3.5" />
@@ -1447,9 +1435,9 @@ export const ServiceDetailPage: React.FC<ServiceDetailPageProps> = ({
                 <form onSubmit={handleMatchSubmit} className="space-y-3.5">
                   <div className="rounded-xl bg-[#FAF7F2] border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
-                      <span className="text-slate-500">Tarif indicatif : </span>
-                      <strong className="font-mono tabular-nums text-[#0B1F3A]">
-                        À partir de {formatFcfa(activeOffer.priceFcfa)}
+                      <span className="text-slate-500">Tarification : </span>
+                      <strong className="text-[#0B1F3A]">
+                        Sur devis
                       </strong>
                     </div>
                     <span className="text-slate-600">{activeOffer.locationZone}</span>

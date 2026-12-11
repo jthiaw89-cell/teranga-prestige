@@ -45,7 +45,7 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
   }, []);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF7F2] text-[#0B1F3A] selection:bg-[#D68910]/20">
+    <div className="vitrine-shell min-h-screen flex flex-col bg-[#FAF7F2] text-[#0B1F3A] selection:bg-[#D68910]/20">
       {/* Reading Progress Bar */}
       <motion.div
         style={{ scaleX }}
@@ -101,6 +101,12 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
           {/* Header Actions (Connected directly to Platform) */}
           <div className="hidden lg:flex items-center gap-3 shrink-0">
             <Link
+              to="/portail-client"
+              className="px-3 py-2 rounded-xl border border-[#D9A441]/50 hover:border-[#D9A441] text-xs font-semibold text-[#D9A441] transition whitespace-nowrap"
+            >
+              Portail client
+            </Link>
+            <Link
               to={session ? '/app' : '/connexion'}
               className="px-3.5 py-2 rounded-xl border border-white/20 hover:border-[#D9A441] text-xs font-semibold text-white inline-flex items-center gap-1.5 transition"
             >
@@ -145,6 +151,12 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
               ))}
             </div>
             <div className="pt-2 grid grid-cols-1 gap-2.5">
+              <Link
+                to="/portail-client"
+                className="w-full py-3 rounded-xl border border-[#D9A441]/60 text-center text-sm font-semibold text-[#D9A441]"
+              >
+                Portail client (Devis &amp; Commandes)
+              </Link>
               <Link
                 to={session ? '/app' : '/connexion'}
                 className="w-full py-3 rounded-xl border border-white/25 text-center text-sm font-semibold text-white"
@@ -238,7 +250,12 @@ export const VitrineLayout: React.FC<VitrineLayoutProps> = ({ session, children 
                 </Link>
               </li>
               <li>
-                <Link to="/connexion" className="text-[#D9A441] hover:underline font-semibold">
+                <Link to="/portail-client" className="text-[#D9A441] hover:underline font-semibold">
+                  Portail Client →
+                </Link>
+              </li>
+              <li>
+                <Link to="/connexion" className="hover:text-[#D9A441] transition">
                   Portail Connexion →
                 </Link>
               </li>

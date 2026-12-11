@@ -1,6 +1,7 @@
 import type { Express, Request, Response } from 'express';
 import type {
   AuthSpace,
+  ClientPortalAccessDispatch,
   OrganizerBudgetLine,
   OrganizerChecklistItem,
   OrganizerEventGuest,
@@ -10,8 +11,29 @@ import type {
   OrganizerProgramSlot,
   OrganizerProgramSlotStatus,
 } from '../src/types.js';
-import { store, type ProviderServiceRequest, type ServerEventRecord } from './db.js';
-import { registerModulePersistence } from './persistence.js';
+import type {
+  ClientConfirmationMessageInput,
+  ProvisionClientAccessInput,
+  RecordDossierDepositInput,
+} from './clientPortalModule.js';
+import {
+  store,
+  type ProviderServiceRequest,
+  type ServerDocumentPayment,
+  type ServerEventRecord,
+} from './db.js';
+import { registerModulePersistence, scheduleServerSave } from './persistence.js';
+import {
+  buildDepositPaymentLink,
+  dispatchConfirmationEmail,
+  ensureDepositPaymentToken,
+  resolvePublicOrigin,
+} from './emailDispatcher.js';
+import {
+  closeOrArchiveTriPartyChannelsForDossier,
+  computeEventDepositState,
+  findTriPartyChannelForDossier,
+} from './triPartyChannelModule.js';
 
 export interface OrganizerActor {
   id: string;
@@ -45,6 +67,16 @@ export interface RegisterOrganizerDeps {
     targetSection?: string;
   }) => unknown;
   syncProviderCommission?: (reqItem: ProviderServiceRequest) => unknown;
+  onClientQuoteSent?: (
+    input: Omit<ProvisionClientAccessInput, 'sourceType'>,
+  ) => ClientPortalAccessDispatch | null;
+  onRecordClientDeposit?: (
+    input: Omit<RecordDossierDepositInput, 'sourceKind'>,
+  ) => { payment?: ServerDocumentPayment; error?: string; statusCode?: number };
+  onClientConfirmationSent?: (
+    input: Omit<ClientConfirmationMessageInput, 'sourceType'>,
+  ) => void;
+  onClientOrderUpdated?: (clientEmail?: string, clientCompany?: string, eventType?: string) => void;
 }
 
 interface StoredEventDetail {
@@ -58,289 +90,7 @@ interface StoredEventDetail {
   linkedProviderRequestIds: string[];
 }
 
-const organizerEventDetails: StoredEventDetail[] = [
-  {
-    eventId: 'ev-1',
-    category: 'Forum & Sommet Institutionnel',
-    description:
-      'Sommet international réunissant les décideurs publics, opérateurs télécoms et institutions financières de l’UEMOA au CICAD de Diamniadio.',
-    guests: [
-      {
-        id: 'gst-101',
-        name: 'Son Excellence M. Aminata Touré',
-        company: 'Ministère de l’Économie Numérique',
-        email: 'protocole@numerique.gouv.sn',
-        roleTag: 'VIP',
-        tableNumber: 'Tribune A1',
-        checkedIn: true,
-        invitedAt: '2026-11-05T09:00:00Z',
-      },
-      {
-        id: 'gst-102',
-        name: 'M. Abdoulaye Ndiaye',
-        company: 'Sonatel Business SA',
-        email: 'a.ndiaye@sonatel.sn',
-        roleTag: 'INTERVENANT',
-        tableNumber: 'Panel 1',
-        checkedIn: true,
-        invitedAt: '2026-11-06T10:30:00Z',
-      },
-      {
-        id: 'gst-103',
-        name: 'Mme Coumba Fall',
-        company: 'Port Autonome de Dakar',
-        email: 'c.fall@portdakar.sn',
-        roleTag: 'VIP',
-        tableNumber: 'Table VIP 2',
-        checkedIn: false,
-        invitedAt: '2026-11-08T14:15:00Z',
-      },
-      {
-        id: 'gst-104',
-        name: 'M. Mamadou Lamine Sy',
-        company: 'APS / Presse Économique',
-        email: 'ml.sy@aps.sn',
-        roleTag: 'PRESSE',
-        tableNumber: 'Zone Presse',
-        checkedIn: false,
-        invitedAt: '2026-11-12T11:00:00Z',
-      },
-    ],
-    checklist: [
-      {
-        id: 'chk-101',
-        label: 'Validation plan de salle & sécurité protocolaire CICAD',
-        category: 'Lieu & Protocole',
-        assignee: 'Fatou Binetou Sarr',
-        dueDate: '2026-11-26',
-        done: true,
-      },
-      {
-        id: 'chk-102',
-        label: 'Confirmation régie son & 4 micros HF avec Teranex Connect',
-        category: 'Technique & AV',
-        assignee: 'Moussa Ndiaye',
-        dueDate: '2026-11-28',
-        done: true,
-      },
-      {
-        id: 'chk-103',
-        label: 'Validation menu banquet VIP & régimes spéciaux',
-        category: 'Traiteur',
-        assignee: 'Fatou Binetou Sarr',
-        dueDate: '2026-11-30',
-        done: false,
-      },
-      {
-        id: 'chk-104',
-        label: 'Impression badges QR Code & pupitres intervenants',
-        category: 'Signalétique',
-        assignee: 'Moussa Ndiaye',
-        dueDate: '2026-12-02',
-        done: false,
-      },
-    ],
-    budgetLines: [
-      {
-        id: 'bdg-101',
-        label: 'Location Auditorium & Salons VIP CICAD',
-        category: 'Lieu & Scénographie',
-        vendorName: 'CICAD Diamniadio',
-        estimatedFcfa: 11500000,
-        committedFcfa: 11500000,
-        paidFcfa: 7500000,
-      },
-      {
-        id: 'bdg-102',
-        label: 'Banquet Teranga & Pause VIP (220 délégations)',
-        category: 'Traiteur & Gastronomie',
-        vendorName: 'Saveurs de la Teranga Traiteur',
-        estimatedFcfa: 9200000,
-        committedFcfa: 8400000,
-        paidFcfa: 4200000,
-      },
-      {
-        id: 'bdg-103',
-        label: 'Sonorisation, Mur LED & Régie Plateau',
-        category: 'Audiovisuel',
-        vendorName: 'Teranex Connect Événementiel',
-        estimatedFcfa: 5800000,
-        committedFcfa: 5350000,
-        paidFcfa: 2500000,
-      },
-    ],
-    runOfShow: [
-      {
-        id: 'ros-101',
-        timeSlot: '08:00 - 09:00',
-        title: 'Accueil café, émargement QR & installation délégations',
-        owner: 'Moussa Ndiaye',
-        locationZone: 'Hall Principal CICAD',
-        status: 'TERMINE',
-      },
-      {
-        id: 'ros-102',
-        timeSlot: '09:00 - 10:30',
-        title: 'Cérémonie d’ouverture & allocution ministérielle',
-        owner: 'Fatou Binetou Sarr',
-        locationZone: 'Grand Auditorium',
-        status: 'EN_COURS',
-      },
-      {
-        id: 'ros-103',
-        timeSlot: '11:00 - 12:45',
-        title: 'Table ronde : Souveraineté Cloud & Financement UEMOA',
-        owner: 'Cheikh Tidiane Fall',
-        locationZone: 'Grand Auditorium',
-        status: 'A_VENIR',
-      },
-      {
-        id: 'ros-104',
-        timeSlot: '13:00 - 14:30',
-        title: 'Déjeuner officiel & networking B2B VIP',
-        owner: 'Khady Ndiaye (Traiteur)',
-        locationZone: 'Salon Teranga',
-        status: 'A_VENIR',
-      },
-    ],
-    linkedProviderRequestIds: ['req-3', 'req-5'],
-  },
-  {
-    eventId: 'ev-2',
-    category: 'Gala & Réception Prestige',
-    description:
-      'Soirée de gala annuelle du Consortium Bancaire UEMOA avec remise des trophées et dîner assis gastronomique.',
-    guests: [
-      {
-        id: 'gst-201',
-        name: 'Mme Marième Sène',
-        company: 'Consortium Bancaire UEMOA',
-        email: 'm.sene@consortium-uemoa.sn',
-        roleTag: 'VIP',
-        tableNumber: 'Table Honneur 1',
-        checkedIn: false,
-        invitedAt: '2026-11-14T11:00:00Z',
-      },
-      {
-        id: 'gst-202',
-        name: 'M. Cheikh Diop',
-        company: 'Senelec Digital',
-        email: 'c.diop@senelec.sn',
-        roleTag: 'PARTICIPANT',
-        tableNumber: 'Table 4',
-        checkedIn: false,
-        invitedAt: '2026-11-16T09:15:00Z',
-      },
-    ],
-    checklist: [
-      {
-        id: 'chk-201',
-        label: 'Choix scénographie florale & éclairage d’ambiance',
-        category: 'Décoration',
-        assignee: 'Fatou Binetou Sarr',
-        dueDate: '2026-12-05',
-        done: true,
-      },
-      {
-        id: 'chk-202',
-        label: 'Valider devis traiteur 240 couverts King Fahd Palace',
-        category: 'Traiteur',
-        assignee: 'Fatou Binetou Sarr',
-        dueDate: '2026-12-08',
-        done: false,
-      },
-    ],
-    budgetLines: [
-      {
-        id: 'bdg-201',
-        label: 'Salon Prestige King Fahd Palace',
-        category: 'Lieu',
-        vendorName: 'King Fahd Palace',
-        estimatedFcfa: 6500000,
-        committedFcfa: 6500000,
-        paidFcfa: 3250000,
-      },
-      {
-        id: 'bdg-202',
-        label: 'Cocktail Dînatoire & Dîner Gala (240 pers.)',
-        category: 'Traiteur & Gastronomie',
-        vendorName: 'Teranex Connect Événementiel',
-        estimatedFcfa: 5500000,
-        committedFcfa: 1150000,
-        paidFcfa: 0,
-      },
-    ],
-    runOfShow: [
-      {
-        id: 'ros-201',
-        timeSlot: '19:30 - 20:30',
-        title: 'Tapis rouge, photocall & cocktail d’accueil',
-        owner: 'Fatou Binetou Sarr',
-        locationZone: 'Terrasse Almadies',
-        status: 'A_VENIR',
-      },
-      {
-        id: 'ros-202',
-        timeSlot: '20:30 - 22:30',
-        title: 'Dîner de gala & cérémonie de remise des prix',
-        owner: 'Serigne Ba (Régie)',
-        locationZone: 'Grande Salle Royale',
-        status: 'A_VENIR',
-      },
-    ],
-    linkedProviderRequestIds: ['req-1'],
-  },
-  {
-    eventId: 'ev-3',
-    category: 'Séminaire & Comité Direction',
-    description:
-      'Comité exécutif sur la gouvernance cloud, la cybersécurité et la feuille de route digitale 2027.',
-    guests: [
-      {
-        id: 'gst-301',
-        name: 'Cheikh Tidiane Fall',
-        company: 'Teranga Prestige Digital',
-        email: 'direction@teranga-demo.sn',
-        roleTag: 'VIP',
-        tableNumber: 'Salle Conseil',
-        checkedIn: true,
-        invitedAt: '2026-11-10T08:00:00Z',
-      },
-    ],
-    checklist: [
-      {
-        id: 'chk-301',
-        label: 'Tester visioconférence hybride & micros table ronde',
-        category: 'Technique',
-        assignee: 'Cheikh Tidiane Fall',
-        dueDate: '2026-12-08',
-        done: false,
-      },
-    ],
-    budgetLines: [
-      {
-        id: 'bdg-301',
-        label: 'Sonorisation & DJ soirée collaborateurs',
-        category: 'Audiovisuel',
-        vendorName: 'Teranex Connect Événementiel',
-        estimatedFcfa: 2950000,
-        committedFcfa: 2950000,
-        paidFcfa: 0,
-      },
-    ],
-    runOfShow: [
-      {
-        id: 'ros-301',
-        timeSlot: '09:00 - 12:00',
-        title: 'Session plénière Comité Stratégique',
-        owner: 'Cheikh Tidiane Fall',
-        locationZone: 'Auditorium Senelec',
-        status: 'A_VENIR',
-      },
-    ],
-    linkedProviderRequestIds: ['req-2'],
-  },
-];
+const organizerEventDetails: StoredEventDetail[] = [];
 
 export function registerOrganizerPortalModule(app: Express, deps: RegisterOrganizerDeps) {
   const { getActiveActor, addAuditLog } = deps;
@@ -459,6 +209,17 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
           r.source === 'VITRINE_CLIENT',
       )
       .slice()
+      .map((r) => {
+        const dep = computeEventDepositState(r);
+        const triChannel = findTriPartyChannelForDossier('EVENT', r.id);
+        return {
+          ...r,
+          depositRequiredFcfa: dep.depositRequiredFcfa,
+          depositPaidFcfa: dep.depositPaidFcfa,
+          depositPaidAt: dep.depositPaidAt,
+          triPartyChannelId: triChannel?.id || r.triPartyChannelId,
+        };
+      })
       .sort((a, b) => {
         const aTime = new Date(a.updatedAt || a.createdAt).getTime();
         const bTime = new Date(b.updatedAt || b.createdAt).getTime();
@@ -475,7 +236,11 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
       providerRequests,
       kpis: {
         totalEvents: enrichedEvents.length,
-        activeEventsCount: enrichedEvents.filter((e) => e.status !== 'TERMINE').length,
+        activeEventsCount: enrichedEvents.filter(
+          (e) => !['TERMINE', 'CLOTURE', 'ARCHIVE'].includes(e.status),
+        ).length,
+        closedEventsCount: enrichedEvents.filter((e) => e.status === 'CLOTURE').length,
+        archivedEventsCount: enrichedEvents.filter((e) => e.status === 'ARCHIVE').length,
         totalBudgetFcfa: enrichedEvents.reduce((s, e) => s + e.budgetFcfa, 0),
         committedBudgetFcfa: enrichedEvents.reduce((s, e) => s + e.committedBudgetFcfa, 0),
         paidBudgetFcfa: enrichedEvents.reduce((s, e) => s + e.paidBudgetFcfa, 0),
@@ -496,7 +261,11 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
           (r) => r.stage === 'RECUE_ORGANISATEUR',
         ).length,
         confirmedOrdersCount: providerRequests.filter(
-          (r) => r.stage === 'COMMANDE_CONFIRMEE' || r.stage === 'FACTURE_EMISE' || r.stage === 'PAYEE',
+          (r) =>
+            r.stage === 'COMMANDE_CONFIRMEE' ||
+            r.stage === 'EN_COURS' ||
+            r.stage === 'FACTURE_EMISE' ||
+            r.stage === 'PAYEE',
         ).length,
         checklistProgressPct:
           totalChecklistItems > 0 ? Math.round((totalChecklistDone / totalChecklistItems) * 100) : 0,
@@ -592,6 +361,7 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
       severity: 'INFO',
     });
 
+    scheduleServerSave();
     return res.status(201).json({ eventId: created.id, ...buildOverview(actor) });
   });
 
@@ -610,11 +380,13 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
       venue?: string;
       capacity?: number;
       budgetFcfa?: number;
-      status?: 'PLANIFIE' | 'EN_COURS' | 'TERMINE';
+      status?: 'PLANIFIE' | 'EN_COURS' | 'TERMINE' | 'CLOTURE' | 'ARCHIVE';
+      closureNotes?: string;
       category?: string;
       description?: string;
     };
 
+    const now = new Date().toISOString();
     if (body.title?.trim()) ev.title = body.title.trim().slice(0, 140);
     if (body.client?.trim()) ev.client = body.client.trim().slice(0, 120);
     if (body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date)) ev.date = body.date;
@@ -624,12 +396,117 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
     if (body.venue?.trim()) ev.venue = body.venue.trim().slice(0, 140);
     if (typeof body.capacity === 'number' && body.capacity >= 10) ev.capacity = body.capacity;
     if (typeof body.budgetFcfa === 'number' && body.budgetFcfa >= 0) ev.budgetFcfa = body.budgetFcfa;
-    if (body.status && ['PLANIFIE', 'EN_COURS', 'TERMINE'].includes(body.status)) {
+    if (
+      body.status &&
+      ['PLANIFIE', 'EN_COURS', 'TERMINE', 'CLOTURE', 'ARCHIVE'].includes(body.status)
+    ) {
+      if (body.status === 'EN_COURS' && detail.linkedProviderRequestIds.length > 0) {
+        for (const reqId of detail.linkedProviderRequestIds) {
+          const linkedReq = store.providerRequests.find((r) => r.id === reqId);
+          if (linkedReq && linkedReq.stage !== 'REFUSEE') {
+            const dep = computeEventDepositState(linkedReq);
+            if (!dep.isDepositPaid) {
+              return res.status(400).json({
+                error: `Démarrage bloqué : le client doit d’abord régler l’acompte de 50% (${new Intl.NumberFormat('fr-FR').format(dep.depositRequiredFcfa)} FCFA) sur la prestation « ${linkedReq.offerTitle} ».`,
+              });
+            }
+          }
+        }
+      }
       ev.status = body.status;
+      if (body.status === 'CLOTURE') {
+        ev.closedAt = ev.closedAt || now;
+        ev.closedByName = actor.name;
+        if (body.closureNotes !== undefined) {
+          ev.closureNotes = body.closureNotes.trim().slice(0, 600) || undefined;
+        }
+        for (const reqId of detail.linkedProviderRequestIds) {
+          closeOrArchiveTriPartyChannelsForDossier('EVENT', reqId, 'CLOTURE', actor.name);
+        }
+      } else if (body.status === 'ARCHIVE') {
+        ev.closedAt = ev.closedAt || now;
+        ev.closedByName = ev.closedByName || actor.name;
+        ev.archivedAt = now;
+        ev.archivedByName = actor.name;
+        if (body.closureNotes !== undefined) {
+          ev.closureNotes = body.closureNotes.trim().slice(0, 600) || undefined;
+        }
+        for (const reqId of detail.linkedProviderRequestIds) {
+          closeOrArchiveTriPartyChannelsForDossier('EVENT', reqId, 'ARCHIVE', actor.name);
+        }
+      } else {
+        ev.archivedAt = undefined;
+        ev.archivedByName = undefined;
+      }
     }
     if (body.category?.trim()) detail.category = body.category.trim().slice(0, 80);
     if (body.description !== undefined) detail.description = body.description.trim().slice(0, 600);
 
+    scheduleServerSave();
+    return res.json(buildOverview(actor));
+  });
+
+  // --- Close / Archive Event ---
+  app.post('/api/organizer/events/:eventId/close-archive', (req: Request, res: Response) => {
+    const found = findAuthorizedEvent(req, res);
+    if (!found) return;
+    const { actor, ev } = found;
+    const detail = ensureDetail(ev);
+
+    const body = req.body as {
+      action?: 'CLOSE' | 'ARCHIVE' | 'CLOSE_AND_ARCHIVE' | 'UNARCHIVE';
+      closureNotes?: string;
+    };
+    if (!body.action || !['CLOSE', 'ARCHIVE', 'CLOSE_AND_ARCHIVE', 'UNARCHIVE'].includes(body.action)) {
+      return res.status(400).json({ error: 'Action de clôture/archivage invalide.' });
+    }
+
+    const now = new Date().toISOString();
+    const notes = body.closureNotes !== undefined ? body.closureNotes.trim().slice(0, 600) : undefined;
+
+    if (body.action === 'CLOSE') {
+      ev.status = 'CLOTURE';
+      ev.closedAt = ev.closedAt || now;
+      ev.closedByName = actor.name;
+      if (notes !== undefined) ev.closureNotes = notes || undefined;
+      for (const reqId of detail.linkedProviderRequestIds) {
+        closeOrArchiveTriPartyChannelsForDossier('EVENT', reqId, 'CLOTURE', actor.name);
+      }
+    } else if (body.action === 'ARCHIVE' || body.action === 'CLOSE_AND_ARCHIVE') {
+      ev.status = 'ARCHIVE';
+      ev.closedAt = ev.closedAt || now;
+      ev.closedByName = ev.closedByName || actor.name;
+      ev.archivedAt = now;
+      ev.archivedByName = actor.name;
+      if (notes !== undefined) ev.closureNotes = notes || undefined;
+      for (const reqId of detail.linkedProviderRequestIds) {
+        closeOrArchiveTriPartyChannelsForDossier('EVENT', reqId, 'ARCHIVE', actor.name);
+      }
+    } else if (body.action === 'UNARCHIVE') {
+      ev.status = ev.closedAt ? 'CLOTURE' : 'TERMINE';
+      ev.archivedAt = undefined;
+      ev.archivedByName = undefined;
+      for (const reqId of detail.linkedProviderRequestIds) {
+        closeOrArchiveTriPartyChannelsForDossier(
+          'EVENT',
+          reqId,
+          ev.closedAt ? 'CLOTURE' : 'ACTIF',
+          actor.name,
+        );
+      }
+    }
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: `ORGANIZER_EVENT_${body.action}`,
+      target: ev.id,
+      details: `Événement « ${ev.title} » (${body.action})${ev.closureNotes ? ` — ${ev.closureNotes}` : ''}.`,
+      severity: 'INFO',
+    });
+
+    scheduleServerSave();
     return res.json(buildOverview(actor));
   });
 
@@ -644,6 +521,7 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
     const dIdx = organizerEventDetails.findIndex((d) => d.eventId === ev.id);
     if (dIdx !== -1) organizerEventDetails.splice(dIdx, 1);
 
+    scheduleServerSave();
     return res.json(buildOverview(actor));
   });
 
@@ -1033,6 +911,114 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
     return res.json({ offer, ...buildOverview(actor) });
   });
 
+  app.post('/api/organizer/provider-requests/:reqId/confirm-client', async (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!isAuthorizedOrganizer(actor)) {
+      return res.status(403).json({
+        error: 'Seul le Responsable Événementiel peut envoyer le mail de confirmation au client.',
+      });
+    }
+
+    const target = store.providerRequests.find(
+      (r) =>
+        r.id === req.params.reqId &&
+        (r.requesterUserId === actor.id ||
+          r.requesterOrgId === actor.organizationId ||
+          r.source === 'VITRINE_CLIENT'),
+    );
+    if (!target) return res.status(404).json({ error: 'Demande client introuvable.' });
+
+    const body = req.body as {
+      toEmail?: string;
+      subject?: string;
+      message?: string;
+      depositAmountFcfa?: number;
+      originUrl?: string;
+    };
+    const toEmail = (body.toEmail || target.clientEmail || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+      return res.status(400).json({ error: 'Veuillez indiquer une adresse e-mail client valide.' });
+    }
+    const cleanMessage = (body.message || '').trim().slice(0, 3000);
+    if (!cleanMessage) {
+      return res.status(400).json({ error: 'Veuillez saisir le message de confirmation à envoyer par mail au client.' });
+    }
+
+    const refLabel = target.requestReference || target.id;
+    const requestedDepRaw = Number(body.depositAmountFcfa);
+    if (Number.isFinite(requestedDepRaw) && requestedDepRaw > 0) {
+      target.depositRequiredFcfa = Math.round(requestedDepRaw);
+    } else if (!target.depositRequiredFcfa || target.depositRequiredFcfa <= 0) {
+      const baseTotal = Math.round(target.finalClientTotalFcfa || target.amountFcfa || 0);
+      target.depositRequiredFcfa = baseTotal > 0 ? Math.round(baseTotal * 0.5) : 0;
+    }
+
+    const token = ensureDepositPaymentToken(target.depositPaymentToken);
+    target.depositPaymentToken = token;
+    const origin = resolvePublicOrigin(req, body.originUrl);
+    const depositLink = buildDepositPaymentLink(origin, token);
+    const subject =
+      (body.subject || '').trim().slice(0, 220) ||
+      `Confirmation demande de devis (${refLabel}) & Lien paiement acompte — TERANGA PRESTIGE`;
+    const finalEmailBody = cleanMessage.includes(depositLink)
+      ? cleanMessage
+      : `${cleanMessage}\n\nLien sécurisé pour répondre et payer votre acompte :\n${depositLink}`;
+
+    const deliveryStatus = await dispatchConfirmationEmail({
+      toEmail,
+      toName: target.clientName,
+      subject,
+      body: finalEmailBody,
+      depositLink,
+    });
+
+    const now = new Date().toISOString();
+    const sentEmail = {
+      id: `mail-evt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      toEmail,
+      subject,
+      body: finalEmailBody,
+      depositLink,
+      depositAmountFcfa: target.depositRequiredFcfa || 0,
+      sentAt: now,
+      sentByName: actor.name,
+      deliveryStatus,
+    };
+
+    target.clientEmail = toEmail;
+    target.clientConfirmedAt = now;
+    target.clientConfirmationMessage = finalEmailBody;
+    target.clientConfirmedByName = actor.name;
+    target.confirmationEmailsSent = [sentEmail, ...(target.confirmationEmailsSent || [])].slice(0, 20);
+    target.updatedAt = now;
+
+    deps.onClientConfirmationSent?.({
+      email: toEmail,
+      name: target.clientName,
+      companyName: target.clientCompany,
+      phone: target.clientPhone,
+      requestRef: refLabel,
+      offerTitle: target.offerTitle,
+      message: finalEmailBody,
+      confirmedByName: actor.name,
+      sourceId: target.id,
+    });
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'ORGANIZER_CLIENT_CONFIRMATION_EMAIL_SENT',
+      target: target.id,
+      details: `Mail de confirmation + lien acompte (${target.depositRequiredFcfa || 0} FCFA) envoyé à ${target.clientName} (${toEmail}) : ${depositLink}`,
+      severity: 'INFO',
+    });
+
+    scheduleServerSave();
+    return res.json({ request: target, sentEmail, ...buildOverview(actor) });
+  });
+
   app.post('/api/organizer/provider-requests/:reqId/forward', (req: Request, res: Response) => {
     const actor = getActiveActor(req);
     if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
@@ -1133,6 +1119,9 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
 
     const body = req.body as {
       commissionRatePercent?: number;
+      taxRatePercent?: number;
+      extraFeesFcfa?: number;
+      extraFeesLabel?: string;
       finalQuoteNotes?: string;
     };
 
@@ -1143,6 +1132,26 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
       });
     }
     const commissionRatePercent = Math.round(rawRate * 100) / 100;
+
+    const rawTaxRate = Number(body.taxRatePercent ?? target.taxRatePercent ?? 0);
+    if (!Number.isFinite(rawTaxRate) || rawTaxRate < 0 || rawTaxRate > 100) {
+      return res.status(400).json({
+        error: 'Le taux de taxes (TVA) doit être compris entre 0% et 100%.',
+      });
+    }
+    const taxRatePercent = Math.round(rawTaxRate * 100) / 100;
+
+    const rawExtraFees = Number(body.extraFeesFcfa ?? target.extraFeesFcfa ?? 0);
+    if (!Number.isFinite(rawExtraFees) || rawExtraFees < 0) {
+      return res.status(400).json({
+        error: 'Les frais supplémentaires doivent être supérieurs ou égaux à 0 FCFA.',
+      });
+    }
+    const extraFeesFcfa = Math.round(rawExtraFees);
+    const extraFeesLabel =
+      body.extraFeesLabel !== undefined
+        ? body.extraFeesLabel.trim().slice(0, 120)
+        : target.extraFeesLabel;
 
     const itemsSum =
       Array.isArray(target.quoteItems) && target.quoteItems.length > 0
@@ -1166,13 +1175,19 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
     }
 
     const commissionAmountFcfa = Math.round((providerTotalFcfa * commissionRatePercent) / 100);
-    const finalClientTotalFcfa = providerTotalFcfa + commissionAmountFcfa;
+    const subTotalHtFcfa = providerTotalFcfa + commissionAmountFcfa + extraFeesFcfa;
+    const taxAmountFcfa = Math.round((subTotalHtFcfa * taxRatePercent) / 100);
+    const finalClientTotalFcfa = subTotalHtFcfa + taxAmountFcfa;
     const now = new Date().toISOString();
     const seq = store.providerRequests.length + 30;
 
     target.providerTotalFcfa = providerTotalFcfa;
     target.commissionRatePercent = commissionRatePercent;
     target.commissionAmountFcfa = commissionAmountFcfa;
+    target.taxRatePercent = taxRatePercent;
+    target.taxAmountFcfa = taxAmountFcfa;
+    target.extraFeesFcfa = extraFeesFcfa;
+    target.extraFeesLabel = extraFeesFcfa > 0 ? extraFeesLabel || 'Frais supplémentaires' : undefined;
     target.finalClientTotalFcfa = finalClientTotalFcfa;
     target.amountFcfa = finalClientTotalFcfa;
     target.stage = 'DEVIS_FINAL_CLIENT';
@@ -1199,17 +1214,83 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
       targetSection: 'provider',
     });
 
+    const baseOrigin =
+      (typeof req.headers.origin === 'string' && req.headers.origin) ||
+      (typeof req.headers.host === 'string' && req.headers.host
+        ? `${req.protocol || 'https'}://${req.headers.host}`
+        : undefined);
+
+    deps.onClientQuoteSent?.({
+      email: target.clientEmail,
+      name: target.clientName,
+      companyName: target.clientCompany,
+      phone: target.clientPhone,
+      quoteNumber: target.finalQuoteNumber,
+      requestRef: target.requestReference || target.id,
+      offerTitle: target.offerTitle,
+      amountFcfa: finalClientTotalFcfa,
+      sentByName: actor.name,
+      sourceId: target.id,
+      baseOrigin,
+    });
+
     addAuditLog({
       actorId: actor.id,
       actorName: actor.name,
       actorSpace: actor.space,
       action: 'ORGANIZER_FINAL_CLIENT_QUOTE_SENT',
       target: target.id,
-      details: `Devis final ${target.finalQuoteNumber} envoyé à ${target.clientName} (${target.clientEmail}) : Prestataire ${providerTotalFcfa} FCFA + Commission ${commissionRatePercent}% (${commissionAmountFcfa} FCFA) = Total Client ${finalClientTotalFcfa} FCFA.`,
+      details: `Devis final ${target.finalQuoteNumber} envoyé à ${target.clientName} (${target.clientEmail}) : Prestataire ${providerTotalFcfa} FCFA + Commission ${commissionRatePercent}% (${commissionAmountFcfa} FCFA)${extraFeesFcfa > 0 ? ` + Frais ${extraFeesFcfa} FCFA` : ''}${taxRatePercent > 0 ? ` + Taxes ${taxRatePercent}% (${taxAmountFcfa} FCFA)` : ''} = Total Client ${finalClientTotalFcfa} FCFA.`,
       severity: 'INFO',
     });
 
-    return res.json({ request: target, ...buildOverview(actor) });
+    return res.json({ request: target, clientPortalAccess: null, ...buildOverview(actor) });
+  });
+
+  // --- Record 50% Client Deposit Payment by Manager (unlocks manual portal access, tri-party channel & execution) ---
+  app.post('/api/organizer/provider-requests/:reqId/record-deposit', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!isAuthorizedOrganizer(actor)) {
+      return res.status(403).json({ error: 'Réservé au Responsable Événementiel et à la Direction.' });
+    }
+
+    const target = store.providerRequests.find(
+      (r) =>
+        r.id === req.params.reqId &&
+        (r.requesterUserId === actor.id ||
+          r.requesterOrgId === actor.organizationId ||
+          r.source === 'VITRINE_CLIENT'),
+    );
+    if (!target) return res.status(404).json({ error: 'Dossier prestation introuvable.' });
+
+    if (!deps.onRecordClientDeposit) {
+      return res.status(500).json({ error: 'Module de règlement acompte indisponible.' });
+    }
+
+    const { amount, method, providerTag, reference } = req.body as {
+      amount?: number;
+      method?: ServerDocumentPayment['method'];
+      providerTag?: string;
+      reference?: string;
+    };
+
+    const result = deps.onRecordClientDeposit({
+      sourceId: target.id,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      amount,
+      method,
+      providerTag,
+      reference,
+    });
+
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+
+    return res.json({ request: target, payment: result.payment, ...buildOverview(actor) });
   });
 
   app.patch('/api/organizer/provider-requests/:reqId/decision', (req: Request, res: Response) => {
@@ -1288,6 +1369,136 @@ export function registerOrganizerPortalModule(app: Express, deps: RegisterOrgani
       severity: 'INFO',
     });
 
+    deps.onClientOrderUpdated?.(target.clientEmail, target.clientCompany, 'request:decision');
+
+    scheduleServerSave();
+    return res.json({ request: target, ...buildOverview(actor) });
+  });
+
+  // --- Start Provider Prestation (Blocked until 50% Client Deposit Paid) ---
+  app.patch('/api/organizer/provider-requests/:reqId/start', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!isAuthorizedOrganizer(actor)) {
+      return res.status(403).json({ error: 'Réservé au Responsable Événementiel et à la Direction.' });
+    }
+
+    const target = store.providerRequests.find(
+      (r) =>
+        r.id === req.params.reqId &&
+        (r.requesterUserId === actor.id ||
+          r.requesterOrgId === actor.organizationId ||
+          r.source === 'VITRINE_CLIENT'),
+    );
+    if (!target) return res.status(404).json({ error: 'Prestation introuvable.' });
+
+    const dep = computeEventDepositState(target);
+    if (!dep.isDepositPaid) {
+      return res.status(400).json({
+        error: `Démarrage bloqué : le client doit d’abord payer l’acompte de 50% (${new Intl.NumberFormat('fr-FR').format(dep.depositRequiredFcfa)} FCFA) avant le lancement de la prestation.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    target.stage = 'EN_COURS';
+    target.depositRequiredFcfa = dep.depositRequiredFcfa;
+    target.depositPaidFcfa = dep.depositPaidFcfa;
+    target.depositPaidAt = dep.depositPaidAt;
+    target.updatedAt = now;
+
+    deps.pushNotification?.({
+      userId: target.providerId,
+      organizationId: target.offerTitle,
+      title: `Démarrage prestation autorisé (${target.requestReference || target.id})`,
+      message: `${actor.name} a lancé l’exécution de « ${target.offerTitle} » après réception de l’acompte client de 50%.`,
+      category: 'WORKFLOW',
+      priority: 'HAUTE',
+      channelsSent: ['IN_APP'],
+      targetSection: 'provider',
+    });
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'ORGANIZER_PRESTATION_STARTED',
+      target: target.id,
+      details: `Prestation ${target.offerTitle} démarrée après règlement de l’acompte 50% (${dep.depositPaidFcfa} FCFA).`,
+      severity: 'INFO',
+    });
+
+    deps.onClientOrderUpdated?.(target.clientEmail, target.clientCompany, 'provider_stage:updated');
+    scheduleServerSave();
+    return res.json({ request: target, ...buildOverview(actor) });
+  });
+
+  // --- Close / Archive Provider Service Request ---
+  app.post('/api/organizer/provider-requests/:reqId/close-archive', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    if (!isAuthorizedOrganizer(actor)) {
+      return res.status(403).json({ error: 'Réservé au Responsable Événementiel et à la Direction.' });
+    }
+
+    const target = store.providerRequests.find(
+      (r) =>
+        r.id === req.params.reqId &&
+        (r.requesterUserId === actor.id ||
+          r.requesterOrgId === actor.organizationId ||
+          r.source === 'VITRINE_CLIENT'),
+    );
+    if (!target) return res.status(404).json({ error: 'Prestation introuvable.' });
+
+    const body = req.body as {
+      action?: 'CLOSE' | 'ARCHIVE' | 'CLOSE_AND_ARCHIVE' | 'UNARCHIVE';
+      closureNotes?: string;
+    };
+    if (!body.action || !['CLOSE', 'ARCHIVE', 'CLOSE_AND_ARCHIVE', 'UNARCHIVE'].includes(body.action)) {
+      return res.status(400).json({ error: 'Action de clôture/archivage invalide.' });
+    }
+
+    const now = new Date().toISOString();
+    const notes = body.closureNotes !== undefined ? body.closureNotes.trim().slice(0, 600) : undefined;
+
+    if (body.action === 'CLOSE') {
+      target.closedAt = target.closedAt || now;
+      target.closedByName = actor.name;
+      if (notes !== undefined) target.closureNotes = notes || undefined;
+      closeOrArchiveTriPartyChannelsForDossier('EVENT', target.id, 'CLOTURE', actor.name);
+    } else if (body.action === 'ARCHIVE' || body.action === 'CLOSE_AND_ARCHIVE') {
+      target.closedAt = target.closedAt || now;
+      target.closedByName = target.closedByName || actor.name;
+      target.isArchived = true;
+      target.archivedAt = now;
+      target.archivedByName = actor.name;
+      if (notes !== undefined) target.closureNotes = notes || undefined;
+      closeOrArchiveTriPartyChannelsForDossier('EVENT', target.id, 'ARCHIVE', actor.name);
+    } else if (body.action === 'UNARCHIVE') {
+      target.isArchived = false;
+      target.archivedAt = undefined;
+      target.archivedByName = undefined;
+      closeOrArchiveTriPartyChannelsForDossier(
+        'EVENT',
+        target.id,
+        target.closedAt ? 'CLOTURE' : 'ACTIF',
+        actor.name,
+      );
+    }
+
+    target.updatedAt = now;
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: `ORGANIZER_REQUEST_${body.action}`,
+      target: target.id,
+      details: `Dossier prestation « ${target.offerTitle} » (${body.action})${target.closureNotes ? ` — ${target.closureNotes}` : ''}.`,
+      severity: 'INFO',
+    });
+
+    deps.onClientOrderUpdated?.(target.clientEmail, target.clientCompany, 'provider_stage:updated');
+    scheduleServerSave();
     return res.json({ request: target, ...buildOverview(actor) });
   });
 

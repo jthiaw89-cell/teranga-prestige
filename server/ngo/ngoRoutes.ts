@@ -39,12 +39,7 @@ import { getCahierCollections, pushPlatformNotification } from '../cahierModules
 import { store, type IntranetUser } from '../db.js';
 import { registerModulePersistence } from '../persistence.js';
 import {
-  buildDemoNgoTenant,
-  buildDemoNgoTheme,
-  buildDemoNgoUsers,
   createInitialNgoState,
-  NGO_DEMO_ORG_ID,
-  NGO_DEMO_ORG_NAME,
   type NgoStateStore,
 } from './ngoSeed.js';
 
@@ -179,49 +174,8 @@ export function getNgoProjectsForOrg(orgId: string): NgoProject[] {
   return ngoState.projects.filter((p) => p.organizationId === orgId);
 }
 
-export function ensureNgoCoreSeed(bridge?: NgoBridgeHelpers): void {
-  const demoUsers = buildDemoNgoUsers();
-  for (const du of demoUsers) {
-    if (!store.intranetUsers.some((u) => u.id === du.id || u.email.toLowerCase() === du.email.toLowerCase())) {
-      store.intranetUsers.push(du);
-    }
-  }
-
-  // Ensure demo NGO Intranet channel exists
-  if (!store.intranetChannels.some((c) => c.organizationId === NGO_DEMO_ORG_ID)) {
-    const memberIds = store.intranetUsers
-      .filter((u) => u.organizationId === NGO_DEMO_ORG_ID && u.ngoRole !== 'NGO_DONOR' && u.ngoRole !== 'NGO_PARTNER')
-      .map((u) => u.id);
-    store.intranetChannels.push({
-      id: 'ch-ngo-general',
-      organizationId: NGO_DEMO_ORG_ID,
-      name: 'Coordination Pays Sénégal',
-      slug: 'coordination-pays-senegal',
-      description: 'Coordination opérations, terrain et bailleurs ONG Teranga Solidarité',
-      isPrivate: false,
-      memberIds,
-    });
-  }
-
-  // Backfill NGO state if snapshot came from pre-NGO build
-  if (ngoState.projects.length === 0 || ngoState.beneficiaries.length === 0) {
-    const fresh = createInitialNgoState();
-    (Object.keys(fresh) as Array<keyof NgoStateStore>).forEach((k) => {
-      const currentArr = ngoState[k] as unknown[];
-      if (currentArr.length === 0) {
-        currentArr.push(...(fresh[k] as unknown[]));
-      }
-    });
-  }
-
-  if (bridge) {
-    if (!bridge.tenantsList.some((t) => t.id === NGO_DEMO_ORG_ID)) {
-      bridge.tenantsList.push(buildDemoNgoTenant());
-    }
-    if (!bridge.orgThemes.has(NGO_DEMO_ORG_ID)) {
-      bridge.orgThemes.set(NGO_DEMO_ORG_ID, buildDemoNgoTheme());
-    }
-  }
+export function ensureNgoCoreSeed(_bridge?: NgoBridgeHelpers): void {
+  // Production mode: aucun compte ou donnée de démonstration ONG n'est injecté au démarrage.
 }
 
 export function evaluateNgoTriggers(orgId: string): void {
@@ -1775,8 +1729,12 @@ export function registerNgoModule(app: Express, deps: RegisterNgoDeps): void {
 
   // Public Donation Campaigns & Wave/OM/Card Checkout (unauthenticated public Vitrine routes)
   app.get('/v1/ngo/public/campaigns', (_req: Request, res: Response) => {
+    const firstOrgId = ngoState.donationCampaigns[0]?.organizationId;
+    const orgName =
+      store.intranetUsers.find((u) => !firstOrgId || u.organizationId === firstOrgId)?.organizationName ||
+      'Portail ONG';
     return res.json({
-      organizationName: NGO_DEMO_ORG_NAME,
+      organizationName: orgName,
       campaigns: ngoState.donationCampaigns.filter((c) => c.status === 'ACTIVE'),
       recentDonations: ngoState.donations.slice(0, 8).map((d) => ({
         id: d.id,
@@ -2124,3 +2082,8 @@ export function registerNgoModule(app: Express, deps: RegisterNgoDeps): void {
     },
   });
 }
+
+export function getNgoState() {
+  return ngoState;
+}
+

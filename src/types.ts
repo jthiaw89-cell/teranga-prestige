@@ -119,6 +119,10 @@ export interface CommercialDocument {
   lines: DocumentLine[];
   payments: DocumentPayment[];
   notes: string;
+  clientAccessSentAt?: string;
+  clientAccessSentByName?: string;
+  clientPortalLogin?: string;
+  linkedSourceKey?: string;
 }
 
 export interface EventRecord {
@@ -131,7 +135,12 @@ export interface EventRecord {
   capacity: number;
   registered: number;
   budgetFcfa: number;
-  status: 'PLANIFIE' | 'EN_COURS' | 'TERMINE';
+  status: 'PLANIFIE' | 'EN_COURS' | 'TERMINE' | 'CLOTURE' | 'ARCHIVE';
+  closedAt?: string;
+  closedByName?: string;
+  closureNotes?: string;
+  archivedAt?: string;
+  archivedByName?: string;
 }
 
 export type TrainingRegistrationStatus = 'OUVERTE' | 'DERNIERES_PLACES' | 'COMPLET';
@@ -167,6 +176,7 @@ export interface LearnerCourseCertificate {
   certificateNumber: string;
   issuedAt: string;
   mention: string;
+  issuedBy?: string;
 }
 
 export interface LearnerCourseSection {
@@ -213,6 +223,7 @@ export interface LearnerCourse {
   durationHours: number;
   lessons: LearnerLesson[];
   certificate?: LearnerCourseCertificate;
+  attendanceStatus?: 'INSCRIT' | 'PRESENT' | 'EN_LIGNE_ACTIF' | 'ABSENT' | 'CERTIFIE';
   description?: string;
   coverImage?: string;
   rating?: number;
@@ -281,6 +292,12 @@ export interface InstructorCourse {
   chapters: InstructorChapter[];
   images: string[];
   promoBadge?: string;
+  targetAudience?: string;
+  referenceUrl?: string;
+  referenceLabel?: string;
+  referenceSummary?: string;
+  referencePhotoUrl?: string;
+  ctaLabel?: string;
   status: CourseStatus;
   submittedAt?: string;
   validatedAt?: string;
@@ -314,6 +331,54 @@ export interface InstructorEnrollment {
   enrolledAt: string;
 }
 
+export type InstructorModuleReportStatus =
+  | 'BROUILLON'
+  | 'FINALISE'
+  | 'SOUMIS_RESPONSABLE';
+
+export interface InstructorModuleReportActionItem {
+  id: string;
+  label: string;
+  owner: string;
+  dueDate: string;
+  done: boolean;
+}
+
+export interface InstructorModuleReport {
+  id: string;
+  reference: string;
+  instructorId: string;
+  instructorName: string;
+  courseId: string;
+  courseTitle: string;
+  moduleId: string;
+  moduleTitle: string;
+  moduleOrder: number;
+  sessionId?: string;
+  sessionCohortName?: string;
+  clientOrCohortLabel?: string;
+  title: string;
+  moduleEndDate: string;
+  modality: TrainingModality;
+  durationDeliveredHours: number;
+  enrolledCount: number;
+  presentCount: number;
+  completionRatePct: number;
+  averageEvaluationPct: number;
+  pedagogicalSummary: string;
+  acquiredSkillsAndStrengths: string;
+  difficultiesAndBlockers: string;
+  assessmentsAndExercises: string;
+  recommendationsNextModule: string;
+  actionItems: InstructorModuleReportActionItem[];
+  status: InstructorModuleReportStatus;
+  completenessPct: number;
+  submittedToManagerAt?: string;
+  managerFeedback?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ProviderOfferStatus =
   | 'PUBLISHED'
   | 'PENDING_VALIDATION'
@@ -327,6 +392,7 @@ export type ProviderRequestStage =
   | 'DEVIS_ENVOYE'
   | 'DEVIS_FINAL_CLIENT'
   | 'COMMANDE_CONFIRMEE'
+  | 'EN_COURS'
   | 'FACTURE_EMISE'
   | 'PAYEE'
   | 'REFUSEE';
@@ -382,6 +448,18 @@ export interface ProviderScheduleStep {
   checkpoint: string;
 }
 
+export interface ConfirmationEmailDispatch {
+  id: string;
+  toEmail: string;
+  subject: string;
+  body: string;
+  depositLink: string;
+  depositAmountFcfa: number;
+  sentAt: string;
+  sentByName: string;
+  deliveryStatus: 'ENVOYE_SMTP' | 'ENVOYE_PLATEFORME';
+}
+
 export interface ProviderServiceRequest {
   id: string;
   requestReference?: string;
@@ -402,6 +480,14 @@ export interface ProviderServiceRequest {
   guestCount: number;
   notes: string;
   stage: ProviderRequestStage;
+  clientConfirmedAt?: string;
+  clientConfirmationMessage?: string;
+  clientConfirmedByName?: string;
+  depositPaymentToken?: string;
+  confirmationEmailsSent?: ConfirmationEmailDispatch[];
+  clientConfirmationReply?: string;
+  clientReplyAt?: string;
+  clientReplyEmail?: string;
   forwardedToProviderAt?: string;
   forwardedByName?: string;
   organizerInstruction?: string;
@@ -412,11 +498,29 @@ export interface ProviderServiceRequest {
   providerTotalFcfa?: number;
   commissionRatePercent?: number;
   commissionAmountFcfa?: number;
+  taxRatePercent?: number;
+  taxAmountFcfa?: number;
+  extraFeesFcfa?: number;
+  extraFeesLabel?: string;
   finalClientTotalFcfa?: number;
   finalQuoteNumber?: string;
   finalQuoteSentAt?: string;
   finalQuoteSentByName?: string;
   finalQuoteNotes?: string;
+  depositRequiredFcfa?: number;
+  depositPaidFcfa?: number;
+  depositPaidAt?: string;
+  depositPaymentRef?: string;
+  clientAccessSentAt?: string;
+  clientAccessSentByName?: string;
+  clientPortalLogin?: string;
+  triPartyChannelId?: string;
+  closedAt?: string;
+  closedByName?: string;
+  closureNotes?: string;
+  isArchived?: boolean;
+  archivedAt?: string;
+  archivedByName?: string;
   quoteItems?: ProviderQuoteLineItem[];
   schedulePlan?: ProviderScheduleStep[];
   createdAt: string;
@@ -434,12 +538,67 @@ export interface ProviderProfile {
   companyLogoUrl?: string;
 }
 
+export type ProviderBudgetCategory =
+  | 'MATERIEL'
+  | 'ACHATS_FOURNITURES'
+  | 'MAIN_OEUVRE'
+  | 'TRANSPORT_LOGISTIQUE'
+  | 'SOUS_TRAITANCE'
+  | 'COMMUNICATION_DIVERS';
+
+export type ProviderBudgetEntryType = 'ACHAT' | 'DEPENSE' | 'LOCATION' | 'MAIN_OEUVRE';
+
+export type ProviderBudgetPaymentMethod =
+  | 'WAVE_OM'
+  | 'VIREMENT'
+  | 'ESPECES'
+  | 'CHEQUE'
+  | 'CARTE';
+
+export type ProviderBudgetExpenseStatus = 'PREVU' | 'ENGAGE' | 'PARTIEL' | 'PAYE';
+
+export interface ProviderBudgetEnvelope {
+  id: string;
+  providerId: string;
+  requestId?: string;
+  title: string;
+  allocatedBudgetFcfa: number;
+  targetMarginPercent: number;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderBudgetExpense {
+  id: string;
+  providerId: string;
+  envelopeId?: string;
+  requestId?: string;
+  date: string;
+  type: ProviderBudgetEntryType;
+  category: ProviderBudgetCategory;
+  label: string;
+  supplierName: string;
+  quantity: number;
+  unitCostFcfa: number;
+  plannedFcfa: number;
+  committedFcfa: number;
+  paidFcfa: number;
+  paymentMethod: ProviderBudgetPaymentMethod;
+  receiptRef?: string;
+  status: ProviderBudgetExpenseStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type AuthSpace =
   | 'intranet'
   | 'accounting'
   | 'learner'
   | 'instructor'
   | 'provider'
+  | 'client'
   | 'superadmin';
 
 export type UserAccountStatus = 'ACTIVE' | 'SUSPENDED';
@@ -484,6 +643,8 @@ export interface AuthSessionSummary {
   subtitle?: string;
   avatarUrl?: string;
   companyLogoUrl?: string;
+  accessMode?: 'ROLE_DEFAULT' | 'CUSTOM';
+  customAllowedSections?: string[];
 }
 
 export interface AccountDirectoryEntry {
@@ -930,9 +1091,9 @@ export interface AttendanceEntry {
   checkInTime: string;
   checkOutTime?: string;
   site: string;
-  mode: 'DECLARATIF' | 'QR_SITE' | 'BADGEUSE';
+  mode: 'DECLARATIF' | 'QR_SITE' | 'BADGEUSE' | 'PLANNING_RH';
   overtimeHours: number;
-  status: 'PRESENT' | 'RETARD' | 'ABSENCE_JUSTIFIEE' | 'TELETRAVAIL';
+  status: 'PRESENT' | 'RETARD' | 'ABSENCE_JUSTIFIEE' | 'ABSENCE_INJUSTIFIEE' | 'TELETRAVAIL';
   note?: string;
   qrCheckpointId?: string;
   qrCheckpointCode?: string;
@@ -1351,6 +1512,11 @@ export interface NotificationPreferences {
   quietHoursEnabled: boolean;
   quietStart: string;
   quietEnd: string;
+  notifyHrLeaves?: boolean;
+  notifyWorkflows?: boolean;
+  notifyContracts?: boolean;
+  notifyMissions?: boolean;
+  notifyChatMentions?: boolean;
 }
 
 export interface NotificationsOverviewPayload {
@@ -1384,21 +1550,112 @@ export interface OrgSite {
   agentCount: number;
 }
 
+export type OrgSurfacePreset = 'ivory' | 'slate' | 'pure' | 'sand';
+export type OrgBorderRadiusPreset = 'sharp' | 'balanced' | 'rounded';
+
+export type DocumentLayoutTemplateId =
+  | 'prestige_geometric'
+  | 'modern_clean'
+  | 'executive_classic'
+  | 'minimal_stripe';
+
+export type DocumentColorCategory = 'INVOICE' | 'QUOTE' | 'ORDER' | 'REPORT';
+
+export interface DocumentCategoryColorScheme {
+  headerColor?: string;
+  accentColor?: string;
+  tableHeaderColor?: string;
+  textColor?: string;
+  surfaceTintColor?: string;
+}
+
+export interface EnterpriseDocumentBrandingConfig {
+  templateId: DocumentLayoutTemplateId;
+  useCompanyIdentityOnly: boolean;
+  showLogoOnDocuments: boolean;
+  showDecorativeShapes: boolean;
+  showStampBlock: boolean;
+  logoDataUrl?: string;
+  stampImageUrl?: string;
+  companyDisplayName?: string;
+  legalEntityName?: string;
+  legalForm?: string;
+  capitalSocial?: string;
+  rccm?: string;
+  ninea?: string;
+  headquartersAddress?: string;
+  cityCountry?: string;
+  phone?: string;
+  email?: string;
+  website?: string;
+  headerColor?: string;
+  accentColor?: string;
+  tableHeaderColor?: string;
+  textColor?: string;
+  surfaceTintColor?: string;
+  usePerDocumentColors?: boolean;
+  perDocumentColors?: {
+    invoice?: DocumentCategoryColorScheme;
+    quote?: DocumentCategoryColorScheme;
+    order?: DocumentCategoryColorScheme;
+    report?: DocumentCategoryColorScheme;
+  };
+  bankName?: string;
+  bankIban?: string;
+  mobileMoneyInfo?: string;
+  invoicePrefix?: string;
+  quotePrefix?: string;
+  invoicePaymentTerms?: string;
+  quotePaymentTerms?: string;
+  quoteValidityLabel?: string;
+  invoiceHeaderNote?: string;
+  quoteHeaderNote?: string;
+  reportHeaderLabel?: string;
+  reportFooterText?: string;
+  documentFooterText?: string;
+  thankYouText?: string;
+  signatureCaption?: string;
+  updatedAt?: string;
+}
+
 export interface OrgThemeConfig {
   organizationId: string;
   organizationType?: OrganizationType;
   displayName: string;
+  brandSubtitle?: string;
   logoUrl?: string;
+  faviconUrl?: string;
   primaryColor: string;
   accentColor: string;
+  secondaryColor?: string;
+  cardBorderColor?: string;
+  surfacePreset?: OrgSurfacePreset;
+  borderRadiusPreset?: OrgBorderRadiusPreset;
+  defaultThemeMode?: 'light' | 'dark' | 'system';
+  useWhiteLabelColors?: boolean;
+  customDomain?: string;
+  domainVerified?: boolean;
+  supportEmail?: string;
+  supportPhone?: string;
+  legalEntityName?: string;
+  rccmNinea?: string;
+  headquartersAddress?: string;
+  pdfFooterText?: string;
+  hidePlatformWatermark?: boolean;
+  loginHeadline?: string;
+  loginSubtitle?: string;
+  emailSenderName?: string;
+  emailReplyTo?: string;
   memberLabel: 'Collaborateur' | 'Agent';
   unitLabel: 'Direction' | 'Département';
   ngoTerminology?: NgoTerminologyConfig;
+  documentTemplates?: EnterpriseDocumentBrandingConfig;
   locale: 'fr-SN' | 'en-US';
   timezone: string;
   onboardingCompleted: boolean;
   onboardingStep: number;
   enabledModules: string[];
+  updatedAt?: string;
 }
 
 export interface OrgApiToken {
@@ -1782,12 +2039,21 @@ export interface TrainingQuoteLineItem {
   totalFcfa: number;
 }
 
+export interface ChatFileAttachment {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+}
+
 export interface TrainingRequestMessage {
   id: string;
   senderId: string;
   senderName: string;
   senderRole: string;
   content: string;
+  attachments?: ChatFileAttachment[];
   createdAt: string;
 }
 
@@ -1814,6 +2080,8 @@ export interface TrainingRequestRecord {
   requesterName: string;
   requesterEmail: string;
   requesterPhone?: string;
+  supportType?: string;
+  functionRole?: string;
   requesterSpace: AuthSpace;
   organizationName: string;
   modality: TrainingModality;
@@ -1829,11 +2097,37 @@ export interface TrainingRequestRecord {
   trainerTotalFcfa?: number;
   commissionRatePercent?: number;
   commissionAmountFcfa?: number;
+  taxRatePercent?: number;
+  taxAmountFcfa?: number;
+  extraFeesFcfa?: number;
+  extraFeesLabel?: string;
   finalClientTotalFcfa?: number;
   finalQuoteNumber?: string;
   finalQuoteSentAt?: string;
   finalQuoteSentByName?: string;
   finalQuoteNotes?: string;
+  depositRequiredFcfa?: number;
+  depositPaidFcfa?: number;
+  depositPaidAt?: string;
+  depositPaymentRef?: string;
+  clientAccessSentAt?: string;
+  clientAccessSentByName?: string;
+  clientPortalLogin?: string;
+  triPartyChannelId?: string;
+  closedAt?: string;
+  closedByName?: string;
+  closureNotes?: string;
+  isArchived?: boolean;
+  archivedAt?: string;
+  archivedByName?: string;
+  clientConfirmedAt?: string;
+  clientConfirmationMessage?: string;
+  clientConfirmedByName?: string;
+  depositPaymentToken?: string;
+  confirmationEmailsSent?: ConfirmationEmailDispatch[];
+  clientConfirmationReply?: string;
+  clientReplyAt?: string;
+  clientReplyEmail?: string;
   forwardedToInstructorAt?: string;
   forwardedByName?: string;
   managerInstruction?: string;
@@ -2006,6 +2300,116 @@ export interface WorkReportsOverviewPayload {
   };
 }
 
+// 11b. Rédacteur de Procès-Verbaux (PV) — Bureau Numérique
+export type PvType =
+  | 'PV_REUNION'
+  | 'PV_ASSEMBLEE'
+  | 'PV_RECEPTION'
+  | 'PV_CONSTAT'
+  | 'PV_PASSATION';
+
+export type PvStatus = 'BROUILLON' | 'EN_LECTURE' | 'VALIDE_SIGNE' | 'ARCHIVE';
+
+export type PvPresenceStatus = 'PRESENT' | 'VISIO' | 'EXCUSE' | 'ABSENT';
+
+export interface PvParticipant {
+  id: string;
+  name: string;
+  roleOrTitle: string;
+  organization?: string;
+  presence: PvPresenceStatus;
+  signed: boolean;
+}
+
+export interface PvAgendaDecisionItem {
+  id: string;
+  topic: string;
+  discussionSummary: string;
+  decisionAdopted: string;
+  voteResult?: string;
+}
+
+export interface PvActionFollowUp {
+  id: string;
+  action: string;
+  ownerName: string;
+  dueDate: string;
+  priority: 'NORMALE' | 'HAUTE' | 'URGENTE';
+  done: boolean;
+}
+
+export interface PvHistoryStep {
+  id: string;
+  label: string;
+  actorName: string;
+  timestamp: string;
+  note?: string;
+}
+
+export interface PvTemplate {
+  id: string;
+  code: string;
+  type: PvType;
+  title: string;
+  description: string;
+  defaultOpening: string;
+  defaultClosing: string;
+  suggestedAgenda: Array<{ topic: string; prompt: string }>;
+}
+
+export interface PvRecord {
+  id: string;
+  reference: string;
+  type: PvType;
+  status: PvStatus;
+  title: string;
+  organizationId: string;
+  department: string;
+  authorUserId: string;
+  authorName: string;
+  authorJobTitle: string;
+  chairpersonName: string;
+  secretaryName: string;
+  sessionDate: string;
+  startTime: string;
+  endTime: string;
+  location: string;
+  quorumReached: boolean;
+  participants: PvParticipant[];
+  openingStatement: string;
+  agendaItems: PvAgendaDecisionItem[];
+  resolutionsSummary: string;
+  actionItems: PvActionFollowUp[];
+  attachmentsNote?: string;
+  completenessPct: number;
+  wordCount: number;
+  validatedByName?: string;
+  validatedAt?: string;
+  history: PvHistoryStep[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PvOverviewPayload {
+  records: PvRecord[];
+  templates: PvTemplate[];
+  directoryUsers: Array<{
+    userId: string;
+    name: string;
+    jobTitle: string;
+    department: string;
+  }>;
+  canValidate: boolean;
+  actorRoleGroup: 'DIRECTION' | 'MANAGER' | 'EMPLOYEE';
+  stats: {
+    total: number;
+    drafts: number;
+    inReview: number;
+    validated: number;
+    openActions: number;
+  };
+}
+
 // 12. Module Communication & Collaboration Teams (Messagerie, Visio, Partage & Coédition)
 export type TeamsConversationKind =
   | 'CHANNEL'
@@ -2070,6 +2474,7 @@ export interface TeamsMessageRecord {
   replyToId?: string;
   replyToPreview?: string;
   attachment?: TeamsMessageAttachment;
+  attachments?: ChatFileAttachment[];
   linkedDocId?: string;
   linkedDocTitle?: string;
   reactions: TeamsMessageReaction[];
@@ -2078,6 +2483,26 @@ export interface TeamsMessageRecord {
 
 export type TeamsMeetingMode = 'AUDIO' | 'VIDEO' | 'COURS_DISTANT' | 'REUNION_PROJET';
 export type TeamsMeetingStatus = 'PLANIFIEE' | 'EN_COURS' | 'TERMINEE';
+
+export interface TeamsParticipantCallMediaState {
+  micEnabled: boolean;
+  camEnabled: boolean;
+  screenEnabled: boolean;
+  audioOnly?: boolean;
+  joinedAt: string;
+}
+
+export interface TeamsIncomingCallNotification {
+  meetingId: string;
+  conversationId: string;
+  conversationName: string;
+  title: string;
+  mode: TeamsMeetingMode;
+  callerUserId: string;
+  callerName: string;
+  callerAvatarUrl?: string;
+  startedAt: string;
+}
 
 export interface TeamsMeetingRecording {
   id: string;
@@ -2106,6 +2531,8 @@ export interface TeamsMeetingRecord {
   endedAt?: string;
   activeParticipantIds: string[];
   activeParticipantNames: string[];
+  participantStates?: Record<string, TeamsParticipantCallMediaState>;
+  declinedUserIds?: string[];
   screenSharingUserId?: string;
   screenSharingUserName?: string;
   isRecording: boolean;
@@ -2423,6 +2850,7 @@ export interface ProviderChatMessage {
   senderAvatarUrl?: string;
   content: string;
   quoteRef?: ProviderChatQuoteRef;
+  attachments?: ChatFileAttachment[];
   readByUserIds: string[];
   createdAt: string;
 }
@@ -2535,6 +2963,8 @@ export interface OrganizerPortalOverviewPayload {
     vitrineRequestsToDispatchCount?: number;
     confirmedOrdersCount: number;
     checklistProgressPct: number;
+    closedEventsCount?: number;
+    archivedEventsCount?: number;
   };
 }
 
@@ -2576,6 +3006,7 @@ export interface InstructorChatMessage {
   senderAvatarUrl?: string;
   content: string;
   dossierRef?: InstructorChatDossierRef;
+  attachments?: ChatFileAttachment[];
   readByUserIds: string[];
   createdAt: string;
 }
@@ -2625,6 +3056,7 @@ export interface TrainingSessionAttendee {
   signedAt?: string;
   certificateCode?: string;
   issuedAt?: string;
+  issuedByName?: string;
 }
 
 export interface TrainingAnnualPlanItem {
@@ -2664,6 +3096,13 @@ export interface TrainingManagerSessionItem extends TrainingProgram {
   description?: string;
   locationOrPlatform: string;
   registrationStatus: TrainingRegistrationStatus;
+  courseStatus?: CourseStatus;
+  lifecycleStatus?: 'PLANIFIEE' | 'EN_COURS' | 'CLOTUREE' | 'ARCHIVEE';
+  closedAt?: string;
+  closedByName?: string;
+  closureNotes?: string;
+  archivedAt?: string;
+  archivedByName?: string;
   attendees: TrainingSessionAttendee[];
   signedCount: number;
   certificatesIssuedCount: number;
@@ -2701,6 +3140,8 @@ export interface TrainingManagerOverviewPayload {
     expiringHabilitationsCount: number;
     pendingValidationCoursesCount: number;
     vitrineRequestsToDispatchCount: number;
+    closedSessionsCount?: number;
+    archivedSessionsCount?: number;
   };
 }
 
@@ -2784,7 +3225,7 @@ export interface PublicShowcaseOverviewPayload {
     venue: string;
     capacity: number;
     registered: number;
-    status: 'PLANIFIE' | 'EN_COURS' | 'TERMINE';
+    status: 'PLANIFIE' | 'EN_COURS' | 'TERMINE' | 'CLOTURE' | 'ARCHIVE';
   }>;
   providerServices: ProviderServiceOffer[];
   featuredProviders: PublicShowcaseProviderCard[];
@@ -3726,6 +4167,807 @@ export interface NgoOverviewPayload {
   };
 }
 
+// =========================================================================
+// PORTAIL CLIENT — DEVIS, BONS DE COMMANDE, LIVRAISONS, FACTURES & SUIVI
+// =========================================================================
+
+export interface ClientPortalAccessDispatch {
+  id: string;
+  clientId: string;
+  clientName: string;
+  companyName: string;
+  email: string;
+  portalUrl: string;
+  generatedPassword?: string;
+  manualPassword?: string;
+  createdManually?: boolean;
+  passwordWasGenerated: boolean;
+  quoteNumber: string;
+  requestRef: string;
+  offerTitle: string;
+  amountFcfa: number;
+  sentByName: string;
+  sourceType: 'EVENT' | 'TRAINING' | 'CRM_QUOTE';
+  sourceId: string;
+  sentAt: string;
+}
+
+export interface ClientOrderTimelineStep {
+  key: string;
+  label: string;
+  description: string;
+  status: 'DONE' | 'CURRENT' | 'UPCOMING';
+  timestamp?: string;
+  actorName?: string;
+}
+
+export interface ClientDossierMessage {
+  id: string;
+  senderName: string;
+  senderRole: string;
+  content: string;
+  attachments?: ChatFileAttachment[];
+  createdAt: string;
+}
+
+export interface ClientQuoteDocument {
+  quoteNumber: string;
+  sourceType: 'EVENT' | 'TRAINING' | 'CRM';
+  status: 'SENT' | 'ACCEPTED' | 'DECLINED' | 'REVISION_REQUESTED' | 'CONVERTED';
+  issuedAt: string;
+  validUntil?: string;
+  notes?: string;
+  items: Array<{
+    id: string;
+    label: string;
+    details?: string;
+    quantity: number;
+    unitPriceFcfa: number;
+    vatRate: number;
+    totalFcfa: number;
+  }>;
+  totalHtFcfa: number;
+  totalTvaFcfa: number;
+  taxRatePercent?: number;
+  extraFeesFcfa?: number;
+  extraFeesLabel?: string;
+  totalTtcFcfa: number;
+}
+
+export interface ClientOrderDocument {
+  id: string;
+  number: string;
+  date: string;
+  status: 'CONFIRMED' | 'IN_PROGRESS' | 'READY_FOR_DELIVERY' | 'DELIVERED';
+  lines: Array<{
+    id: string;
+    label: string;
+    quantity: number;
+    deliveredQuantity: number;
+    unitPrice: number;
+    vatRate: number;
+  }>;
+  totalTtcFcfa: number;
+  notes?: string;
+}
+
+export interface ClientDeliveryDocument {
+  id: string;
+  number: string;
+  date: string;
+  status: 'PARTIAL' | 'DELIVERED' | 'CONFIRMED_BY_CLIENT' | 'ISSUE_REPORTED';
+  lines: Array<{
+    id: string;
+    label: string;
+    quantity: number;
+    deliveredQuantity: number;
+  }>;
+  confirmedAt?: string;
+  confirmedByName?: string;
+  clientFeedback?: string;
+  notes?: string;
+}
+
+export interface ClientInvoicePaymentRecord {
+  id: string;
+  date: string;
+  amount: number;
+  method: 'ESPECES' | 'VIREMENT' | 'MOBILE_MONEY' | 'CHEQUE';
+  reference: string;
+}
+
+export interface ClientInvoiceDocument {
+  id: string;
+  number: string;
+  date: string;
+  dueDate?: string;
+  status: 'UNPAID' | 'PARTIAL' | 'PAID';
+  lines: Array<{
+    id: string;
+    label: string;
+    quantity: number;
+    unitPrice: number;
+    vatRate: number;
+  }>;
+  payments: ClientInvoicePaymentRecord[];
+  totalHtFcfa: number;
+  totalTvaFcfa: number;
+  totalTtcFcfa: number;
+  totalPaidFcfa: number;
+  remainingFcfa: number;
+  notes?: string;
+}
+
+export interface ClientDossier {
+  id: string;
+  sourceKind: 'EVENT' | 'TRAINING' | 'CRM';
+  sourceId: string;
+  reference: string;
+  title: string;
+  category: string;
+  clientName: string;
+  clientCompany: string;
+  clientEmail: string;
+  clientPhone?: string;
+  stage: string;
+  stageLabel: string;
+  createdAt: string;
+  updatedAt: string;
+  scheduledDate?: string;
+  location?: string;
+  managerName?: string;
+  amountTtcFcfa: number;
+  depositRequiredFcfa?: number;
+  depositPaidFcfa?: number;
+  depositPaidAt?: string;
+  isDepositPaid?: boolean;
+  triPartyChannelId?: string;
+  quote?: ClientQuoteDocument;
+  purchaseOrder?: ClientOrderDocument;
+  deliveryNote?: ClientDeliveryDocument;
+  invoices: ClientInvoiceDocument[];
+  timeline: ClientOrderTimelineStep[];
+  messages: ClientDossierMessage[];
+}
+
+export interface TriPartyChannelMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderSpace: AuthSpace;
+  senderRoleLabel: string;
+  senderAvatarUrl?: string;
+  content: string;
+  attachments?: ChatFileAttachment[];
+  createdAt: string;
+}
+
+export interface TriPartyChannelRecord {
+  id: string;
+  sourceKind: 'EVENT' | 'TRAINING';
+  sourceId: string;
+  reference: string;
+  title: string;
+  status?: 'ACTIF' | 'CLOTURE' | 'ARCHIVE';
+  notes?: string;
+  closedAt?: string;
+  closedByName?: string;
+  depositRequiredFcfa: number;
+  depositPaidFcfa: number;
+  depositPaidAt?: string;
+  clientParticipant: {
+    id?: string;
+    name: string;
+    email: string;
+    company: string;
+    avatarUrl?: string;
+  };
+  managerParticipant: {
+    id: string;
+    name: string;
+    email: string;
+    roleTitle: string;
+    avatarUrl?: string;
+  };
+  partnerParticipant: {
+    kind: 'PROVIDER' | 'INSTRUCTOR';
+    id: string;
+    name: string;
+    email?: string;
+    company?: string;
+    avatarUrl?: string;
+  };
+  messages: TriPartyChannelMessage[];
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientPortalNotification {
+  id: string;
+  title: string;
+  message: string;
+  portalUrl?: string;
+  quoteNumber?: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface ClientPortalOverviewPayload {
+  client: {
+    id: string;
+    name: string;
+    email: string;
+    companyName: string;
+    phone?: string;
+    createdAt: string;
+    lastLoginAt?: string;
+    hasCustomPassword?: boolean;
+  };
+  kpis: {
+    totalDossiers: number;
+    pendingQuotesCount: number;
+    activeOrdersCount: number;
+    deliveriesToConfirmCount: number;
+    unpaidInvoicesCount: number;
+    paidInvoicesCount: number;
+    unpaidTotalFcfa: number;
+    paidTotalFcfa: number;
+  };
+  dossiers: ClientDossier[];
+  invoices: Array<
+    ClientInvoiceDocument & {
+      dossierId: string;
+      dossierTitle: string;
+      dossierRef: string;
+    }
+  >;
+  notifications: ClientPortalNotification[];
+  accessDispatches: ClientPortalAccessDispatch[];
+}
+
+// ============================================================================
+// BULLETINS DE PAIE CALCULÉS À PARTIR DU PLANNING DES POINTAGES
+// ============================================================================
+
+export type AttendanceScheduleDayStatus =
+  | 'PRESENT'
+  | 'TELETRAVAIL'
+  | 'RETARD'
+  | 'CONGE_PAYE'
+  | 'MISSION'
+  | 'FERIE'
+  | 'ABSENCE_JUSTIFIEE'
+  | 'ABSENCE_INJUSTIFIEE'
+  | 'NON_POINTE'
+  | 'WEEKEND'
+  | 'A_VENIR';
+
+export interface AttendanceScheduleDay {
+  date: string;
+  weekdayLabel: string;
+  dayOfMonth: number;
+  status: AttendanceScheduleDayStatus;
+  checkInTime?: string;
+  checkOutTime?: string;
+  workedHours: number;
+  overtimeHours: number;
+  lateMinutes: number;
+  site?: string;
+  mode?: AttendanceEntry['mode'];
+  sourceLabel?: string;
+  attendanceEntryId?: string;
+  note?: string;
+}
+
+export interface EmployeeAttendanceSummary {
+  userId: string;
+  employeeName: string;
+  matricule: string;
+  department: string;
+  jobTitle: string;
+  site: string;
+  workCycle: EmployeeRecord['workCycle'];
+  contractType: EmployeeRecord['contractType'];
+  avatarUrl?: string;
+  period: string;
+  scheduledWorkingDays: number;
+  scheduledHours: number;
+  presentDays: number;
+  teleworkDays: number;
+  lateDays: number;
+  totalLateMinutes: number;
+  paidLeaveDays: number;
+  holidayDays: number;
+  justifiedAbsenceDays: number;
+  unpaidAbsenceDays: number;
+  unclockedDays: number;
+  totalWorkedHours: number;
+  overtimeHours: number;
+  attendanceRatePct: number;
+  days: AttendanceScheduleDay[];
+}
+
+export interface PayslipLineItem {
+  code: string;
+  label: string;
+  category: 'GAIN' | 'INDEMNITE' | 'RETENUE_SALARIALE' | 'CHARGE_PATRONALE';
+  baseAmount?: number;
+  rateOrQty?: string;
+  amountFcfa: number;
+}
+
+export type PayslipStatus = 'BROUILLON' | 'VALIDE' | 'PAYE';
+
+export interface PayslipRecord {
+  id: string;
+  reference: string;
+  period: string;
+  periodLabel: string;
+  userId: string;
+  matricule: string;
+  employeeName: string;
+  employeeEmail: string;
+  employeeAvatarUrl?: string;
+  jobTitle: string;
+  department: string;
+  site: string;
+  organizationId: string;
+  contractType: EmployeeRecord['contractType'];
+  conventionCategory?: string;
+  workCycle: EmployeeRecord['workCycle'];
+  fiscalParts: number;
+  ipresNumber?: string;
+  cssNumber?: string;
+  ipmScheme?: string;
+  paymentMethod: EmployeePaymentMethod;
+  bankOrWalletRef?: string;
+  attendanceSummary: Omit<EmployeeAttendanceSummary, 'days'>;
+  dailyRateFcfa: number;
+  hourlyRateFcfa: number;
+  baseSalaryContractFcfa: number;
+  extraSalaryFcfa: number;
+  responsibilityAllowanceFcfa: number;
+  transportAllowanceFcfa: number;
+  bonusAdjustmentFcfa: number;
+  overtimePayFcfa: number;
+  absenceDeductionFcfa: number;
+  lateDeductionFcfa: number;
+  advanceDeductionFcfa: number;
+  taxableGrossFcfa: number;
+  totalGrossFcfa: number;
+  ipresEmployeeFcfa: number;
+  ipresCadreEmployeeFcfa: number;
+  ipmEmployeeFcfa: number;
+  trimfFcfa: number;
+  irFcfa: number;
+  totalEmployeeDeductionsFcfa: number;
+  employerChargesFcfa: number;
+  netPayableFcfa: number;
+  lines: PayslipLineItem[];
+  deductUnclockedDays: boolean;
+  applyLateDeduction: boolean;
+  status: PayslipStatus;
+  calculatedAt: string;
+  calculatedByName: string;
+  validatedAt?: string;
+  validatedByName?: string;
+  paidAt?: string;
+  gedDocumentId?: string;
+  accountingEntryId?: string;
+  notes?: string;
+}
+
+export interface PayrollOverviewPayload {
+  period: string;
+  periodLabel: string;
+  referenceDate: string;
+  canManagePayroll: boolean;
+  canEditAttendancePlanning: boolean;
+  deductUnclockedDays: boolean;
+  applyLateDeduction: boolean;
+  schedules: EmployeeAttendanceSummary[];
+  payslips: PayslipRecord[];
+  stats: {
+    employeesCount: number;
+    calculatedCount: number;
+    validatedCount: number;
+    paidCount: number;
+    totalGrossFcfa: number;
+    totalNetFcfa: number;
+    totalEmployerCostFcfa: number;
+    totalOvertimeHours: number;
+    totalUnpaidAbsenceDays: number;
+    avgAttendanceRatePct: number;
+  };
+}
+
+// 14. Rédacteur de Contrats & Conventions (OHADA / Droit sénégalais)
+export type ContractType =
+  | 'PRESTATION_SERVICE'
+  | 'TRAVAIL_CDI'
+  | 'TRAVAIL_CDD'
+  | 'PARTENARIAT'
+  | 'NDA_CONFIDENTIALITE'
+  | 'SOUS_TRAITANCE';
+
+export type ContractStatus =
+  | 'BROUILLON'
+  | 'EN_VALIDATION'
+  | 'SIGNE'
+  | 'ACTIF'
+  | 'EXPIRE'
+  | 'RESILIE';
+
+export type ContractRenewalMode = 'TACITE' | 'EXPRES' | 'NON_RENOUVELABLE';
+
+export interface ContractParty {
+  id: string;
+  role: 'PREMIERE_PARTIE' | 'DEUXIEME_PARTIE' | 'TEMOIN';
+  entityName: string;
+  legalForm?: string;
+  rccmNinea?: string;
+  representativeName: string;
+  representativeTitle?: string;
+  address?: string;
+  email?: string;
+  phone?: string;
+}
+
+export interface ContractClause {
+  id: string;
+  articleNumber: string;
+  title: string;
+  body: string;
+  mandatory?: boolean;
+}
+
+export interface ContractHistoryStep {
+  id: string;
+  label: string;
+  actorName: string;
+  timestamp: string;
+  note?: string;
+}
+
+export interface ContractTemplate {
+  id: string;
+  code: string;
+  type: ContractType;
+  title: string;
+  description: string;
+  legalBasis: string;
+  defaultDurationLabel: string;
+  defaultTerminationNoticeDays: number;
+  defaultJurisdiction: string;
+  defaultPreamble: string;
+  defaultClauses: Array<{
+    articleNumber: string;
+    title: string;
+    body: string;
+    mandatory?: boolean;
+  }>;
+}
+
+export interface ContractRecord {
+  id: string;
+  reference: string;
+  type: ContractType;
+  status: ContractStatus;
+  title: string;
+  objectSummary: string;
+  organizationId: string;
+  department: string;
+  authorUserId: string;
+  authorName: string;
+  parties: ContractParty[];
+  effectiveDate: string;
+  endDate?: string;
+  durationLabel: string;
+  renewalMode: ContractRenewalMode;
+  amountFcfa?: number;
+  currency: 'FCFA' | 'EUR' | 'USD';
+  paymentTerms: string;
+  governingLaw: string;
+  jurisdictionCity: string;
+  terminationNoticeDays: number;
+  preamble: string;
+  clauses: ContractClause[];
+  specialConditions?: string;
+  completenessPct: number;
+  wordCount: number;
+  validatedByName?: string;
+  validatedAt?: string;
+  signatureEnvelopeId?: string;
+  history: ContractHistoryStep[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContractDirectoryContact {
+  id: string;
+  source: 'CRM' | 'ANNUAIRE';
+  name: string;
+  organizationName: string;
+  roleOrType: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+}
+
+export interface ContractOverviewPayload {
+  records: ContractRecord[];
+  templates: ContractTemplate[];
+  directoryContacts: ContractDirectoryContact[];
+  canValidate: boolean;
+  actorRoleGroup: 'DIRECTION' | 'MANAGER' | 'EMPLOYEE';
+  stats: {
+    total: number;
+    drafts: number;
+    inReview: number;
+    activeOrSigned: number;
+    expiringSoon: number;
+    totalValueFcfa: number;
+  };
+}
+
+// 15. Module Paramètres Complet (Compte, Sécurité, Préférences, Notifications & Gestion des Accès)
+export type SettingsThemePreference = 'light' | 'dark' | 'system';
+export type SettingsAccentPreset =
+  | 'org_default'
+  | 'terracotta'
+  | 'cobalt'
+  | 'emerald'
+  | 'indigo'
+  | 'gold'
+  | 'custom';
+export type SettingsFontScale = 'small' | 'normal' | 'large';
+export type SettingsBorderRadiusStyle = 'sharp' | 'balanced' | 'rounded';
+export type SettingsCardBorderStyle = 'copper' | 'accent' | 'neutral' | 'subtle';
+export type SettingsDateFormat = 'DD/MM/YYYY' | 'YYYY-MM-DD' | 'DD MMM YYYY';
+export type SettingsCurrencyDisplay = 'FCFA' | 'XOF' | 'EUR' | 'USD';
+
+export interface UserSettingsPreferences {
+  userId: string;
+  locale: 'fr-SN' | 'en-US';
+  timezone: string;
+  themeMode: SettingsThemePreference;
+  compactDensity: boolean;
+  defaultLandingSection: string;
+  twoFactorEnabled: boolean;
+  loginAlertsEnabled: boolean;
+  sessionTimeoutMinutes: number;
+  hidePersonalPhone: boolean;
+  accentPreset?: SettingsAccentPreset;
+  customAccentHex?: string;
+  fontScale?: SettingsFontScale;
+  borderRadiusStyle?: SettingsBorderRadiusStyle;
+  cardBorderStyle?: SettingsCardBorderStyle;
+  sidebarCollapsedDefault?: boolean;
+  showWelcomeBanner?: boolean;
+  reducedMotion?: boolean;
+  highContrastText?: boolean;
+  dateFormat?: SettingsDateFormat;
+  currencyDisplay?: SettingsCurrencyDisplay;
+  weekStartsOn?: 'monday' | 'sunday';
+  keyboardShortcutsEnabled?: boolean;
+  soundAlertsEnabled?: boolean;
+  emailSignature?: string;
+  handwrittenSignatureUrl?: string;
+  defaultExportFormat?: 'PDF' | 'XLSX' | 'CSV';
+  autoSaveDraftsSeconds?: 0 | 15 | 30 | 60;
+  updatedAt: string;
+}
+
+export interface UserAccessOverride {
+  userId: string;
+  space: AuthSpace;
+  mode: 'ROLE_DEFAULT' | 'CUSTOM';
+  customSections: string[];
+  updatedAt: string;
+  updatedByName: string;
+}
+
+export interface ActiveSessionSummary {
+  sessionIdPrefix: string;
+  space: AuthSpace;
+  createdAt: string;
+  isCurrent: boolean;
+  label: string;
+}
+
+export interface SettingsAccessModuleItem {
+  id: string;
+  label: string;
+  group: string;
+  description: string;
+  isOrgModule?: boolean;
+}
+
+export interface SettingsUserAccountSummary {
+  userId: string;
+  space: AuthSpace;
+  name: string;
+  email: string;
+  phone?: string;
+  role: string;
+  ngoRole?: NgoRoleCode;
+  jobTitle?: string;
+  department?: string;
+  site?: string;
+  organizationId: string;
+  organizationName: string;
+  status: UserAccountStatus;
+  avatarUrl?: string;
+  lastLoginAt?: string;
+  activeSessionsCount: number;
+  accessMode: 'ROLE_DEFAULT' | 'CUSTOM';
+  customSections: string[];
+}
+
+export interface SettingsProfileSummary {
+  userId: string;
+  space: AuthSpace;
+  name: string;
+  email: string;
+  phone: string;
+  jobTitle: string;
+  department: string;
+  site: string;
+  role: string;
+  ngoRole?: NgoRoleCode;
+  organizationId: string;
+  organizationName: string;
+  organizationType?: OrganizationType;
+  avatarUrl?: string;
+  companyLogoUrl?: string;
+  status: UserAccountStatus;
+  lastLoginAt?: string;
+  createdAt?: string;
+  hasGoogleSsoLinked?: boolean;
+}
+
+export interface SettingsIntegrationSummary {
+  signatureApiConfigured: boolean;
+  signatureApiMode?: string;
+  activeApiTokensCount: number;
+  activeWebhooksCount: number;
+}
+
+export interface SettingsOverviewPayload {
+  profile: SettingsProfileSummary;
+  preferences: UserSettingsPreferences;
+  notificationPreferences: NotificationPreferences;
+  activeSessions: ActiveSessionSummary[];
+  effectiveAccessMode: 'ROLE_DEFAULT' | 'CUSTOM';
+  effectiveCustomSections: string[];
+  accessCatalog: SettingsAccessModuleItem[];
+  canManageAccess: boolean;
+  canManageOrgModules: boolean;
+  canManageWhiteLabel?: boolean;
+  whiteLabel?: OrgThemeConfig;
+  orgEnabledModules: string[];
+  orgUsers: SettingsUserAccountSummary[];
+  recentSecurityEvents: PlatformAuditLog[];
+  integrations: SettingsIntegrationSummary;
+}
+
+// ---------------------------------------------------------------------------
+// Module Déclarations Fiscales SYSCOHADA (DGID / E-Tax Sénégal & UEMOA)
+// ---------------------------------------------------------------------------
+
+export type TaxDeclarationType =
+  | 'TVA_MENSUELLE'
+  | 'VRS_SALAIRES'
+  | 'BRS_PRESTATAIRES'
+  | 'IS_IMF_ACOMPTE'
+  | 'LIASSE_FISCALE_SYSCOHADA';
+
+export type TaxDeclarationStatus = 'BROUILLON' | 'A_VALIDER' | 'DEPOSEE_DGID' | 'PAYEE';
+
+export type TaxRegimeCode = 'REEL_NORMAL' | 'REEL_SIMPLIFIE' | 'CGU';
+
+export type TaxPaymentMethod =
+  | 'VIREMENT_E_TAX'
+  | 'CHEQUE_TRESOR'
+  | 'MOBILE_MONEY_TRESOR'
+  | 'COMPENSATION_CREDIT';
+
+export interface TaxDeclarationLine {
+  id: string;
+  code: string;
+  label: string;
+  accountCodes: string;
+  baseAmountFcfa: number;
+  ratePct?: number;
+  taxAmountFcfa: number;
+  note?: string;
+}
+
+export interface TaxCalendarDeadline {
+  id: string;
+  type: TaxDeclarationType;
+  title: string;
+  period: string;
+  periodLabel: string;
+  dueDate: string;
+  status: 'A_VENIR' | 'ECHEANCE_PROCHE' | 'EN_RETARD' | 'REGLE';
+  declarationId?: string;
+  estimatedAmountFcfa?: number;
+}
+
+export interface SyscohadaFinancialSynthesis {
+  fiscalYearLabel: string;
+  period: string;
+  revenueClass7Fcfa: number;
+  expensesClass6Fcfa: number;
+  accountingResultFcfa: number;
+  equityClass1Fcfa: number;
+  fixedAssetsNetClass2Fcfa: number;
+  receivablesAndThirdPartiesClass4Fcfa: number;
+  treasuryNetClass5Fcfa: number;
+  estimatedIs30PctFcfa: number;
+  estimatedImfFcfa: number;
+  taxDueIsOrImfFcfa: number;
+}
+
+export interface TaxDeclarationRecord {
+  id: string;
+  organizationId: string;
+  reference: string;
+  type: TaxDeclarationType;
+  regimeFiscal: TaxRegimeCode;
+  period: string;
+  periodLabel: string;
+  dueDate: string;
+  fiscalYearId: string;
+  ninea: string;
+  cofi?: string;
+  taxOfficeLabel: string;
+  lines: TaxDeclarationLine[];
+  taxableBaseFcfa: number;
+  grossTaxFcfa: number;
+  deductibleOrCreditFcfa: number;
+  priorCreditCarryforwardFcfa: number;
+  adjustmentsFcfa: number;
+  netPayableFcfa: number;
+  creditToCarryForwardFcfa: number;
+  status: TaxDeclarationStatus;
+  receiptNumber?: string;
+  paymentMethod?: TaxPaymentMethod;
+  filedAt?: string;
+  filedByName?: string;
+  paidAt?: string;
+  paidByName?: string;
+  liquidationEntryId?: string;
+  liquidationEntryNumber?: string;
+  paymentEntryId?: string;
+  paymentEntryNumber?: string;
+  notes?: string;
+  supportingAttachments?: ChatFileAttachment[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaxDeclarationsOverviewPayload {
+  ninea: string;
+  cofi: string;
+  taxOfficeLabel: string;
+  regimeFiscal: TaxRegimeCode;
+  declarations: TaxDeclarationRecord[];
+  calendarDeadlines: TaxCalendarDeadline[];
+  synthesis: SyscohadaFinancialSynthesis;
+  summary: {
+    totalDeclarationsCount: number;
+    filedOrPaidCount: number;
+    pendingPaymentFcfa: number;
+    totalPaidYtdFcfa: number;
+    vatCreditAvailableFcfa: number;
+    overdueCount: number;
+  };
+}
 
 
 

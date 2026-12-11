@@ -1,19 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  Briefcase,
-  Calculator,
-  GraduationCap,
-  LogIn,
-  Presentation,
-  RefreshCw,
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  Eye,
+  EyeClosed,
+  Lock,
+  Mail,
   Settings2,
-  Shield,
   ShieldCheck,
-  UserPlus,
-  Users,
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   checkBackendHealth,
   getApiBaseUrl,
@@ -21,10 +19,31 @@ import {
   setApiBaseUrl,
   type BackendHealthResult,
 } from '../lib/apiBase';
-import { clearAllSpaceTokens, setSpaceToken } from '../lib/authHeaders';
-import { auth, googleProvider } from '../lib/firebase';
-import { CompanyLogo, ProfileAvatar } from './ui/MediaAvatar';
-import type { AccountDirectoryEntry, AuthSessionSummary, AuthSpace } from '../types';
+import { clearAllSpaceTokens, setActiveOrganizationId, setSpaceToken } from '../lib/authHeaders';
+import { initSupabaseBrowserClient, restoreSupabaseSession } from '../lib/supabaseClient';
+import { resolveMediaUrl } from '../lib/mediaAssets';
+import {
+  SignInBackdrop,
+  SignInCardShell,
+  SignInGlassInput,
+} from './ui/sign-in-card-2';
+import type { AuthSessionSummary, AuthSpace } from '../types';
+
+interface PublicBrandingConfig {
+  organizationId: string;
+  displayName: string;
+  brandSubtitle?: string;
+  logoUrl?: string;
+  faviconUrl?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
+  useWhiteLabelColors?: boolean;
+  supportEmail?: string;
+  supportPhone?: string;
+  hidePlatformWatermark?: boolean;
+  loginHeadline?: string;
+  loginSubtitle?: string;
+}
 
 export type { AuthSessionSummary };
 
@@ -42,146 +61,10 @@ interface Props {
       | 'learner'
       | 'instructor'
       | 'provider'
+      | 'client'
       | 'superadmin',
   ) => void;
 }
-
-const FALLBACK_ACCOUNTS: AccountDirectoryEntry[] = [
-  {
-    userId: 'int-u-1',
-    space: 'intranet',
-    name: 'Cheikh Tidiane Fall',
-    email: 'direction@teranga-demo.sn',
-    role: 'OWNER',
-    subtitle: 'Directeur Général · Direction',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-  },
-  {
-    userId: 'int-u-2',
-    space: 'intranet',
-    name: 'Fatou Binetou Sarr',
-    email: 'manager@teranga-demo.sn',
-    role: 'MANAGER',
-    subtitle: 'Responsable Pôle Événementiel · Manager',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-  },
-  {
-    userId: 'int-u-3',
-    space: 'intranet',
-    name: 'Moussa Ndiaye',
-    email: 'employe@teranga-demo.sn',
-    role: 'EMPLOYEE',
-    subtitle: 'Chargé de Logistique · Employé',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-  },
-  {
-    userId: 'acc-u-1',
-    space: 'accounting',
-    name: 'Amadou Konté',
-    email: 'comptabilite@teranga-demo.sn',
-    role: 'ACCOUNTANT',
-    subtitle: 'Directeur Administratif & Financier',
-    organizationId: 'tpd-demo-accounting',
-    organizationName: 'Teranga Prestige Digital',
-  },
-  {
-    userId: 'acc-u-2',
-    space: 'accounting',
-    name: 'Cabinet Audit Diop & Associés',
-    email: 'audit@cabinet-diop.sn',
-    role: 'READ_ONLY',
-    subtitle: 'Audit Externe (Lecture seule)',
-    organizationId: 'tpd-demo-accounting',
-    organizationName: 'Teranga Prestige Digital',
-  },
-  {
-    userId: 'lrn-1',
-    space: 'learner',
-    name: 'Awa Diagne',
-    email: 'apprenant@teranga-demo.sn',
-    role: 'LEARNER',
-    subtitle: 'Cheffe de Projet Digital · Sonatel Business SA',
-    organizationId: 'Sonatel Business SA',
-    organizationName: 'Sonatel Business SA',
-  },
-  {
-    userId: 'lrn-2',
-    space: 'learner',
-    name: 'Khadim Ndiaye',
-    email: 'k.ndiaye@senelec.sn',
-    role: 'LEARNER',
-    subtitle: 'Contrôleur de Gestion · Senelec Digital',
-    organizationId: 'Senelec Digital',
-    organizationName: 'Senelec Digital',
-  },
-  {
-    userId: 'inst-1',
-    space: 'instructor',
-    name: 'Ibrahima Diallo',
-    email: 'formateur@teranga-demo.sn',
-    role: 'INSTRUCTOR',
-    subtitle: 'Cloud, IA & Systèmes Souverains · Thiès / Dakar',
-    organizationId: 'Thiès / Dakar',
-    organizationName: 'Formateur · Thiès / Dakar',
-    avatarUrl: '/src/assets/images/avatar_instructor_ibrahima_1795100808153.jpg',
-  },
-  {
-    userId: 'inst-2',
-    space: 'instructor',
-    name: 'Ndeye Fatou Mbaye',
-    email: 'n.mbaye@teranga-demo.sn',
-    role: 'INSTRUCTOR',
-    subtitle: 'Cybersécurité & Audit SYSCOHADA · Dakar Plateau',
-    organizationId: 'Dakar Plateau',
-    organizationName: 'Formateur · Dakar Plateau',
-    avatarUrl: '/src/assets/images/avatar_instructor_ndeye_1795100808407.jpg',
-  },
-  {
-    userId: 'prov-1',
-    space: 'provider',
-    name: 'Serigne Ba',
-    email: 'prestataire@teranga-demo.sn',
-    role: 'PROVIDER',
-    subtitle: 'Coordinateur Logistique · Teranex Connect',
-    organizationId: 'Teranex Connect Événements',
-    organizationName: 'Teranga Connect Événements',
-    avatarUrl: '/src/assets/images/avatar_provider_serigne_1795100808386.jpg',
-  },
-  {
-    userId: 'prov-2',
-    space: 'provider',
-    name: 'Khady Ndiaye',
-    email: 'k.ndiaye@teranga-traiteur.sn',
-    role: 'PROVIDER',
-    subtitle: 'Chef Exécutive · Teranga Gastronomie',
-    organizationId: 'Teranga Gastronomie & Réceptions',
-    organizationName: 'Teranga Gastronomie & Réceptions',
-    avatarUrl: '/src/assets/images/avatar_provider_khady_1795100811591.jpg',
-  },
-  {
-    userId: 'sup-1',
-    space: 'superadmin',
-    name: 'Ousmane Diop',
-    email: 'superadmin@teranga-demo.sn',
-    role: 'SUPERADMIN',
-    subtitle: 'Super Administrateur Plateforme',
-    organizationId: 'tpd-superadmin',
-    organizationName: 'Administration Plateforme',
-  },
-  {
-    userId: 'sup-2',
-    space: 'superadmin',
-    name: 'Aïssatou Sow',
-    email: 'securite@teranga-demo.sn',
-    role: 'SECURITY_ADMIN',
-    subtitle: 'Responsable Audit, Accès & Sécurité',
-    organizationId: 'tpd-superadmin',
-    organizationName: 'Administration Plateforme',
-  },
-];
 
 const SPACE_LABELS: Record<AuthSpace, string> = {
   intranet: 'Intranet & CRM',
@@ -189,34 +72,47 @@ const SPACE_LABELS: Record<AuthSpace, string> = {
   learner: 'Apprenant',
   instructor: 'Formateur',
   provider: 'Prestataire',
+  client: 'Portail Client',
   superadmin: 'Superadmin',
 };
+
+type FocusedField = 'org' | 'email' | 'password' | null;
+
+const REMEMBER_EMAIL_KEY = 'tpd_remember_email';
+const REMEMBER_ORG_KEY = 'tpd_remember_org';
 
 export const LoginScreen: React.FC<Props> = ({
   initialSpace,
   onBackToVitrine,
   onAuthenticated,
 }) => {
-  const [loginMode, setLoginMode] = useState<AuthSpace>(initialSpace || 'intranet');
-  const [authAction, setAuthAction] = useState<'login' | 'register'>('login');
-  const [intranetOrgFilter, setIntranetOrgFilter] = useState<'ALL' | 'corporate' | 'ong'>('ALL');
-  const [accounts, setAccounts] = useState<AccountDirectoryEntry[]>(FALLBACK_ACCOUNTS);
+  const lockedSpace = initialSpace;
 
-  useEffect(() => {
-    if (initialSpace) {
-      setLoginMode(initialSpace);
+  const [organizationId, setOrganizationId] = useState(() => {
+    try {
+      return localStorage.getItem(REMEMBER_ORG_KEY) || '';
+    } catch {
+      return '';
     }
-  }, [initialSpace]);
-
-  const [organizationId, setOrganizationId] = useState('tpd-demo-intranet');
-  const [email, setEmail] = useState('');
+  });
+  const [email, setEmail] = useState(() => {
+    try {
+      return localStorage.getItem(REMEMBER_EMAIL_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [password, setPassword] = useState('');
-
-  // Self-registration fields for Learner / Instructor / Provider
-  const [regName, setRegName] = useState('');
-  const [regOrg, setRegOrg] = useState('');
-  const [regRoleTitle, setRegRoleTitle] = useState('');
-  const [regCity, setRegCity] = useState('Dakar');
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem(REMEMBER_EMAIL_KEY));
+    } catch {
+      return false;
+    }
+  });
+  const [focusedInput, setFocusedInput] = useState<FocusedField>(null);
+  const [showPasswordHelp, setShowPasswordHelp] = useState(false);
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -224,6 +120,36 @@ export const LoginScreen: React.FC<Props> = ({
   const [backendReason, setBackendReason] = useState<BackendHealthResult['reason'] | null>(null);
   const [showApiConfig, setShowApiConfig] = useState(false);
   const [apiUrlInput, setApiUrlInput] = useState(() => getApiBaseUrl());
+  const [publicBranding, setPublicBranding] = useState<PublicBrandingConfig | null>(null);
+  const [resetEmailNotice, setResetEmailNotice] = useState('');
+  const [needsSuperadminSetup, setNeedsSuperadminSetup] = useState(false);
+  const [showClaimForm, setShowClaimForm] = useState(false);
+  const [claimName, setClaimName] = useState('');
+  const [inviteFullName, setInviteFullName] = useState('');
+  const [inviteTokenInput, setInviteTokenInput] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const hashQuery = window.location.hash.split('?')[1] || '';
+      const params = new URLSearchParams(window.location.search || hashQuery);
+      return params.get('invite') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const refreshBootstrapStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/bootstrap-status', { credentials: 'include' });
+      const parsed = await readApiJson<{ ok?: boolean; needsSuperadminSetup?: boolean }>(res);
+      if (res.ok && !parsed.isHtmlOrInvalid && parsed.data?.ok) {
+        const needed = Boolean(parsed.data.needsSuperadminSetup);
+        setNeedsSuperadminSetup(needed);
+        if (!needed) setShowClaimForm(false);
+      }
+    } catch {
+      // ignore if backend offline
+    }
+  }, []);
 
   const refreshAuthBackend = useCallback(async () => {
     setBackendStatus('checking');
@@ -235,20 +161,52 @@ export const LoginScreen: React.FC<Props> = ({
     }
     setBackendStatus('online');
     setBackendReason(null);
-    try {
-      const res = await fetch('/api/auth/directory', { credentials: 'include' });
-      const parsed = await readApiJson<{ accounts?: AccountDirectoryEntry[] }>(res);
-      if (res.ok && !parsed.isHtmlOrInvalid && parsed.data?.accounts && parsed.data.accounts.length > 0) {
-        setAccounts(parsed.data.accounts);
-      }
-    } catch {
-      // fallback directory remains loaded
-    }
-  }, []);
+    void refreshBootstrapStatus();
+  }, [refreshBootstrapStatus]);
 
   useEffect(() => {
     void refreshAuthBackend();
   }, [refreshAuthBackend]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const orgQuery = organizationId.trim();
+    if (!orgQuery || (lockedSpace && lockedSpace !== 'intranet')) {
+      setPublicBranding(null);
+      return;
+    }
+    fetch(`/api/branding/public?orgId=${encodeURIComponent(orgQuery)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: PublicBrandingConfig | null) => {
+        if (!cancelled && data?.displayName) {
+          setPublicBranding(data);
+        }
+      })
+      .catch(() => {
+        // keep default branding
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lockedSpace, organizationId]);
+
+  function persistRememberedCredentials() {
+    try {
+      if (rememberMe && email.trim()) {
+        localStorage.setItem(REMEMBER_EMAIL_KEY, email.trim());
+        if (organizationId.trim()) {
+          localStorage.setItem(REMEMBER_ORG_KEY, organizationId.trim());
+        } else {
+          localStorage.removeItem(REMEMBER_ORG_KEY);
+        }
+      } else {
+        localStorage.removeItem(REMEMBER_EMAIL_KEY);
+        localStorage.removeItem(REMEMBER_ORG_KEY);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 
   function clearSessionsBeforeLogin() {
     clearAllSpaceTokens();
@@ -259,6 +217,7 @@ export const LoginScreen: React.FC<Props> = ({
       fetch('/api/learner/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/instructor/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/provider/auth/logout', { method: 'POST', credentials: 'include' }),
+      fetch('/api/client/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/superadmin/auth/logout', { method: 'POST', credentials: 'include' }),
     ]);
   }
@@ -268,11 +227,11 @@ export const LoginScreen: React.FC<Props> = ({
     setBackendReason(reason || 'network');
     if (reason === 'not_json') {
       setError(
-        'Le serveur d’authentification (/api) ne répond pas sur ce domaine (seuls les fichiers statiques sont servis). Démarrez le serveur Node.js (npm start) ou configurez l’URL du serveur API.',
+        'Le serveur d’authentification (/api) ne répond pas à l’URL configurée. Vérifiez l’URL du serveur API.',
       );
     } else {
       setError(
-        'Impossible de joindre le service d’authentification. Vérifiez que le backend Node.js est démarré (npm start) ou configurez l’URL du serveur API.',
+        'Impossible de joindre le service d’authentification. Vérifiez que le serveur est actif.',
       );
     }
   }
@@ -285,30 +244,19 @@ export const LoginScreen: React.FC<Props> = ({
     await refreshAuthBackend();
   }
 
-  async function loginWithSpace(
-    space: AuthSpace,
-    demoUserId?: string,
-    targetSection:
-      | 'dashboard'
-      | 'accounting'
-      | 'intranet'
-      | 'events'
-      | 'training'
-      | 'learner'
-      | 'instructor'
-      | 'provider'
-      | 'superadmin' = 'dashboard',
-  ) {
+  async function loginWithCredentials(space?: AuthSpace) {
     setError('');
     setLoading(true);
     try {
       clearSessionsBeforeLogin();
-      const endpoint = `/api/${space}/auth/login`;
-      const payload = demoUserId
-        ? { demoUserId }
-        : space === 'intranet'
-        ? { organizationId, email, password }
-        : { email, password };
+      persistRememberedCredentials();
+      const endpoint = space ? `/api/${space}/auth/login` : '/api/auth/login';
+      const payload =
+        space === 'intranet'
+          ? { organizationId: organizationId.trim() || undefined, email, password }
+          : space
+          ? { email, password }
+          : { organizationId: organizationId.trim() || undefined, email, password };
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -316,37 +264,41 @@ export const LoginScreen: React.FC<Props> = ({
         credentials: 'include',
         body: JSON.stringify(payload),
       });
-      const parsed = await readApiJson<{ error?: string; token?: string; user?: any }>(res);
+      const parsed = await readApiJson<{ error?: string; token?: string; space?: AuthSpace; user?: any }>(res);
       if (parsed.isHtmlOrInvalid || res.status === 404 || res.status === 502 || res.status === 503) {
         handleBackendUnavailable(parsed.isHtmlOrInvalid ? 'not_json' : 'http');
         return;
       }
       const data = parsed.data;
-      if (!res.ok || !data?.token || !data?.user) {
+      const resolvedSpace = space || data?.space;
+      if (!res.ok || !data?.token || !data?.user || !resolvedSpace) {
         setError(data?.error || 'Identifiants invalides.');
         return;
       }
 
       setBackendStatus('online');
       setBackendReason(null);
-      setSpaceToken(space, data.token);
+      setSpaceToken(resolvedSpace, data.token);
       const u = data.user;
       const summary: AuthSessionSummary = {
         userId: u.id,
-        space,
+        space: resolvedSpace,
         name: u.name,
         email: u.email,
         role:
-          space === 'learner'
+          resolvedSpace === 'learner'
             ? 'LEARNER'
-            : space === 'instructor'
+            : resolvedSpace === 'instructor'
             ? 'INSTRUCTOR'
-            : space === 'provider'
+            : resolvedSpace === 'provider'
             ? 'PROVIDER'
+            : resolvedSpace === 'client'
+            ? 'CLIENT'
             : u.role,
         ngoRole: u.ngoRole,
         organizationId: u.organizationId || u.companyName || u.city || 'teranga-personal',
-        organizationName: u.organizationName || u.companyName || (u.city ? `Formateur · ${u.city}` : 'Espace Personnel'),
+        organizationName:
+          u.organizationName || u.companyName || (u.city ? `Formateur · ${u.city}` : 'Espace Personnel'),
         organizationType: u.organizationType,
         assignedProjectIds: u.assignedProjectIds,
         assignedDonorIds: u.assignedDonorIds,
@@ -354,8 +306,11 @@ export const LoginScreen: React.FC<Props> = ({
         subtitle: u.title || u.jobTitle || u.specialty || u.roleTitle,
         avatarUrl: u.avatarUrl,
         companyLogoUrl: u.companyLogoUrl,
+        accessMode: u.accessMode,
+        customAllowedSections: u.customAllowedSections,
       };
-      onAuthenticated(summary, targetSection);
+      setActiveOrganizationId(summary.organizationId);
+      onAuthenticated(summary, resolvedSpace === 'client' ? 'client' : 'dashboard');
     } catch {
       handleBackendUnavailable('network');
     } finally {
@@ -363,90 +318,267 @@ export const LoginScreen: React.FC<Props> = ({
     }
   }
 
-  async function handleRegister(e: React.FormEvent) {
-    e.preventDefault();
-    if (loginMode !== 'learner' && loginMode !== 'instructor' && loginMode !== 'provider') return;
+  async function handleForgotPasswordRequest() {
     setError('');
+    setResetEmailNotice('');
+    if (!email.trim()) {
+      setError('Saisissez d’abord votre adresse e-mail ci-dessus pour recevoir le lien.');
+      return;
+    }
     setLoading(true);
     try {
-      clearSessionsBeforeLogin();
-      const res = await fetch('/api/auth/register', {
+      const res = await fetch('/api/saas/auth/forgot-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          space: loginMode,
-          name: regName,
-          email,
-          password,
-          organizationOrCompany: regOrg,
-          roleOrSpecialty: regRoleTitle,
-          city: regCity,
-        }),
+        body: JSON.stringify({ email: email.trim() }),
       });
-      const parsed = await readApiJson<{ error?: string; token?: string; session?: AuthSessionSummary }>(res);
-      if (parsed.isHtmlOrInvalid || res.status === 404 || res.status === 502 || res.status === 503) {
-        handleBackendUnavailable(parsed.isHtmlOrInvalid ? 'not_json' : 'http');
-        return;
-      }
-      const data = parsed.data;
-      if (!res.ok || !data?.token || !data?.session) {
-        setError(data?.error || 'Inscription impossible.');
-        return;
-      }
-      setBackendStatus('online');
-      setBackendReason(null);
-      setSpaceToken(loginMode, data.token);
-      onAuthenticated(data.session, 'dashboard');
+      const data = await res.json();
+      setResetEmailNotice(
+        data.message ||
+          'Si un compte existe pour cet e-mail, un lien de réinitialisation a été envoyé.',
+      );
     } catch {
-      setError('Service d’inscription indisponible.');
+      setError('Impossible de contacter le service de réinitialisation.');
     } finally {
       setLoading(false);
     }
   }
 
+  async function handleAcceptInvite() {
+    setError('');
+    setResetEmailNotice('');
+    if (!inviteTokenInput.trim()) {
+      setError('Collez le jeton d’invitation reçu.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch('/api/saas/invitations/accept', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: inviteTokenInput.trim(),
+          fullName: inviteFullName.trim() || undefined,
+          password: password || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Acceptation impossible.');
+        return;
+      }
+      setResetEmailNotice(
+        `Invitation acceptée pour ${data.organizationName}. Connectez-vous avec ${data.email}.`,
+      );
+      setEmail(data.email || '');
+      if (data.organizationId) setOrganizationId(data.organizationId);
+      setInviteTokenInput('');
+      setInviteFullName('');
+    } catch {
+      setError('Erreur réseau lors de l’acceptation de l’invitation.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const exchangeSupabaseGoogleSession = useCallback(
+    async (accessToken: string, spaceHint?: AuthSpace) => {
+      setError('');
+      setLoading(true);
+      try {
+        clearSessionsBeforeLogin();
+        const res = await fetch('/api/auth/google', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          credentials: 'include',
+          body: JSON.stringify({
+            ...(spaceHint ? { space: spaceHint } : {}),
+            accessToken,
+          }),
+        });
+        const parsed = await readApiJson<{
+          error?: string;
+          token?: string;
+          space?: AuthSpace;
+          session?: AuthSessionSummary;
+        }>(res);
+        if (parsed.isHtmlOrInvalid || res.status === 404 || res.status === 502 || res.status === 503) {
+          handleBackendUnavailable(parsed.isHtmlOrInvalid ? 'not_json' : 'http');
+          return;
+        }
+        const data = parsed.data;
+        if (!res.ok || !data?.token || !data?.session) {
+          setError(data?.error || 'Connexion Google refusée.');
+          return;
+        }
+        const resolvedSpace = data.session.space || data.space || spaceHint || 'intranet';
+        setBackendStatus('online');
+        setBackendReason(null);
+        setSpaceToken(resolvedSpace, data.token);
+        if (data.session.organizationId) {
+          setActiveOrganizationId(data.session.organizationId);
+        }
+        onAuthenticated(data.session, resolvedSpace === 'client' ? 'client' : 'dashboard');
+      } catch {
+        setError('Erreur réseau lors de la validation de la session Google Supabase.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onAuthenticated],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let pendingSpaceRaw: string | null = null;
+    try {
+      pendingSpaceRaw = sessionStorage.getItem('tpd_supabase_google_oauth_space');
+    } catch {
+      pendingSpaceRaw = null;
+    }
+    const hasCallbackParams =
+      window.location.search.includes('code=') ||
+      window.location.hash.includes('access_token=') ||
+      window.location.search.includes('error_description=');
+    if (!hasCallbackParams && pendingSpaceRaw === null) return;
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const oauthErr = searchParams.get('error_description');
+    if (oauthErr) {
+      try {
+        sessionStorage.removeItem('tpd_supabase_google_oauth_space');
+      } catch {
+        // ignore
+      }
+      setError(`Connexion Google annulée : ${oauthErr}`);
+      return;
+    }
+
+    let cancelled = false;
+    void restoreSupabaseSession().then((supaSession) => {
+      if (cancelled) return;
+      try {
+        sessionStorage.removeItem('tpd_supabase_google_oauth_space');
+      } catch {
+        // ignore
+      }
+      if (!supaSession?.access_token) return;
+      const hintedSpace =
+        lockedSpace ||
+        (pendingSpaceRaw && pendingSpaceRaw !== 'auto' ? (pendingSpaceRaw as AuthSpace) : undefined);
+      void exchangeSupabaseGoogleSession(supaSession.access_token, hintedSpace);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [exchangeSupabaseGoogleSession, lockedSpace]);
+
   async function handleGoogleLogin() {
     setError('');
     setLoading(true);
     try {
-      clearSessionsBeforeLogin();
-      const credential = await signInWithPopup(auth, googleProvider);
-      const user = credential.user;
-      if (!user.email) {
-        setError('Adresse e-mail Google requise.');
+      const supabase = await initSupabaseBrowserClient();
+      if (!supabase) {
+        setError(
+          'Connexion Google via Supabase non configurée. Vérifiez les variables SUPABASE_URL et SUPABASE_ANON_KEY.',
+        );
         return;
       }
-      const res = await fetch('/api/auth/google', {
+
+      const existing = await restoreSupabaseSession();
+      if (existing?.access_token) {
+        await exchangeSupabaseGoogleSession(existing.access_token, lockedSpace);
+        return;
+      }
+
+      try {
+        sessionStorage.setItem('tpd_supabase_google_oauth_space', lockedSpace || 'auto');
+      } catch {
+        // ignore storage errors
+      }
+      const redirectPath = lockedSpace
+        ? `/#/connexion?space=${encodeURIComponent(lockedSpace)}`
+        : '/#/connexion';
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}${redirectPath}`,
+          queryParams: { prompt: 'select_account' },
+        },
+      });
+      if (oauthError) {
+        try {
+          sessionStorage.removeItem('tpd_supabase_google_oauth_space');
+        } catch {
+          // ignore
+        }
+        setError(oauthError.message || 'Impossible de lancer la connexion Google via Supabase.');
+      }
+    } catch {
+      setError('Connexion Google impossible. Vérifiez la configuration Supabase Auth.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleClaimSuperadmin() {
+    setError('');
+    if (!email.trim() || !password || password.length < 12) {
+      setError('Saisissez un e-mail valide et un mot de passe d’au moins 12 caractères.');
+      return;
+    }
+    setLoading(true);
+    try {
+      clearSessionsBeforeLogin();
+      persistRememberedCredentials();
+      const res = await fetch('/api/auth/superadmin/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          space: loginMode,
-          email: user.email,
-          displayName: user.displayName || user.email.split('@')[0],
-          photoUrl: user.photoURL || undefined,
-          firebaseUid: user.uid,
+          email: email.trim(),
+          name: claimName.trim() || undefined,
+          password,
         }),
       });
-      const parsed = await readApiJson<{ error?: string; token?: string; session?: AuthSessionSummary }>(res);
+      const parsed = await readApiJson<{ error?: string; token?: string; space?: AuthSpace; user?: any }>(res);
       if (parsed.isHtmlOrInvalid || res.status === 404 || res.status === 502 || res.status === 503) {
         handleBackendUnavailable(parsed.isHtmlOrInvalid ? 'not_json' : 'http');
         return;
       }
       const data = parsed.data;
-      if (!res.ok || !data?.token || !data?.session) {
-        setError(data?.error || 'Connexion Google refusée.');
+      if (!res.ok || !data?.token || !data?.user) {
+        setError(data?.error || 'Impossible d’initialiser le compte Superadmin.');
+        if (res.status === 403) {
+          setNeedsSuperadminSetup(false);
+          setShowClaimForm(false);
+        }
         return;
       }
-      setBackendStatus('online');
-      setBackendReason(null);
-      setSpaceToken(loginMode, data.token);
-      onAuthenticated(data.session, 'dashboard');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        setError('Connexion Google impossible. Vérifiez que les fenêtres contextuelles sont autorisées.');
-      }
+      setNeedsSuperadminSetup(false);
+      setShowClaimForm(false);
+      setSpaceToken('superadmin', data.token);
+      const u = data.user;
+      const summary: AuthSessionSummary = {
+        userId: u.id,
+        space: 'superadmin',
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        organizationId: u.organizationId || 'tpd-superadmin',
+        organizationName: u.organizationName || 'Administration Plateforme',
+        subtitle: u.title,
+        avatarUrl: u.avatarUrl,
+        accessMode: u.accessMode,
+        customAllowedSections: u.customAllowedSections,
+      };
+      setActiveOrganizationId(summary.organizationId);
+      onAuthenticated(summary, 'dashboard');
+    } catch {
+      handleBackendUnavailable('network');
     } finally {
       setLoading(false);
     }
@@ -454,449 +586,547 @@ export const LoginScreen: React.FC<Props> = ({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (authAction === 'register') {
-      void handleRegister(e);
-    } else {
-      void loginWithSpace(loginMode);
+    if (showClaimForm && needsSuperadminSetup) {
+      void handleClaimSuperadmin();
+      return;
     }
+    void loginWithCredentials(lockedSpace);
   }
 
-  const spaceAccounts = accounts.filter((a) => {
-    if (a.space !== loginMode) return false;
-    if (loginMode === 'intranet' && intranetOrgFilter !== 'ALL') {
-      const isOng = a.organizationId === 'ong-teranga-solidarite' || Boolean(a.ngoRole);
-      return intranetOrgFilter === 'ong' ? isOng : !isOng;
-    }
-    return true;
-  });
-  const canRegister = loginMode === 'learner' || loginMode === 'instructor' || loginMode === 'provider';
+  const brandLogoResolved = resolveMediaUrl(publicBranding?.logoUrl);
+  const brandTitleText = publicBranding?.displayName?.trim() || 'Teranex';
+  const brandSubtitleText = publicBranding?.brandSubtitle?.trim() || 'Teranga Prestige Digital';
+  const brandAccent =
+    publicBranding?.useWhiteLabelColors !== false && publicBranding?.primaryColor
+      ? publicBranding.primaryColor
+      : '#ec7d43';
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex flex-col justify-center px-4 py-10">
-      <div className="max-w-2xl w-full mx-auto space-y-6">
-        <div className="text-center space-y-2 relative">
-          {onBackToVitrine && (
-            <div className="flex justify-start mb-2">
+    <SignInBackdrop className="px-4 py-6 sm:px-6 lg:px-8">
+      <div className="max-w-2xl w-full mx-auto space-y-5">
+        {/* Top Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          {onBackToVitrine ? (
+            <button
+              type="button"
+              onClick={onBackToVitrine}
+              className="inline-flex items-center gap-2 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold text-white/75 hover:text-white hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>
+                {publicBranding?.hidePlatformWatermark
+                  ? 'Retour au portail public'
+                  : 'Retour au site vitrine Teranex'}
+              </span>
+            </button>
+          ) : (
+            <div />
+          )}
+
+          <div className="flex items-center gap-2.5 text-xs text-white/70 whitespace-nowrap shrink-0">
+            <span className="font-semibold text-white">{brandTitleText}</span>
+            <span aria-hidden="true" className="text-white/30">·</span>
+            <span>{brandSubtitleText}</span>
+            {lockedSpace && (
+              <>
+                <span aria-hidden="true" className="text-white/30">/</span>
+                <span className="font-semibold" style={{ color: brandAccent }}>
+                  {SPACE_LABELS[lockedSpace]}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {backendStatus === 'offline' && (
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/30 space-y-2.5">
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <div className="flex items-start gap-2 text-xs text-amber-100">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300 mt-0.5" />
+                <div>
+                  <div className="font-semibold">
+                    {backendReason === 'not_json'
+                      ? 'Serveur API configuré invalide'
+                      : 'Serveur API hors ligne'}
+                  </div>
+                  <div className="text-[11px] text-amber-200/80 mt-0.5">
+                    Le backend d’authentification est requis pour se connecter.
+                  </div>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={onBackToVitrine}
-                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                onClick={() => setShowApiConfig((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300/35 bg-amber-500/20 hover:bg-amber-500/30 text-[11px] font-semibold text-amber-100 whitespace-nowrap"
               >
-                ← Retour au site vitrine Teranex
+                <Settings2 className="w-3 h-3" />
+                <span>URL API</span>
               </button>
             </div>
-          )}
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-blue-600 text-white flex items-center justify-center mx-auto shadow-sm">
-            <Briefcase className="w-6 h-6" />
+            {showApiConfig && (
+              <form onSubmit={(e) => void handleSaveApiUrl(e)} className="flex flex-wrap items-center gap-2 pt-1">
+                <SignInGlassInput
+                  type="url"
+                  value={apiUrlInput}
+                  onChange={(e) => setApiUrlInput(e.target.value)}
+                  placeholder="https://api.votre-domaine.com"
+                  className="flex-1 min-w-[200px] h-9 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-lg bg-white text-[#071426] hover:bg-[#FAF7F2] text-xs font-semibold whitespace-nowrap"
+                >
+                  Appliquer
+                </button>
+                {getApiBaseUrl() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setApiUrlInput('');
+                      setApiBaseUrl('');
+                      void refreshAuthBackend();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.06] text-xs font-medium text-white/80 hover:text-white whitespace-nowrap"
+                  >
+                    Effacer
+                  </button>
+                )}
+              </form>
+            )}
           </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-gray-900 dark:text-gray-100">
-            Teranex · Teranga Prestige Digital
-          </h1>
-        </div>
+        )}
 
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 shadow-sm space-y-5">
-          {/* 6 Space Tabs */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 p-1 bg-gray-100 dark:bg-gray-800 rounded-xl">
-            {(
-              [
-                { id: 'intranet', label: 'Intranet & CRM', icon: Users },
-                { id: 'accounting', label: 'Compta', icon: Calculator },
-                { id: 'learner', label: 'Apprenant', icon: GraduationCap },
-                { id: 'instructor', label: 'Formateur', icon: Presentation },
-                { id: 'provider', label: 'Prestataire', icon: Briefcase },
-                { id: 'superadmin', label: 'Superadmin', icon: Shield },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const isActive = loginMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setLoginMode(tab.id);
-                    if (tab.id === 'intranet' || tab.id === 'accounting' || tab.id === 'superadmin') {
-                      setAuthAction('login');
-                    }
-                    setError('');
-                  }}
-                  className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-lg text-xs font-semibold transition ${
-                    isActive
-                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 shadow-sm'
-                      : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+        {/* Centered Interactive Glass Sign-In Card */}
+        <div className="max-w-md w-full mx-auto">
+          <SignInCardShell>
+            {/* Brand Emblem & Heading */}
+            <div className="text-center space-y-1.5 mb-5">
+              <motion.div
+                initial={{ scale: 0.7, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ type: 'spring', duration: 0.7 }}
+                className="mx-auto w-12 h-12 rounded-full border border-white/15 bg-gradient-to-br from-[#0f294d]/85 to-[#071426] flex items-center justify-center relative overflow-hidden shadow-lg"
+                style={{
+                  boxShadow: `0 0 24px ${brandAccent}33`,
+                }}
+              >
+                {brandLogoResolved ? (
+                  <img
+                    src={brandLogoResolved}
+                    alt={brandTitleText}
+                    className="w-8 h-8 object-contain relative z-10"
+                  />
+                ) : (
+                  <span className="font-bjork-display italic text-lg font-bold bg-clip-text text-transparent bg-gradient-to-b from-white to-white/75 relative z-10">
+                    {brandTitleText.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <div className="absolute inset-0 bg-gradient-to-br from-white/15 to-transparent opacity-60" />
+              </motion.div>
 
-          {canRegister && (
-            <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
-              <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                Espace personnel {SPACE_LABELS[loginMode]}
-              </span>
-              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-gray-100 dark:bg-gray-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthAction('login');
-                    setError('');
-                  }}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
-                    authAction === 'login'
-                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 shadow-xs'
-                      : 'text-gray-500 dark:text-gray-400'
-                  }`}
-                >
-                  Se connecter
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthAction('register');
-                    setError('');
-                  }}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition inline-flex items-center gap-1 ${
-                    authAction === 'register'
-                      ? 'bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                      : 'text-gray-500 dark:text-gray-400'
-                  }`}
-                >
-                  <UserPlus className="w-3 h-3" />
-                  Créer un compte
-                </button>
-              </div>
+              <motion.h1
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.12 }}
+                className="font-display text-xl font-bold tracking-tight text-white text-balance"
+              >
+                {publicBranding?.loginHeadline?.trim() || `Bienvenue sur ${brandTitleText}`}
+              </motion.h1>
+
+              <motion.p
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 0.18 }}
+                className="text-white/65 text-xs"
+              >
+                {publicBranding?.loginSubtitle?.trim() ||
+                  (lockedSpace
+                    ? `Connectez-vous à l'espace ${SPACE_LABELS[lockedSpace]}`
+                    : 'Connectez-vous à votre espace professionnel')}
+              </motion.p>
             </div>
-          )}
 
-          {backendStatus === 'offline' && (
-            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
-                  <div>
-                    <div className="font-semibold">
-                      {backendReason === 'not_json'
-                        ? 'Serveur API absent (hébergement statique détecté)'
-                        : 'Serveur API hors ligne'}
-                    </div>
-                    <div className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
-                      Lancez l’application Node.js (<code className="font-mono">npm start</code>) sur votre hébergeur ou indiquez l’URL du serveur API.
+            {/* First-run Superadmin initialization banner (shown only when no Superadmin exists yet) */}
+            {needsSuperadminSetup && (
+              <div className="mb-4 p-3 rounded-lg bg-[#ec7d43]/15 border border-[#ec7d43]/40 text-xs text-white/90 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#ec7d43] shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold text-white">
+                        Initialisation Superadmin requise
+                      </div>
+                      <p className="text-[11px] text-white/75 mt-0.5">
+                        Aucun compte Superadmin n’est encore actif sur cette instance. Initialisez le premier compte administrateur avec votre e-mail et un mot de passe fort (12+ caractères).
+                      </p>
                     </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => void refreshAuthBackend()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-gray-900 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/60"
+                    onClick={() => {
+                      setShowClaimForm((v) => !v);
+                      setError('');
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-[#ec7d43] hover:bg-[#d96c32] text-white font-semibold text-[11px] whitespace-nowrap shrink-0"
                   >
-                    <RefreshCw className="w-3 h-3" />
-                    Tester
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowApiConfig((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-[11px] font-semibold text-white"
-                  >
-                    <Settings2 className="w-3 h-3" />
-                    URL API
+                    {showClaimForm ? 'Retour connexion' : 'Initialiser'}
                   </button>
                 </div>
               </div>
-              {showApiConfig && (
-                <form onSubmit={(e) => void handleSaveApiUrl(e)} className="flex flex-wrap items-center gap-2 pt-1">
-                  <input
-                    type="url"
-                    value={apiUrlInput}
-                    onChange={(e) => setApiUrlInput(e.target.value)}
-                    placeholder="https://api.votre-domaine.com"
-                    className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs bg-white dark:bg-gray-900 border border-amber-300 dark:border-amber-700 rounded-lg text-gray-900 dark:text-gray-100"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+            )}
+
+            {/* Error Alert */}
+            {error && (
+              <div className="mb-4 p-3 rounded-lg bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs font-medium">
+                {error}
+              </div>
+            )}
+
+            {/* Credentials Form */}
+            <form onSubmit={handleSubmit} className="space-y-3.5">
+              {showClaimForm && needsSuperadminSetup && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="claim-superadmin-name"
+                    className="block text-[11px] font-medium text-white/70"
                   >
-                    Appliquer
-                  </button>
-                  {getApiBaseUrl() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setApiUrlInput('');
-                        setApiBaseUrl('');
-                        void refreshAuthBackend();
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-medium text-gray-700 dark:text-gray-300"
-                    >
-                      Effacer
-                    </button>
-                  )}
-                </form>
+                    Nom complet du Superadmin (optionnel)
+                  </label>
+                  <SignInGlassInput
+                    id="claim-superadmin-name"
+                    type="text"
+                    value={claimName}
+                    onChange={(e) => setClaimName(e.target.value)}
+                    placeholder="Super Administrateur"
+                    className="px-3"
+                  />
+                </div>
               )}
-            </div>
-          )}
-
-          {error && (
-            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium">
-              {error}
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void handleGoogleLogin()}
-            className="w-full py-2.5 px-4 bg-white dark:bg-gray-950 hover:bg-gray-50 dark:hover:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 text-sm font-semibold rounded-lg flex items-center justify-center gap-2.5 transition shadow-xs disabled:opacity-60"
-          >
-            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-              />
-            </svg>
-            <span>Continuer avec Google ({SPACE_LABELS[loginMode]})</span>
-          </button>
-
-          <form onSubmit={handleSubmit} className="space-y-3.5">
-            {loginMode === 'intranet' && authAction === 'login' && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Identifiant d’organisation
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={organizationId}
-                  onChange={(e) => setOrganizationId(e.target.value)}
-                  placeholder="tpd-demo-intranet"
-                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            )}
-
-            {authAction === 'register' && canRegister && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    Nom complet *
+              {lockedSpace === 'intranet' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="login-org-id"
+                    className="block text-[11px] font-medium text-white/70"
+                  >
+                    Identifiant d’organisation (optionnel)
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder="Ex. Aminata Diop"
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    {loginMode === 'learner'
-                      ? 'Entreprise B2B'
-                      : loginMode === 'provider'
-                      ? 'Entreprise / Enseigne'
-                      : 'Ville'}
-                  </label>
-                  {loginMode === 'instructor' ? (
-                    <input
-                      type="text"
-                      value={regCity}
-                      onChange={(e) => setRegCity(e.target.value)}
-                      placeholder="Dakar"
-                      className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg"
-                    />
-                  ) : (
-                    <input
-                      type="text"
-                      value={regOrg}
-                      onChange={(e) => setRegOrg(e.target.value)}
-                      placeholder="Ex. Teranga Services"
-                      className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg"
-                    />
-                  )}
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    {loginMode === 'learner'
-                      ? 'Fonction / Poste'
-                      : loginMode === 'instructor'
-                      ? 'Spécialité pédagogique'
-                      : 'Métier / Prestation principale'}
-                  </label>
-                  <input
-                    type="text"
-                    value={regRoleTitle}
-                    onChange={(e) => setRegRoleTitle(e.target.value)}
-                    placeholder={
-                      loginMode === 'learner'
-                        ? 'Ex. Responsable RH'
-                        : loginMode === 'instructor'
-                        ? 'Ex. Finance SYSCOHADA & Audit'
-                        : 'Ex. Traiteur & Événements VIP'
-                    }
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg"
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Adresse e-mail professionnelle
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder={spaceAccounts[0]?.email || 'utilisateur@teranga-demo.sn'}
-                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">Mot de passe</label>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-800 rounded-lg focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold rounded-lg flex items-center justify-center gap-2 transition"
-            >
-              {authAction === 'register' ? <UserPlus className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
-              {authAction === 'register'
-                ? `Créer mon compte ${SPACE_LABELS[loginMode]} isolé`
-                : `Se connecter à mon tableau personnel (${SPACE_LABELS[loginMode]})`}
-            </button>
-          </form>
-
-          {/* Individual User Accounts Directory for this space */}
-          <div className="pt-4 border-t border-gray-100 dark:border-gray-800 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                Comptes utilisateurs ({spaceAccounts.length})
-              </div>
-              {loginMode === 'intranet' && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 p-0.5 text-[11px] font-semibold">
-                    {(
-                      [
-                        { id: 'ALL', label: 'Tous' },
-                        { id: 'corporate', label: 'Entreprise' },
-                        { id: 'ong', label: 'ONG Teranga Solidarité' },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => {
-                          setIntranetOrgFilter(f.id);
-                          if (f.id === 'ong') setOrganizationId('ong-teranga-solidarite');
-                          if (f.id === 'corporate') setOrganizationId('tpd-demo-intranet');
-                        }}
-                        className={`px-2 py-1 rounded-md transition ${
-                          intranetOrgFilter === f.id
-                            ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 shadow-xs'
-                            : 'text-gray-600 dark:text-gray-400'
+                  <div className={`relative ${focusedInput === 'org' ? 'z-10' : ''}`}>
+                    <div className="relative flex items-center overflow-hidden rounded-lg">
+                      <Building2
+                        className={`absolute left-3 w-4 h-4 pointer-events-none transition-colors duration-200 ${
+                          focusedInput === 'org' ? 'text-white' : 'text-white/45'
                         }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
+                      />
+                      <SignInGlassInput
+                        id="login-org-id"
+                        type="text"
+                        value={organizationId}
+                        onChange={(e) => setOrganizationId(e.target.value)}
+                        onFocus={() => setFocusedInput('org')}
+                        onBlur={() => setFocusedInput(null)}
+                        placeholder="identifiant-organisation"
+                        className="pl-10 pr-3"
+                      />
+                      {focusedInput === 'org' && (
+                        <motion.div
+                          layoutId="login-input-highlight"
+                          className="absolute inset-0 bg-white/[0.04] -z-10 pointer-events-none"
+                          transition={{ duration: 0.18 }}
+                        />
+                      )}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void loginWithSpace('intranet', 'int-u-2', 'events')}
-                    className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-[11px] font-bold transition"
-                  >
-                    Portail Organisateur →
-                  </button>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void loginWithSpace('intranet', 'int-u-2', 'training')}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition"
-                  >
-                    Portail Responsable Formation →
-                  </button>
                 </div>
               )}
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {spaceAccounts.map((acc) => (
-                <button
-                  key={acc.userId}
+                {/* Email Input */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="login-email"
+                    className="block text-[11px] font-medium text-white/70"
+                  >
+                    Adresse e-mail professionnelle
+                  </label>
+                  <motion.div
+                    className={`relative ${focusedInput === 'email' ? 'z-10' : ''}`}
+                    whileHover={{ scale: 1.005 }}
+                    transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+                  >
+                    <div className="relative flex items-center overflow-hidden rounded-lg">
+                      <Mail
+                        className={`absolute left-3 w-4 h-4 pointer-events-none transition-colors duration-200 ${
+                          focusedInput === 'email' ? 'text-white' : 'text-white/45'
+                        }`}
+                      />
+                      <SignInGlassInput
+                        id="login-email"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        onFocus={() => setFocusedInput('email')}
+                        onBlur={() => setFocusedInput(null)}
+                        placeholder="nom@entreprise.com"
+                        className="pl-10 pr-3"
+                      />
+                      {focusedInput === 'email' && (
+                        <motion.div
+                          layoutId="login-input-highlight"
+                          className="absolute inset-0 bg-white/[0.04] -z-10 pointer-events-none"
+                          transition={{ duration: 0.18 }}
+                        />
+                      )}
+                    </div>
+                  </motion.div>
+                </div>
+
+                {/* Password Input */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="login-password"
+                    className="block text-[11px] font-medium text-white/70"
+                  >
+                    Mot de passe
+                  </label>
+                  <motion.div
+                    className={`relative ${focusedInput === 'password' ? 'z-10' : ''}`}
+                    whileHover={{ scale: 1.005 }}
+                    transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+                  >
+                    <div className="relative flex items-center overflow-hidden rounded-lg">
+                      <Lock
+                        className={`absolute left-3 w-4 h-4 pointer-events-none transition-colors duration-200 ${
+                          focusedInput === 'password' ? 'text-white' : 'text-white/45'
+                        }`}
+                      />
+                      <SignInGlassInput
+                        id="login-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        onFocus={() => setFocusedInput('password')}
+                        onBlur={() => setFocusedInput(null)}
+                        placeholder="••••••••••••"
+                        className="pl-10 pr-10"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                        className="absolute right-2.5 p-1 rounded text-white/50 hover:text-white transition-colors"
+                      >
+                        {showPassword ? (
+                          <Eye className="w-4 h-4" />
+                        ) : (
+                          <EyeClosed className="w-4 h-4" />
+                        )}
+                      </button>
+                      {focusedInput === 'password' && (
+                        <motion.div
+                          layoutId="login-input-highlight"
+                          className="absolute inset-0 bg-white/[0.04] -z-10 pointer-events-none"
+                          transition={{ duration: 0.18 }}
+                        />
+                      )}
+                    </div>
+                  </motion.div>
+                </div>
+
+                {/* Remember Me & Password Help */}
+                <div className="flex items-center justify-between pt-0.5 gap-2">
+                  <label
+                    htmlFor="remember-me"
+                    className="inline-flex items-center gap-2 cursor-pointer select-none text-xs text-white/65 hover:text-white/90 transition-colors"
+                  >
+                    <span className="relative flex items-center justify-center">
+                      <input
+                        id="remember-me"
+                        name="remember-me"
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={() => setRememberMe((v) => !v)}
+                        className="appearance-none h-4 w-4 rounded border border-white/25 bg-white/5 checked:bg-white checked:border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ec7d43]/50 transition-all cursor-pointer"
+                      />
+                      {rememberMe && (
+                        <motion.svg
+                          initial={{ opacity: 0, scale: 0.5 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          xmlns="http://www.w3.org/2000/svg"
+                          width="11"
+                          height="11"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="#071426"
+                          strokeWidth="3.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="absolute pointer-events-none"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </motion.svg>
+                      )}
+                    </span>
+                    <span>Se souvenir de moi</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswordHelp((v) => !v)}
+                    className="text-xs text-white/65 hover:text-white transition-colors whitespace-nowrap"
+                  >
+                    Mot de passe oublié ?
+                  </button>
+                </div>
+
+                {(showPasswordHelp || inviteTokenInput || resetEmailNotice) && (
+                  <div className="p-3 rounded-lg bg-white/[0.05] border border-white/10 text-[11px] leading-relaxed text-white/75 space-y-2">
+                    {resetEmailNotice && (
+                      <div className="p-2 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 font-medium">
+                        {resetEmailNotice}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Recevoir un lien de réinitialisation pour l’e-mail saisi :</span>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleForgotPasswordRequest()}
+                        className="px-2.5 py-1 rounded bg-white text-[#071426] font-semibold text-[11px]"
+                      >
+                        Envoyer le lien
+                      </button>
+                    </div>
+                    <div className="pt-2 border-t border-white/10 space-y-1.5">
+                      <div className="text-white/85 font-semibold">Accepter une invitation d’entreprise :</div>
+                      <SignInGlassInput
+                        type="text"
+                        value={inviteFullName}
+                        onChange={(e) => setInviteFullName(e.target.value)}
+                        placeholder="Nom complet (optionnel)"
+                        className="w-full h-8 text-xs"
+                      />
+                      <div className="flex gap-1.5">
+                        <SignInGlassInput
+                          type="text"
+                          value={inviteTokenInput}
+                          onChange={(e) => setInviteTokenInput(e.target.value)}
+                          placeholder="Jeton d'invitation reçu"
+                          className="flex-1 h-8 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void handleAcceptInvite()}
+                          className="px-2.5 py-1 rounded bg-[#ec7d43] text-white font-semibold text-[11px] whitespace-nowrap"
+                        >
+                          Valider
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Primary Animated Submit CTA */}
+                <motion.button
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.99 }}
+                  type="submit"
+                  disabled={loading}
+                  className="w-full relative group/button mt-2 disabled:opacity-60"
+                >
+                  <div className="absolute inset-0 bg-[#ec7d43]/20 rounded-lg blur-md opacity-0 group-hover/button:opacity-70 transition-opacity duration-300 pointer-events-none" />
+                  <div className="relative overflow-hidden bg-white hover:bg-[#FAF7F2] text-[#071426] font-semibold h-10 rounded-lg transition-colors flex items-center justify-center px-4">
+                    <AnimatePresence mode="wait">
+                      {loading ? (
+                        <motion.div
+                          key="loading"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          className="flex items-center gap-2 text-xs"
+                        >
+                          <div className="w-4 h-4 border-2 border-[#071426]/70 border-t-transparent rounded-full animate-spin" />
+                          <span>Connexion en cours...</span>
+                        </motion.div>
+                      ) : (
+                        <motion.span
+                          key="button-text"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          className="flex items-center justify-center gap-1.5 text-sm font-semibold whitespace-nowrap"
+                        >
+                          <span>
+                            {showClaimForm && needsSuperadminSetup
+                              ? 'Créer et activer le compte Superadmin'
+                              : lockedSpace
+                              ? `Se connecter (${SPACE_LABELS[lockedSpace]})`
+                              : 'Se connecter'}
+                          </span>
+                          <ArrowRight className="w-3.5 h-3.5 group-hover/button:translate-x-1 transition-transform duration-200" />
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </motion.button>
+
+                {/* Divider */}
+                <div className="relative py-1 flex items-center">
+                  <div className="flex-grow border-t border-white/10" />
+                  <span className="mx-3 text-[11px] text-white/50">ou</span>
+                  <div className="flex-grow border-t border-white/10" />
+                </div>
+
+                {/* Google Sign In */}
+                <motion.button
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.99 }}
                   type="button"
                   disabled={loading}
-                  onClick={() => void loginWithSpace(acc.space, acc.userId)}
-                  className="text-left p-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 hover:border-blue-400 dark:hover:border-blue-700 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition group"
+                  onClick={() => void handleGoogleLogin()}
+                  className="w-full relative group/google disabled:opacity-60"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <ProfileAvatar
-                        src={acc.avatarUrl}
-                        name={acc.name}
-                        size="sm"
-                        tone={
-                          acc.space === 'instructor'
-                            ? 'amber'
-                            : acc.space === 'provider'
-                            ? 'purple'
-                            : 'blue'
-                        }
+                  <div className="relative overflow-hidden bg-white/[0.05] hover:bg-white/[0.1] text-white font-medium h-10 rounded-lg border border-white/15 hover:border-white/30 transition-colors flex items-center justify-center gap-2.5 px-4">
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
                       />
-                      <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 group-hover:text-blue-700 dark:group-hover:text-blue-300 truncate">
-                        {acc.name}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {acc.companyLogoUrl && (
-                        <CompanyLogo src={acc.companyLogoUrl} name={acc.organizationName} size="xs" />
-                      )}
-                      <span className="px-1.5 py-0.5 rounded bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-[10px] font-semibold text-gray-600 dark:text-gray-300">
-                        {acc.role}
-                      </span>
-                    </div>
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    <span className="text-xs font-semibold text-white/90 group-hover/google:text-white transition-colors whitespace-nowrap">
+                      {lockedSpace ? `Continuer avec Google (${SPACE_LABELS[lockedSpace]})` : 'Continuer avec Google'}
+                    </span>
+                    <motion.div
+                      className="absolute inset-0 bg-gradient-to-r from-white/0 via-white/[0.08] to-white/0 pointer-events-none"
+                      initial={{ x: '-100%' }}
+                      whileHover={{ x: '100%' }}
+                      transition={{ duration: 0.9, ease: 'easeInOut' }}
+                    />
                   </div>
-                  <div className="text-xs text-gray-500 dark:text-gray-400 truncate mt-1">{acc.subtitle}</div>
-                  <div className="text-[11px] text-gray-400 dark:text-gray-500 truncate mt-0.5">
-                    {acc.email}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
+                </motion.button>
+
+                <p className="text-center text-[11px] text-white/50 pt-1">
+                  Accès réservé aux comptes actifs enregistrés ou invités par un administrateur.
+                </p>
+              </form>
+            </SignInCardShell>
         </div>
       </div>
-    </div>
+    </SignInBackdrop>
   );
 };

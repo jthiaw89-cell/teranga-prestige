@@ -3,13 +3,15 @@ import type { IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
   AuthSpace,
+  ChatFileAttachment,
   ProviderChatContact,
   ProviderChatMessage,
   ProviderChatQuoteRef,
   ProviderChatThread,
   ProviderChatWorkspacePayload,
 } from '../src/types.js';
-import { store } from './db.js';
+import { formatAttachmentsPreview, sanitizeChatAttachments } from './chatAttachmentUtils.js';
+import { findOrgManagerUserId, resolveActiveOrgAndManager, store } from './db.js';
 import { registerModulePersistence } from './persistence.js';
 
 export interface ProviderChatActor {
@@ -51,126 +53,9 @@ interface StoredThread {
   createdAt: string;
 }
 
-const providerChatThreads: StoredThread[] = [
-  {
-    id: 'pchat-1',
-    providerId: 'prov-1',
-    organizerId: 'int-u-2',
-    organizerSpace: 'intranet',
-    requestId: 'req-3',
-    eventTitle: 'Forum Maritime International — Port Autonome de Dakar',
-    eventDate: '2026-11-29',
-    offerId: 'po-1',
-    offerTitle: 'Sonorisation complète, Régie & Animation DJ pour Gala / Conférence',
-    lastMessagePreview: 'Parfait, notre équipe régie sera sur place à 15h30 pour la balance son.',
-    lastMessageAt: '2026-11-20T10:12:00Z',
-    createdAt: '2026-11-12T11:30:00Z',
-  },
-  {
-    id: 'pchat-2',
-    providerId: 'prov-1',
-    organizerId: 'int-u-1',
-    organizerSpace: 'intranet',
-    requestId: 'req-2',
-    eventTitle: 'Séminaire Innovation & Soirée Collaborateurs',
-    eventDate: '2026-12-05',
-    offerId: 'po-1',
-    offerTitle: 'Sonorisation complète, Régie & Animation DJ pour Gala / Conférence',
-    lastMessagePreview: 'Nous avons bien reçu votre devis DEV-PRV-2026-019. Pouvez-vous confirmer les 4 micros HF ?',
-    lastMessageAt: '2026-11-19T16:40:00Z',
-    createdAt: '2026-11-15T16:50:00Z',
-  },
-  {
-    id: 'pchat-3',
-    providerId: 'prov-2',
-    organizerId: 'int-u-2',
-    organizerSpace: 'intranet',
-    requestId: 'req-5',
-    eventTitle: 'Forum Économique Souverain de Diamniadio',
-    eventDate: '2026-12-04',
-    offerId: 'po-4',
-    offerTitle: 'Banquet Teranga & Service Traiteur Gastronomique VIP',
-    lastMessagePreview: 'Bonjour Khady, pouvons-nous prévoir une option sans gluten pour 15 délégués VIP ?',
-    lastMessageAt: '2026-11-20T09:05:00Z',
-    createdAt: '2026-11-17T10:25:00Z',
-  },
-];
+const providerChatThreads: StoredThread[] = [];
 
-const providerChatMessages: ProviderChatMessage[] = [
-  {
-    id: 'pmsg-101',
-    threadId: 'pchat-1',
-    senderId: 'int-u-2',
-    senderName: 'Fatou Binetou Sarr',
-    senderSpace: 'intranet',
-    senderRoleTitle: 'Responsable Opérations & Événementiel',
-    senderAvatarUrl: '/src/assets/images/avatar_fatou_1795100807466.jpg',
-    content:
-      'Bonjour Serigne, la commande CMD-PRV-2026-008 pour le Forum Maritime au CICAD est validée. Confirmez-vous l’installation la veille à 16h00 ?',
-    quoteRef: {
-      requestId: 'req-3',
-      quoteNumber: 'DEV-PRV-2026-014',
-      eventTitle: 'Forum Maritime International',
-      eventDate: '2026-11-29',
-      amountFcfa: 350000,
-      stageLabel: 'Commande confirmée',
-    },
-    readByUserIds: ['int-u-2', 'prov-1'],
-    createdAt: '2026-11-20T09:45:00Z',
-  },
-  {
-    id: 'pmsg-102',
-    threadId: 'pchat-1',
-    senderId: 'prov-1',
-    senderName: 'Serigne Ba',
-    senderSpace: 'provider',
-    senderRoleTitle: 'Teranex Connect Événementiel',
-    senderAvatarUrl: '/src/assets/images/avatar_provider_serigne_1795100808386.jpg',
-    content: 'Parfait, notre équipe régie sera sur place à 15h30 pour la balance son.',
-    readByUserIds: ['prov-1'],
-    createdAt: '2026-11-20T10:12:00Z',
-  },
-  {
-    id: 'pmsg-201',
-    threadId: 'pchat-2',
-    senderId: 'int-u-1',
-    senderName: 'Cheikh Tidiane Fall',
-    senderSpace: 'intranet',
-    senderRoleTitle: 'Directeur Général · Organisateur',
-    senderAvatarUrl: '/src/assets/images/avatar_cheikh_1795100807105.jpg',
-    content:
-      'Nous avons bien reçu votre devis DEV-PRV-2026-019. Pouvez-vous confirmer les 4 micros HF ?',
-    quoteRef: {
-      requestId: 'req-2',
-      quoteNumber: 'DEV-PRV-2026-019',
-      eventTitle: 'Séminaire Innovation & Soirée Collaborateurs',
-      eventDate: '2026-12-05',
-      amountFcfa: 295000,
-      stageLabel: 'Devis envoyé',
-    },
-    readByUserIds: ['int-u-1'],
-    createdAt: '2026-11-19T16:40:00Z',
-  },
-  {
-    id: 'pmsg-301',
-    threadId: 'pchat-3',
-    senderId: 'int-u-2',
-    senderName: 'Fatou Binetou Sarr',
-    senderSpace: 'intranet',
-    senderRoleTitle: 'Responsable Opérations & Événementiel',
-    senderAvatarUrl: '/src/assets/images/avatar_fatou_1795100807466.jpg',
-    content: 'Bonjour Khady, pouvons-nous prévoir une option sans gluten pour 15 délégués VIP ?',
-    quoteRef: {
-      requestId: 'req-5',
-      eventTitle: 'Forum Économique Souverain de Diamniadio',
-      eventDate: '2026-12-04',
-      amountFcfa: 920000,
-      stageLabel: 'Nouvelle demande',
-    },
-    readByUserIds: ['int-u-2'],
-    createdAt: '2026-11-20T09:05:00Z',
-  },
-];
+const providerChatMessages: ProviderChatMessage[] = [];
 
 export function registerProviderChatModule(app: Express, deps: RegisterProviderChatDeps) {
   const { getActiveActor, resolveActorFromIncoming, addAuditLog } = deps;
@@ -470,10 +355,11 @@ export function registerProviderChatModule(app: Express, deps: RegisterProviderC
 
     if (actor.space === 'provider') {
       providerId = actor.id;
+      const fallbackOrg = resolveActiveOrgAndManager(linkedRequest?.requesterOrgId);
       organizerId =
         body.targetUserId?.trim() ||
         linkedRequest?.requesterUserId ||
-        'int-u-2';
+        (fallbackOrg ? findOrgManagerUserId(fallbackOrg.organizationId) || fallbackOrg.managerUserId : '');
       const orgContact = resolveContactById(organizerId);
       if (!orgContact || orgContact.space === 'provider') {
         return res.status(400).json({ error: 'Organisateur destinataire introuvable.' });
@@ -573,11 +459,13 @@ export function registerProviderChatModule(app: Express, deps: RegisterProviderC
     const body = req.body as {
       content?: string;
       quoteRef?: ProviderChatQuoteRef;
+      attachments?: ChatFileAttachment[];
     };
 
     const rawText = typeof body.content === 'string' ? body.content.trim() : '';
-    if (!rawText && !body.quoteRef) {
-      return res.status(400).json({ error: 'Le message ne peut pas être vide.' });
+    const cleanAttachments = sanitizeChatAttachments(body.attachments);
+    if (!rawText && !body.quoteRef && cleanAttachments.length === 0) {
+      return res.status(400).json({ error: 'Le message ou une pièce jointe est requis.' });
     }
     if (rawText.length > 3000) {
       return res.status(400).json({ error: 'Message trop long (max 3 000 caractères).' });
@@ -585,6 +473,10 @@ export function registerProviderChatModule(app: Express, deps: RegisterProviderC
 
     const senderContact = resolveContactById(actor.id);
     const now = new Date().toISOString();
+
+    const fallbackContent = body.quoteRef
+      ? `Référence dossier partagée : ${body.quoteRef?.quoteNumber || body.quoteRef?.eventTitle || 'Prestation'}`
+      : formatAttachmentsPreview(cleanAttachments);
 
     const message: ProviderChatMessage = {
       id: `pmsg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -594,14 +486,18 @@ export function registerProviderChatModule(app: Express, deps: RegisterProviderC
       senderSpace: actor.space,
       senderRoleTitle: senderContact?.roleTitle || actor.role,
       senderAvatarUrl: senderContact?.avatarUrl,
-      content: rawText || `Référence dossier partagée : ${body.quoteRef?.quoteNumber || body.quoteRef?.eventTitle || 'Prestation'}`,
+      content: rawText || fallbackContent,
       quoteRef: body.quoteRef,
+      attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
       readByUserIds: [actor.id],
       createdAt: now,
     };
 
     providerChatMessages.push(message);
-    thread.lastMessagePreview = message.content.slice(0, 140);
+    thread.lastMessagePreview = (
+      rawText ||
+      (cleanAttachments.length > 0 ? `📎 ${cleanAttachments[0].filename}` : message.content)
+    ).slice(0, 140);
     thread.lastMessageAt = now;
 
     const providerView = hydrateThread(thread, thread.providerId);

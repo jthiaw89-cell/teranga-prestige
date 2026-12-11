@@ -7,22 +7,33 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import type {
+  ChatFileAttachment,
   CourseOrganizationSession,
   CourseSessionChecklistItem,
   CourseSessionStatus,
   CourseStatus,
   NgoRoleCode,
+  ProviderBudgetCategory,
+  ProviderBudgetEntryType,
+  ProviderBudgetEnvelope,
+  ProviderBudgetExpense,
+  ProviderBudgetExpenseStatus,
+  ProviderBudgetPaymentMethod,
   TrainingQuoteLineItem,
   TrainingRequestRecord,
   TrainingRequestStage,
   TrainingRequestsOverviewPayload,
 } from '../src/types.js';
+import { formatAttachmentsPreview, sanitizeChatAttachments } from './chatAttachmentUtils.js';
 import {
   db,
+  hashPasswordSecure,
   simpleHash,
   store,
+  verifyStoredPassword,
   type AccountingEntryLine,
   type AccountingUser,
+  type ClientUser,
   type CommissionBeneficiaryType,
   type CommissionPayoutMethod,
   type CommissionRecord,
@@ -31,6 +42,9 @@ import {
   type CommissionStatus,
   type InstructorCourse,
   type InstructorEnrollment,
+  type InstructorModuleReport,
+  type InstructorModuleReportActionItem,
+  type InstructorModuleReportStatus,
   type InstructorUser,
   type IntranetAttachment,
   type IntranetUser,
@@ -64,27 +78,72 @@ import {
   registerCahierModules,
 } from './cahierModules.js';
 import { getEmployeeAvatar, registerEmployeesModule, syncEmployeeAvatar } from './employeesModule.js';
-import { ensureNgoCoreSeed, evaluateNgoTriggers, registerNgoModule } from './ngo/ngoRoutes.js';
+import { registerPayrollModule } from './payrollModule.js';
+import { registerNgoModule } from './ngo/ngoRoutes.js';
 import { getMarketingCampaignsList, registerMarketingModule } from './marketingModule.js';
 import { getTeamsCollections, registerTeamsModule } from './teamsModule.js';
 import { registerProviderChatModule } from './providerChatModule.js';
 import { registerInstructorChatModule } from './instructorChatModule.js';
 import { registerOrganizerPortalModule } from './organizerPortalModule.js';
-import { registerTrainingManagerPortalModule } from './trainingManagerPortalModule.js';
+import {
+  findSessionAttendeeForLearner,
+  registerSessionAttendeeFromLearner,
+  registerTrainingManagerPortalModule,
+  syncSessionAttendeeAttendanceFromInstructor,
+} from './trainingManagerPortalModule.js';
+import { registerClientPortalModule } from './clientPortalModule.js';
 import { registerPublicShowcaseModule } from './publicShowcaseModule.js';
 import { registerAiAssistantModule } from './aiAssistantModule.js';
 import { registerLearningStudioModule } from './learningStudioModule.js';
+import { registerPvModule } from './pvModule.js';
+import { registerContractsModule } from './contractsModule.js';
+import { registerSignatureApiModule } from './signatureApiModule.js';
+import { getUserAccessOverride, registerSettingsModule } from './settingsModule.js';
+import { registerTaxDeclarationsModule } from './taxDeclarationsModule.js';
+import {
+  computeEventDepositState,
+  computeTrainingDepositState,
+  findTriPartyChannelForDossier,
+  registerTriPartyChannelModule,
+} from './triPartyChannelModule.js';
 import {
   attachPersistenceMiddleware,
+  flushPersistenceToPostgres,
   loadServerSnapshot,
+  markSnapshotDirty,
+  registerAfterHydrationHook,
+  registerModulePersistence,
+  saveServerSnapshotNow,
   scheduleServerSave,
+  startPostgresHydrationInBackground,
 } from './persistence.js';
+import { getDemoPlatformStats } from './demoSeedService.js';
+import { createUserSupabaseClient, getSupabaseConfig, verifySupabaseJwt } from './saas/config/supabase.js';
+import {
+  getDbRuntimeStatus,
+  persistAuditLogEntry,
+  persistLoginEventToPostgres,
+  syncUserToSupabaseAuth,
+} from './saas/db/postgresSync.js';
+import {
+  centralErrorHandler,
+  jsonSyntaxErrorHandler,
+  requestContextAndLogger,
+} from './saas/middleware/errorHandler.js';
+import { createRateLimiter } from './saas/middleware/rateLimiter.js';
+import { registerSaasRoutes } from './saas/modules/saasRoutes.js';
+import { ensureDefaultOrganizationAndMembership, saasState } from './saas/store/saasState.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const ROOT_DIR = path.resolve(__dirname, '..');
+const ROOT_DIR = fs.existsSync(path.resolve(__dirname, '../dist'))
+  ? path.resolve(__dirname, '..')
+  : process.cwd();
 
-const PORT = Number(process.env.PORT || 3000);
+const IS_PROD_ENV = process.env.NODE_ENV === 'production';
+const PORT = IS_PROD_ENV
+  ? Number(process.env.PORT || process.env.ACCOUNTING_API_PORT || 3000)
+  : Number(process.env.PORT && process.env.PORT !== '8080' ? process.env.PORT : 3000);
 const HOST = '0.0.0.0';
 
 interface SessionRecord<T> {
@@ -98,9 +157,10 @@ const intranetSessions = new Map<string, SessionRecord<IntranetUser>>();
 const learnerSessions = new Map<string, SessionRecord<LearnerUser>>();
 const instructorSessions = new Map<string, SessionRecord<InstructorUser>>();
 const providerSessions = new Map<string, SessionRecord<ProviderUser>>();
+const clientSessions = new Map<string, SessionRecord<ClientUser>>();
 const superadminSessions = new Map<string, SessionRecord<SuperadminUser>>();
 
-type PlatformSpace = 'intranet' | 'accounting' | 'learner' | 'instructor' | 'provider' | 'superadmin';
+type PlatformSpace = 'intranet' | 'accounting' | 'learner' | 'instructor' | 'provider' | 'client' | 'superadmin';
 
 interface TrainingRealtimeEvent {
   eventType:
@@ -128,14 +188,16 @@ function broadcastTrainingRealtime(event: Omit<TrainingRealtimeEvent, 'timestamp
 }
 
 function addAuditLog(entry: Omit<PlatformAuditLog, 'id' | 'timestamp'>): void {
-  store.auditLogs.unshift({
+  const newLog: PlatformAuditLog = {
     id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     timestamp: new Date().toISOString(),
     ...entry,
-  });
+  };
+  store.auditLogs.unshift(newLog);
   if (store.auditLogs.length > 250) {
     store.auditLogs.length = 250;
   }
+  persistAuditLogEntry(newLog);
 }
 
 function getSessionMapForSpace(
@@ -152,6 +214,8 @@ function getSessionMapForSpace(
       return instructorSessions as unknown as Map<string, SessionRecord<{ id: string }>>;
     case 'provider':
       return providerSessions as unknown as Map<string, SessionRecord<{ id: string }>>;
+    case 'client':
+      return clientSessions as unknown as Map<string, SessionRecord<{ id: string }>>;
     case 'superadmin':
       return superadminSessions as unknown as Map<string, SessionRecord<{ id: string }>>;
   }
@@ -247,7 +311,7 @@ function getAccountingUser(req: Request): AccountingUser | null {
   if (intranetOwner && intranetOwner.role === 'OWNER') {
     return {
       id: intranetOwner.id,
-      organizationId: 'tpd-demo-accounting',
+      organizationId: intranetOwner.organizationId,
       organizationName: intranetOwner.organizationName,
       email: intranetOwner.email,
       name: intranetOwner.name,
@@ -257,6 +321,166 @@ function getAccountingUser(req: Request): AccountingUser | null {
     };
   }
   return null;
+}
+
+async function verifyUserPassword(
+  email: string,
+  password: string,
+  localPasswordHash?: string,
+): Promise<boolean> {
+  if (!password) return false;
+  if (verifyStoredPassword(password, localPasswordHash)) {
+    return true;
+  }
+  const supa = createUserSupabaseClient();
+  if (!supa) return false;
+  try {
+    const { data, error } = await supa.auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password,
+    });
+    return !error && Boolean(data?.user);
+  } catch {
+    return false;
+  }
+}
+
+function resolveOrgManagerRecipient(preferredOrgId?: string): {
+  userId: string;
+  organizationId: string;
+} {
+  const { hrProfiles } = getCahierCollections();
+  const activeManagers = store.intranetUsers.filter(
+    (u) =>
+      u.status !== 'SUSPENDED' &&
+      (!preferredOrgId || u.organizationId === preferredOrgId) &&
+      ['OWNER', 'DIRECTION', 'MANAGER'].includes(u.role),
+  );
+  const picked =
+    activeManagers.find((u) => u.role === 'MANAGER') ||
+    activeManagers.find((u) => u.role === 'DIRECTION') ||
+    activeManagers[0] ||
+    store.intranetUsers.find((u) => u.status !== 'SUSPENDED');
+  if (picked) {
+    return { userId: picked.id, organizationId: picked.organizationId };
+  }
+  const hr = hrProfiles[0];
+  return {
+    userId: hr?.userId || '',
+    organizationId: preferredOrgId || hr?.organizationId || saasState.organizations[0]?.id || '',
+  };
+}
+
+function bootstrapEnvAdminAccounts(): void {
+  const nowIso = new Date().toISOString();
+
+  const superEmail = (process.env.SUPERADMIN_EMAIL || '').trim().toLowerCase();
+  const superPassword = process.env.SUPERADMIN_PASSWORD || '';
+  const superName = (process.env.SUPERADMIN_NAME || 'Super Administrateur').trim();
+  if (superEmail && superPassword.length >= 6) {
+    const existing = store.superadminUsers.find((u) => u.email.toLowerCase() === superEmail);
+    if (existing) {
+      existing.name = superName;
+      existing.passwordHash = hashPasswordSecure(superPassword);
+      existing.status = 'ACTIVE';
+    } else {
+      store.superadminUsers.push({
+        id: `sup-env-${Date.now()}`,
+        email: superEmail,
+        name: superName,
+        role: 'SUPERADMIN',
+        title: 'Super Administrateur Plateforme',
+        passwordHash: hashPasswordSecure(superPassword),
+        status: 'ACTIVE',
+        createdAt: nowIso,
+      });
+    }
+  }
+
+  const intraEmail = (process.env.INTRANET_ADMIN_EMAIL || '').trim().toLowerCase();
+  const intraPassword = process.env.INTRANET_ADMIN_PASSWORD || '';
+  const intraName = (process.env.INTRANET_ADMIN_NAME || 'Administrateur Intranet').trim();
+  const intraOrgName = (process.env.INTRANET_ORGANIZATION_NAME || 'Organisation Principale').trim();
+  const intraOrgId =
+    (process.env.INTRANET_ORGANIZATION_ID || '').trim() ||
+    intraOrgName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') ||
+    'org-principal';
+  if (intraEmail && intraPassword.length >= 6) {
+    const existing = store.intranetUsers.find((u) => u.email.toLowerCase() === intraEmail);
+    const userId = existing?.id || `int-env-${Date.now()}`;
+    if (existing) {
+      existing.organizationId = intraOrgId;
+      existing.organizationName = intraOrgName;
+      existing.name = intraName;
+      existing.role = 'OWNER';
+      existing.passwordHash = hashPasswordSecure(intraPassword);
+      existing.status = 'ACTIVE';
+    } else {
+      store.intranetUsers.push({
+        id: userId,
+        organizationId: intraOrgId,
+        organizationName: intraOrgName,
+        email: intraEmail,
+        name: intraName,
+        role: 'OWNER',
+        title: 'Administrateur Intranet',
+        passwordHash: hashPasswordSecure(intraPassword),
+        status: 'ACTIVE',
+        createdAt: nowIso,
+      });
+    }
+    ensureDefaultOrganizationAndMembership({
+      userId,
+      email: intraEmail,
+      name: intraName,
+      organizationId: intraOrgId,
+      organizationName: intraOrgName,
+      roleCode: 'OWNER',
+      title: 'Administrateur Intranet',
+    });
+  }
+
+  const accEmail = (process.env.ACCOUNTING_ADMIN_EMAIL || '').trim().toLowerCase();
+  const accPassword = process.env.ACCOUNTING_ADMIN_PASSWORD || '';
+  const accName = (process.env.ACCOUNTING_ADMIN_NAME || 'Administrateur Comptable').trim();
+  const accOrgName = (process.env.ACCOUNTING_ORGANIZATION_NAME || intraOrgName).trim();
+  const accOrgId = (process.env.ACCOUNTING_ORGANIZATION_ID || intraOrgId).trim();
+  if (accEmail && accPassword.length >= 6) {
+    const existing = store.accountingUsers.find((u) => u.email.toLowerCase() === accEmail);
+    const userId = existing?.id || `acc-env-${Date.now()}`;
+    if (existing) {
+      existing.organizationId = accOrgId;
+      existing.organizationName = accOrgName;
+      existing.name = accName;
+      existing.role = 'OWNER';
+      existing.passwordHash = hashPasswordSecure(accPassword);
+      existing.status = 'ACTIVE';
+    } else {
+      store.accountingUsers.push({
+        id: userId,
+        organizationId: accOrgId,
+        organizationName: accOrgName,
+        email: accEmail,
+        name: accName,
+        role: 'OWNER',
+        passwordHash: hashPasswordSecure(accPassword),
+        status: 'ACTIVE',
+        createdAt: nowIso,
+      });
+    }
+    ensureDefaultOrganizationAndMembership({
+      userId,
+      email: accEmail,
+      name: accName,
+      organizationId: accOrgId,
+      organizationName: accOrgName,
+      roleCode: 'OWNER',
+      title: 'Administrateur Comptable',
+    });
+  }
 }
 
 function getLearnerUser(req: Request): LearnerUser | null {
@@ -285,6 +509,16 @@ function getProviderUser(req: Request): ProviderUser | null {
   const session = providerSessions.get(token);
   if (!session) return null;
   const fresh = store.providerUsers.find((u) => u.id === session.user.id);
+  if (!fresh || fresh.status === 'SUSPENDED') return null;
+  return fresh;
+}
+
+function getClientUser(req: Request): ClientUser | null {
+  const token = extractToken(req, 'tpd_client_session');
+  if (!token) return null;
+  const session = clientSessions.get(token);
+  if (!session) return null;
+  const fresh = store.clientUsers.find((u) => u.id === session.user.id);
   if (!fresh || fresh.status === 'SUSPENDED') return null;
   return fresh;
 }
@@ -324,6 +558,7 @@ function getActiveActor(req: Request): ActiveActor | null {
   const lrnUser = getLearnerUser(req);
   const instUser = getInstructorUser(req);
   const provUser = getProviderUser(req);
+  const cliUser = getClientUser(req);
   const supUser = getSuperadminUser(req);
 
   const candidates: ActiveActor[] = [];
@@ -393,6 +628,17 @@ function getActiveActor(req: Request): ActiveActor | null {
       organizationName: provUser.companyName,
     });
   }
+  if (cliUser) {
+    candidates.push({
+      id: cliUser.id,
+      space: 'client',
+      role: 'CLIENT',
+      name: cliUser.name,
+      email: cliUser.email,
+      organizationId: cliUser.companyName,
+      organizationName: cliUser.companyName,
+    });
+  }
 
   if (typeof requestedSpace === 'string') {
     const match = candidates.find((c) => c.space === requestedSpace);
@@ -452,14 +698,21 @@ function resolveSseActor(req: Request): ActiveActor | null {
         ? { id: u.id, space: 'provider', role: 'PROVIDER', name: u.name, email: u.email, organizationId: u.companyName, organizationName: u.companyName }
         : null;
     }
+    if (space === 'client') {
+      const s = clientSessions.get(qToken);
+      const u = s ? store.clientUsers.find((x) => x.id === s.user.id) : null;
+      return u && u.status !== 'SUSPENDED'
+        ? { id: u.id, space: 'client', role: 'CLIENT', name: u.name, email: u.email, organizationId: u.companyName, organizationName: u.companyName }
+        : null;
+    }
     return null;
   };
 
-  if (qSpace && ['intranet', 'accounting', 'learner', 'instructor', 'provider', 'superadmin'].includes(qSpace)) {
+  if (qSpace && ['intranet', 'accounting', 'learner', 'instructor', 'provider', 'client', 'superadmin'].includes(qSpace)) {
     const match = checkSpace(qSpace);
     if (match) return match;
   }
-  const order: PlatformSpace[] = ['instructor', 'intranet', 'superadmin', 'learner', 'accounting', 'provider'];
+  const order: PlatformSpace[] = ['instructor', 'intranet', 'superadmin', 'learner', 'accounting', 'provider', 'client'];
   for (const sp of order) {
     const found = checkSpace(sp);
     if (found) return found;
@@ -518,6 +771,13 @@ function resolveActorFromIncoming(req: IncomingMessage): ActiveActor | null {
           ? { id: u.id, space: 'provider', role: 'PROVIDER', name: u.name, email: u.email, organizationId: u.companyName, organizationName: u.companyName }
           : null;
       }
+      if (space === 'client') {
+        const s = clientSessions.get(token);
+        const u = s ? store.clientUsers.find((x) => x.id === s.user.id) : null;
+        return u && u.status !== 'SUSPENDED'
+          ? { id: u.id, space: 'client', role: 'CLIENT', name: u.name, email: u.email, organizationId: u.companyName, organizationName: u.companyName }
+          : null;
+      }
       return null;
     };
 
@@ -528,6 +788,7 @@ function resolveActorFromIncoming(req: IncomingMessage): ActiveActor | null {
       learner: 'tpd_learner_session',
       instructor: 'tpd_instructor_session',
       provider: 'tpd_provider_session',
+      client: 'tpd_client_session',
     };
 
     if (qSpace && cookieNames[qSpace]) {
@@ -535,7 +796,7 @@ function resolveActorFromIncoming(req: IncomingMessage): ActiveActor | null {
       if (m) return m;
     }
 
-    const order: PlatformSpace[] = ['intranet', 'accounting', 'instructor', 'learner', 'provider', 'superadmin'];
+    const order: PlatformSpace[] = ['intranet', 'accounting', 'instructor', 'learner', 'provider', 'client', 'superadmin'];
     for (const sp of order) {
       const tok = qToken || cookies[cookieNames[sp]] || '';
       const found = resolveWithToken(sp, tok);
@@ -559,7 +820,11 @@ function syncDocumentToAccounting(doc: ServerCommercialDocument, actorName: stri
   const totals = calcServerDocTotals(doc);
   if (totals.ttc <= 0) return;
 
-  const accOrgId = 'tpd-demo-accounting';
+  const accOrgId =
+    doc.organizationId ||
+    store.accountingUsers[0]?.organizationId ||
+    resolveOrgManagerRecipient().organizationId ||
+    'default';
   const seq = store.accountingEntries.filter((e) => e.organizationId === accOrgId).length + 1;
   const journalCode = doc.kind === 'CUSTOMER_INVOICE' ? 'VE' : 'AC';
   const lines: AccountingEntryLine[] =
@@ -641,7 +906,11 @@ function syncPaymentToAccounting(
   actorName: string,
 ): void {
   if (doc.kind !== 'CUSTOMER_INVOICE' && doc.kind !== 'SUPPLIER_INVOICE') return;
-  const accOrgId = 'tpd-demo-accounting';
+  const accOrgId =
+    doc.organizationId ||
+    store.accountingUsers[0]?.organizationId ||
+    resolveOrgManagerRecipient().organizationId ||
+    'default';
   const seq = store.accountingEntries.filter((e) => e.organizationId === accOrgId).length + 1;
   const journalCode = payment.method === 'ESPECES' ? 'CA' : 'BQ';
   const treasuryAcc = payment.method === 'ESPECES' ? '571' : '521';
@@ -698,8 +967,9 @@ function syncPaymentToAccounting(
 }
 
 function syncProviderRequestToCrm(reqItem: ProviderServiceRequest, provider: ProviderUser): void {
-  const targetOwnerId = reqItem.requesterUserId || 'int-u-1';
-  const targetOrgId = reqItem.requesterOrgId || 'tpd-demo-intranet';
+  const fallbackOrg = resolveOrgManagerRecipient(reqItem.requesterOrgId);
+  const targetOwnerId = reqItem.requesterUserId || fallbackOrg.userId;
+  const targetOrgId = reqItem.requesterOrgId || fallbackOrg.organizationId;
   const today = new Date().toISOString().slice(0, 10);
 
   let supplierContact: ServerCrmContact | undefined = store.crmContacts.find(
@@ -722,7 +992,9 @@ function syncProviderRequestToCrm(reqItem: ProviderServiceRequest, provider: Pro
     store.crmContacts.unshift(supplierContact);
   }
 
-  let doc = store.crmDocuments.find((d) => d.linkedProviderRequestId === reqItem.id);
+  let doc = store.crmDocuments.find(
+    (d) => d.linkedProviderRequestId === reqItem.id && ['PURCHASE_ORDER', 'SUPPLIER_INVOICE'].includes(d.kind),
+  );
   const htAmount = Math.round(reqItem.amountFcfa / 1.18);
 
   if (reqItem.stage === 'DEVIS_ENVOYE' || reqItem.stage === 'COMMANDE_CONFIRMEE') {
@@ -823,24 +1095,37 @@ function syncProviderRequestToCrm(reqItem: ProviderServiceRequest, provider: Pro
   }
 }
 
-async function createServer(): Promise<void> {
+export function createApiApp(): {
+  app: express.Express;
+  httpServer: http.Server;
+} {
   const app = express();
 
   if (process.env.TRUST_PROXY === 'true') {
     app.set('trust proxy', 1);
   }
 
-  const configuredOrigins = (process.env.APP_ORIGIN || '')
+  const configuredOrigins = [
+    process.env.APP_ORIGIN || '',
+    process.env.FRONTEND_URL || '',
+    process.env.VITE_FRONTEND_URL || '',
+  ]
+    .join(',')
     .split(',')
     .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+
+  app.use(requestContextAndLogger);
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
     if (origin && /^https?:\/\/[^/\s]+$/i.test(origin)) {
       const normalizedOrigin = origin.replace(/\/+$/, '');
+      const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin);
       const allowed =
-        configuredOrigins.length === 0 || configuredOrigins.includes(normalizedOrigin);
+        configuredOrigins.length > 0
+          ? configuredOrigins.includes(normalizedOrigin) || (!IS_PROD_ENV && isLocalOrigin)
+          : !IS_PROD_ENV || isLocalOrigin;
       if (allowed) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
@@ -851,7 +1136,7 @@ async function createServer(): Promise<void> {
         );
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type, Authorization, X-Active-Space',
+          'Content-Type, Authorization, X-Active-Space, X-Organization-Id, X-Supabase-Auth, X-Requested-With, X-Request-Id',
         );
       }
     }
@@ -862,8 +1147,19 @@ async function createServer(): Promise<void> {
     next();
   });
 
+  app.use(
+    '/api',
+    createRateLimiter({
+      windowMs: 60 * 1000,
+      maxRequests: Number(process.env.RATE_LIMIT_MAX || 300),
+      keyPrefix: 'api-global',
+    }),
+  );
+
   app.use(express.json({ limit: '25mb' }));
+  app.use(jsonSyntaxErrorHandler);
   attachPersistenceMiddleware(app);
+  let clientPortalHooks: ReturnType<typeof registerClientPortalModule> | null = null;
 
   function sanitizeImageInput(val: unknown): { valid: boolean; clear?: boolean; value?: string } {
     if (val === '' || val === null) {
@@ -905,25 +1201,69 @@ async function createServer(): Promise<void> {
     return { valid: false };
   }
 
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
+  const buildHealthPayload = () => {
+    const supa = getSupabaseConfig();
+    const dbStatus = getDbRuntimeStatus();
+    return {
       ok: true,
-      mode: db.isMock ? 'in-memory' : 'postgresql',
+      status: 'healthy',
+      service: 'teranga-prestige-api',
+      mode: dbStatus.persistenceMode,
+      database: {
+        configured: dbStatus.configured,
+        connected: dbStatus.connected,
+        migrationsApplied: dbStatus.migrationsApplied,
+        persistenceMode: dbStatus.persistenceMode,
+        tablesDetected: dbStatus.tablesDetected,
+        lastSyncAt: dbStatus.lastSyncAt,
+        ...(IS_PROD_ENV
+          ? {}
+          : {
+              lastError: dbStatus.lastError
+                ? dbStatus.lastError.replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[DB_URI_MASKED]')
+                : null,
+            }),
+      },
+      supabaseConfigured: supa.anonConfigured,
+      supabaseAdminConfigured: supa.serviceRoleConfigured,
+      storageBucket: supa.storageBucket,
+      uptimeSec: typeof process !== 'undefined' && typeof process.uptime === 'function' ? Math.round(process.uptime()) : 0,
       timestamp: new Date().toISOString(),
-    });
+    };
+  };
+
+  app.get('/health', (_req: Request, res: Response) => {
+    res.json(buildHealthPayload());
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json(buildHealthPayload());
   });
 
   // =========================================================================
   // ANNUAIRE DES COMPTES & INSCRIPTION PERSONNELLE ISOLÉE
   // =========================================================================
 
-  app.get('/api/auth/directory', (_req: Request, res: Response) => {
+  app.get('/api/auth/directory', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
     const { tenantsList } = getCahierNgoBridge();
     const resolveOrgType = (orgId: string) =>
       tenantsList.find((t) => t.id === orgId)?.organizationType ||
-      (orgId === 'ong-teranga-solidarite' ? 'ONG_ASSOCIATION' : undefined);
+      saasState.organizations.find((o) => o.id === orgId)?.organizationType;
+    const isGlobalSuperadmin = actor.space === 'superadmin';
+
+    const visibleIntranet = isGlobalSuperadmin
+      ? store.intranetUsers
+      : store.intranetUsers.filter((u) => u.organizationId === actor.organizationId);
+    const visibleAccounting = isGlobalSuperadmin
+      ? store.accountingUsers
+      : store.accountingUsers.filter((u) => u.organizationId === actor.organizationId);
+
     const accounts = [
-      ...store.intranetUsers.map((u) => ({
+      ...visibleIntranet.map((u) => ({
         userId: u.id,
         space: 'intranet' as const,
         name: u.name,
@@ -940,7 +1280,7 @@ async function createServer(): Promise<void> {
         avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
         status: u.status ?? ('ACTIVE' as UserAccountStatus),
       })),
-      ...store.accountingUsers.map((u) => ({
+      ...visibleAccounting.map((u) => ({
         userId: u.id,
         space: 'accounting' as const,
         name: u.name,
@@ -952,60 +1292,86 @@ async function createServer(): Promise<void> {
         avatarUrl: u.avatarUrl || getEmployeeAvatar(u.id, u.email),
         status: u.status ?? ('ACTIVE' as UserAccountStatus),
       })),
-      ...store.learnerUsers.map((u) => ({
-        userId: u.id,
-        space: 'learner' as const,
-        name: u.name,
-        email: u.email,
-        role: 'LEARNER',
-        subtitle: `${u.jobTitle} · ${u.companyName}`,
-        organizationId: u.companyName,
-        organizationName: u.companyName,
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-      })),
-      ...store.instructorUsers.map((u) => ({
-        userId: u.id,
-        space: 'instructor' as const,
-        name: u.name,
-        email: u.email,
-        role: 'INSTRUCTOR',
-        subtitle: `${u.specialty} · ${u.city}`,
-        organizationId: u.city,
-        organizationName: `Formateur · ${u.city}`,
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-      })),
-      ...store.providerUsers.map((u) => ({
-        userId: u.id,
-        space: 'provider' as const,
-        name: u.name,
-        email: u.email,
-        role: 'PROVIDER',
-        subtitle: `${u.roleTitle} · ${u.companyName}`,
-        organizationId: u.companyName,
-        organizationName: u.companyName,
-        avatarUrl: u.avatarUrl,
-        companyLogoUrl: u.companyLogoUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-      })),
-      ...store.superadminUsers.map((u) => ({
-        userId: u.id,
-        space: 'superadmin' as const,
-        name: u.name,
-        email: u.email,
-        role: u.role,
-        subtitle: u.title,
-        organizationId: 'tpd-superadmin',
-        organizationName: 'Administration Plateforme',
-        avatarUrl: u.avatarUrl,
-        status: u.status ?? ('ACTIVE' as UserAccountStatus),
-      })),
+      ...(isGlobalSuperadmin
+        ? [
+            ...store.learnerUsers.map((u) => ({
+              userId: u.id,
+              space: 'learner' as const,
+              name: u.name,
+              email: u.email,
+              role: 'LEARNER',
+              subtitle: `${u.jobTitle} · ${u.companyName}`,
+              organizationId: u.companyName,
+              organizationName: u.companyName,
+              avatarUrl: u.avatarUrl,
+              status: u.status ?? ('ACTIVE' as UserAccountStatus),
+            })),
+            ...store.instructorUsers.map((u) => ({
+              userId: u.id,
+              space: 'instructor' as const,
+              name: u.name,
+              email: u.email,
+              role: 'INSTRUCTOR',
+              subtitle: `${u.specialty} · ${u.city}`,
+              organizationId: u.city,
+              organizationName: `Formateur · ${u.city}`,
+              avatarUrl: u.avatarUrl,
+              status: u.status ?? ('ACTIVE' as UserAccountStatus),
+            })),
+            ...store.providerUsers.map((u) => ({
+              userId: u.id,
+              space: 'provider' as const,
+              name: u.name,
+              email: u.email,
+              role: 'PROVIDER',
+              subtitle: `${u.roleTitle} · ${u.companyName}`,
+              organizationId: u.companyName,
+              organizationName: u.companyName,
+              avatarUrl: u.avatarUrl,
+              companyLogoUrl: u.companyLogoUrl,
+              status: u.status ?? ('ACTIVE' as UserAccountStatus),
+            })),
+            ...store.clientUsers.map((u) => ({
+              userId: u.id,
+              space: 'client' as const,
+              name: u.name,
+              email: u.email,
+              role: 'CLIENT',
+              subtitle: `Client B2B · ${u.companyName}`,
+              organizationId: u.companyName,
+              organizationName: u.companyName,
+              avatarUrl: u.avatarUrl,
+              status: u.status ?? ('ACTIVE' as UserAccountStatus),
+            })),
+            ...store.superadminUsers.map((u) => ({
+              userId: u.id,
+              space: 'superadmin' as const,
+              name: u.name,
+              email: u.email,
+              role: u.role,
+              subtitle: u.title,
+              organizationId: 'platform-admin',
+              organizationName: 'Administration Plateforme',
+              avatarUrl: u.avatarUrl,
+              status: u.status ?? ('ACTIVE' as UserAccountStatus),
+            })),
+          ]
+        : []),
     ];
     return res.json({ accounts });
   });
 
-  app.post('/api/auth/register', (req: Request, res: Response) => {
+  app.post('/api/auth/register', async (req: Request, res: Response) => {
+    const caller = getActiveActor(req);
+    const isAdmin =
+      caller?.space === 'superadmin' && ['SUPERADMIN', 'SECURITY_ADMIN'].includes(caller.role);
+    if (process.env.ALLOW_PUBLIC_SIGNUP !== 'true' && !isAdmin) {
+      return res.status(403).json({
+        error:
+          'L’inscription libre est désactivée. Un compte créé par un administrateur est requis pour accéder à la plateforme.',
+      });
+    }
+
     const { space, name, email, password, organizationOrCompany, roleOrSpecialty, city } = req.body as {
       space?: 'learner' | 'instructor' | 'provider';
       name?: string;
@@ -1025,7 +1391,6 @@ async function createServer(): Promise<void> {
 
     const cleanEmail = email.trim().toLowerCase();
     const token = crypto.randomBytes(24).toString('hex');
-
     const nowIso = new Date().toISOString();
 
     if (space === 'learner') {
@@ -1046,17 +1411,7 @@ async function createServer(): Promise<void> {
       store.learnerUsers.push(created);
       learnerSessions.set(token, { id: token, user: created, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_learner_session', token);
-      addAuditLog({
-        actorId: created.id,
-        actorName: created.name,
-        actorSpace: 'learner',
-        action: 'REGISTER',
-        targetType: 'USER',
-        targetId: created.id,
-        targetLabel: `${created.name} (${created.email})`,
-        details: `Nouveau compte Apprenant B2B inscrit (${created.companyName}).`,
-        severity: 'INFO',
-      });
+      await flushPersistenceToPostgres({ force: true });
       return res.status(201).json({
         token,
         session: {
@@ -1090,17 +1445,7 @@ async function createServer(): Promise<void> {
       store.instructorUsers.push(created);
       instructorSessions.set(token, { id: token, user: created, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_instructor_session', token);
-      addAuditLog({
-        actorId: created.id,
-        actorName: created.name,
-        actorSpace: 'instructor',
-        action: 'REGISTER',
-        targetType: 'USER',
-        targetId: created.id,
-        targetLabel: `${created.name} (${created.email})`,
-        details: `Nouveau compte Formateur Pro inscrit (${created.specialty}).`,
-        severity: 'INFO',
-      });
+      await flushPersistenceToPostgres({ force: true });
       return res.status(201).json({
         token,
         session: {
@@ -1134,17 +1479,7 @@ async function createServer(): Promise<void> {
     store.providerUsers.push(created);
     providerSessions.set(token, { id: token, user: created, createdAt: Date.now() });
     setSessionCookie(res, 'tpd_provider_session', token);
-    addAuditLog({
-      actorId: created.id,
-      actorName: created.name,
-      actorSpace: 'provider',
-      action: 'REGISTER',
-      targetType: 'USER',
-      targetId: created.id,
-      targetLabel: `${created.name} (${created.email})`,
-      details: `Nouveau compte Prestataire Événementiel inscrit (${created.companyName}).`,
-      severity: 'INFO',
-    });
+    await flushPersistenceToPostgres({ force: true });
     return res.status(201).json({
       token,
       session: {
@@ -1160,267 +1495,873 @@ async function createServer(): Promise<void> {
     });
   });
 
-  app.post('/api/auth/google', (req: Request, res: Response) => {
-    const { space, email, displayName, photoUrl } = req.body as {
-      space?: PlatformSpace;
-      email?: string;
-      displayName?: string;
-      photoUrl?: string;
-      firebaseUid?: string;
+  const AUTH_SPACE_PRIORITY: PlatformSpace[] = [
+    'superadmin',
+    'intranet',
+    'accounting',
+    'learner',
+    'instructor',
+    'provider',
+    'client',
+  ];
+
+  const claimRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: Number(process.env.AUTH_RATE_LIMIT_MAX || 40),
+    keyPrefix: 'superadmin-claim',
+    message: 'Trop de tentatives d’initialisation. Réessayez dans quelques minutes.',
+  });
+
+  const isSuperadminInitialized = (): boolean => {
+    const envEmail = (process.env.SUPERADMIN_EMAIL || '').trim();
+    const envPass = process.env.SUPERADMIN_PASSWORD || '';
+    if (envEmail && envPass.length >= 6) return true;
+    return store.superadminUsers.length > 0;
+  };
+
+  app.get('/api/auth/bootstrap-status', (_req: Request, res: Response) => {
+    return res.json({
+      ok: true,
+      needsSuperadminSetup: !isSuperadminInitialized(),
+    });
+  });
+
+  app.post('/api/auth/superadmin/claim', claimRateLimiter, async (req: Request, res: Response) => {
+    if (isSuperadminInitialized()) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Le compte Superadmin est déjà initialisé.',
+        code: 'SUPERADMIN_ALREADY_INITIALIZED',
+      });
+    }
+
+    const { email, name, password } = (req.body || {}) as {
+      email?: unknown;
+      name?: unknown;
+      password?: unknown;
     };
 
-    const targetSpace: PlatformSpace =
-      space && ['intranet', 'accounting', 'learner', 'instructor', 'provider', 'superadmin'].includes(space)
-        ? space
-        : 'intranet';
-    if (!email?.trim()) {
-      return res.status(400).json({ error: 'E-mail Google vérifié requis.' });
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanName =
+      typeof name === 'string' && name.trim().length >= 2
+        ? name.trim().slice(0, 120)
+        : 'Super Administrateur';
+    const rawPassword = typeof password === 'string' ? password : '';
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ ok: false, error: 'Adresse e-mail professionnelle invalide.' });
+    }
+    if (rawPassword.length < 12) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Le mot de passe Superadmin doit contenir au moins 12 caractères.',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const created: SuperadminUser = {
+      id: `sup-${Date.now()}`,
+      email: cleanEmail,
+      name: cleanName,
+      role: 'SUPERADMIN',
+      title: 'Super Administrateur Plateforme',
+      passwordHash: hashPasswordSecure(rawPassword),
+      status: 'ACTIVE',
+      lastLoginAt: nowIso,
+      createdAt: nowIso,
+    };
+
+    store.superadminUsers.push(created);
+    markSnapshotDirty();
+    await flushPersistenceToPostgres({ force: true });
+    void syncUserToSupabaseAuth({
+      email: created.email,
+      password: rawPassword,
+      fullName: created.name,
+    });
+
+    const token = crypto.randomBytes(24).toString('hex');
+    superadminSessions.set(token, { id: token, user: created, createdAt: Date.now() });
+    setSessionCookie(res, 'tpd_superadmin_session', token);
+
+    addAuditLog({
+      actorId: created.id,
+      actorName: created.name,
+      actorSpace: 'superadmin',
+      action: 'SUPERADMIN_INITIALIZED',
+      targetType: 'AUTH',
+      targetId: created.id,
+      targetLabel: `${created.name} (${created.email})`,
+      details: 'Initialisation initiale du compte Superadmin Principal.',
+      severity: 'CRITICAL',
+    });
+
+    persistLoginEventToPostgres({
+      userId: created.id,
+      email: created.email,
+      space: 'superadmin',
+      success: true,
+      ipAddress: req.ip,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    });
+
+    return res.status(201).json({
+      ok: true,
+      token,
+      space: 'superadmin',
+      user: {
+        id: created.id,
+        email: created.email,
+        name: created.name,
+        role: created.role,
+        title: created.title,
+        avatarUrl: created.avatarUrl,
+        organizationId: 'tpd-superadmin',
+        organizationName: 'Administration Plateforme',
+        ...getUserAccessOverride('superadmin', created.id),
+      },
+    });
+  });
+
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    const { space, organizationId, email, password } = req.body as {
+      space?: string;
+      organizationId?: string;
+      email?: string;
+      password?: string;
+    };
+
+    const requestedSpace =
+      typeof space === 'string' && space.trim() ? (space.trim() as PlatformSpace) : undefined;
+    if (requestedSpace && !AUTH_SPACE_PRIORITY.includes(requestedSpace)) {
+      return res.status(400).json({ error: 'Espace d’authentification invalide.' });
+    }
+
+    if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
+      return res.status(401).json({ error: 'Identifiants invalides.' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const cleanName = displayName?.trim() || cleanEmail.split('@')[0];
-    const sanitizedGooglePhoto = photoUrl ? sanitizeAvatarInput(photoUrl) : { valid: true, value: undefined };
-    const safePhotoUrl = sanitizedGooglePhoto.valid ? sanitizedGooglePhoto.value : undefined;
+    const targetOrg = typeof organizationId === 'string' ? organizationId.trim() : '';
+    const spacesToCheck = requestedSpace ? [requestedSpace] : AUTH_SPACE_PRIORITY;
+
+    let matchedSpace: PlatformSpace | null = null;
+    let matchedSuspended: { space: PlatformSpace; id: string; name: string; email: string; organizationId?: string } | null = null;
+    let matchedSuperadmin: SuperadminUser | undefined;
+    let matchedIntranet: IntranetUser | undefined;
+    let matchedAccounting: AccountingUser | undefined;
+    let matchedLearner: LearnerUser | undefined;
+    let matchedInstructor: InstructorUser | undefined;
+    let matchedProvider: ProviderUser | undefined;
+    let matchedClient: ClientUser | undefined;
+
+    for (const candidateSpace of spacesToCheck) {
+      if (candidateSpace === 'superadmin') {
+        const candidate = store.superadminUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+          if (candidate.status === 'SUSPENDED') {
+            matchedSuspended = { space: 'superadmin', id: candidate.id, name: candidate.name, email: candidate.email };
+            break;
+          }
+          matchedSpace = 'superadmin';
+          matchedSuperadmin = candidate;
+          break;
+        }
+      } else if (candidateSpace === 'intranet') {
+        const candidate =
+          store.intranetUsers.find(
+            (u) => (!targetOrg || u.organizationId === targetOrg) && u.email.toLowerCase() === cleanEmail,
+          ) || store.intranetUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+          if (candidate.status === 'SUSPENDED') {
+            matchedSuspended = {
+              space: 'intranet',
+              id: candidate.id,
+              name: candidate.name,
+              email: candidate.email,
+              organizationId: candidate.organizationId,
+            };
+            break;
+          }
+          matchedSpace = 'intranet';
+          matchedIntranet = candidate;
+          break;
+        }
+      } else if (candidateSpace === 'accounting') {
+        const candidate = store.accountingUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+          if (candidate.status === 'SUSPENDED') {
+            matchedSuspended = {
+              space: 'accounting',
+              id: candidate.id,
+              name: candidate.name,
+              email: candidate.email,
+              organizationId: candidate.organizationId,
+            };
+            break;
+          }
+          matchedSpace = 'accounting';
+          matchedAccounting = candidate;
+          break;
+        }
+      } else if (candidateSpace === 'learner') {
+        const candidate = store.learnerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+          if (candidate.status === 'SUSPENDED') {
+            matchedSuspended = { space: 'learner', id: candidate.id, name: candidate.name, email: candidate.email };
+            break;
+          }
+          matchedSpace = 'learner';
+          matchedLearner = candidate;
+          break;
+        }
+      } else if (candidateSpace === 'instructor') {
+        const candidate = store.instructorUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+          if (candidate.status === 'SUSPENDED') {
+            matchedSuspended = { space: 'instructor', id: candidate.id, name: candidate.name, email: candidate.email };
+            break;
+          }
+          matchedSpace = 'instructor';
+          matchedInstructor = candidate;
+          break;
+        }
+      } else if (candidateSpace === 'provider') {
+        const candidate = store.providerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+          if (candidate.status === 'SUSPENDED') {
+            matchedSuspended = { space: 'provider', id: candidate.id, name: candidate.name, email: candidate.email };
+            break;
+          }
+          matchedSpace = 'provider';
+          matchedProvider = candidate;
+          break;
+        }
+      } else if (candidateSpace === 'client') {
+        const candidate = store.clientUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (
+          candidate &&
+          ((await verifyUserPassword(cleanEmail, password, candidate.passwordHash)) ||
+            verifyStoredPassword(password, candidate.temporaryPasswordHash))
+        ) {
+          if (candidate.status === 'SUSPENDED') {
+            matchedSuspended = { space: 'client', id: candidate.id, name: candidate.name, email: candidate.email };
+            break;
+          }
+          matchedSpace = 'client';
+          matchedClient = candidate;
+          break;
+        }
+      }
+    }
+
+    if (matchedSuspended) {
+      addAuditLog({
+        actorId: matchedSuspended.id,
+        actorName: matchedSuspended.name,
+        actorSpace: matchedSuspended.space,
+        action: 'LOGIN_BLOCKED',
+        targetType: 'AUTH',
+        targetId: matchedSuspended.id,
+        targetLabel: `${matchedSuspended.name} (${matchedSuspended.email})`,
+        details: `Tentative de connexion bloquée : compte ${matchedSuspended.space} suspendu.`,
+        severity: matchedSuspended.space === 'superadmin' ? 'CRITICAL' : 'WARNING',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedSuspended.id,
+        organizationId: matchedSuspended.organizationId,
+        email: matchedSuspended.email,
+        space: matchedSuspended.space,
+        success: false,
+        failureReason: 'SUSPENDED',
+        ipAddress: req.ip,
+      });
+      return res.status(403).json({
+        error:
+          matchedSuspended.space === 'client'
+            ? 'Ce compte client est suspendu.'
+            : matchedSuspended.space === 'superadmin'
+            ? 'Ce compte administrateur est suspendu.'
+            : 'Ce compte est suspendu par le Superadmin.',
+      });
+    }
+
+    if (!matchedSpace) {
+      persistLoginEventToPostgres({
+        email: cleanEmail,
+        space: requestedSpace || 'intranet',
+        success: false,
+        failureReason: 'INVALID_CREDENTIALS',
+        ipAddress: req.ip,
+      });
+      return res.status(401).json({ error: 'Identifiants invalides.' });
+    }
+
     const token = crypto.randomBytes(24).toString('hex');
     const nowIso = new Date().toISOString();
+    const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
 
-    if (targetSpace === 'intranet') {
-      let user = store.intranetUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!user) {
-        user = {
-          id: `int-g-${Date.now()}`,
-          organizationId: 'tpd-demo-intranet',
-          organizationName: 'Teranga Prestige Digital',
-          email: cleanEmail,
-          name: cleanName,
-          role: 'OWNER',
-          title: 'Direction · Compte Google vérifié',
-          passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: safePhotoUrl,
-          status: 'ACTIVE',
-          createdAt: nowIso,
-          lastLoginAt: nowIso,
-        };
-        store.intranetUsers.push(user);
-      } else {
-        user.lastLoginAt = nowIso;
-        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
-      }
-      intranetSessions.set(token, { id: token, user, createdAt: Date.now() });
-      setSessionCookie(res, 'tpd_intranet_session', token);
+    if (matchedSpace === 'superadmin' && matchedSuperadmin) {
+      matchedSuperadmin.lastLoginAt = nowIso;
+      addAuditLog({
+        actorId: matchedSuperadmin.id,
+        actorName: matchedSuperadmin.name,
+        actorSpace: 'superadmin',
+        action: 'LOGIN',
+        targetType: 'AUTH',
+        targetId: matchedSuperadmin.id,
+        targetLabel: `${matchedSuperadmin.name} (${matchedSuperadmin.email})`,
+        details: `Connexion console Superadmin (${matchedSuperadmin.role}).`,
+        severity: 'INFO',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedSuperadmin.id,
+        email: matchedSuperadmin.email,
+        space: 'superadmin',
+        success: true,
+        ipAddress: req.ip,
+        userAgent,
+      });
+      superadminSessions.set(token, { id: token, user: matchedSuperadmin, createdAt: Date.now() });
+      setSessionCookie(res, 'tpd_superadmin_session', token);
       scheduleServerSave();
       return res.json({
         token,
-        session: {
-          userId: user.id,
-          space: 'intranet',
-          name: user.name,
-          email: user.email,
-          role: user.role,
-          organizationId: user.organizationId,
-          organizationName: user.organizationName,
-          subtitle: user.title,
-          avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+        space: 'superadmin',
+        user: {
+          id: matchedSuperadmin.id,
+          email: matchedSuperadmin.email,
+          name: matchedSuperadmin.name,
+          role: matchedSuperadmin.role,
+          title: matchedSuperadmin.title,
+          avatarUrl: matchedSuperadmin.avatarUrl,
+          organizationId: 'tpd-superadmin',
+          organizationName: 'Administration Plateforme',
+          ...getUserAccessOverride('superadmin', matchedSuperadmin.id),
         },
       });
     }
 
-    if (targetSpace === 'accounting') {
-      let user = store.accountingUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!user) {
-        user = {
-          id: `acc-g-${Date.now()}`,
-          organizationId: 'tpd-demo-accounting',
-          organizationName: 'Teranga Prestige Digital',
-          email: cleanEmail,
-          name: cleanName,
-          role: 'OWNER',
-          passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: safePhotoUrl,
-          status: 'ACTIVE',
-          createdAt: nowIso,
-          lastLoginAt: nowIso,
-        };
-        store.accountingUsers.push(user);
-      } else {
-        user.lastLoginAt = nowIso;
-        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
-      }
-      accountingSessions.set(token, { id: token, user, createdAt: Date.now() });
+    if (matchedSpace === 'intranet' && matchedIntranet) {
+      matchedIntranet.lastLoginAt = nowIso;
+      addAuditLog({
+        actorId: matchedIntranet.id,
+        actorName: matchedIntranet.name,
+        actorSpace: 'intranet',
+        action: 'LOGIN',
+        targetType: 'AUTH',
+        targetId: matchedIntranet.id,
+        targetLabel: `${matchedIntranet.name} (${matchedIntranet.email})`,
+        details: `Connexion espace Intranet & CRM (${matchedIntranet.role}).`,
+        severity: 'INFO',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedIntranet.id,
+        organizationId: matchedIntranet.organizationId,
+        email: matchedIntranet.email,
+        space: 'intranet',
+        success: true,
+        ipAddress: req.ip,
+        userAgent,
+      });
+      intranetSessions.set(token, { id: token, user: matchedIntranet, createdAt: Date.now() });
+      setSessionCookie(res, 'tpd_intranet_session', token);
+      const { tenantsList, getOrInitTheme } = getCahierNgoBridge();
+      const orgTheme = getOrInitTheme(matchedIntranet.organizationId, matchedIntranet.organizationName);
+      const orgType =
+        tenantsList.find((t) => t.id === matchedIntranet.organizationId)?.organizationType || orgTheme.organizationType;
+      scheduleServerSave();
+      return res.json({
+        token,
+        space: 'intranet',
+        user: {
+          id: matchedIntranet.id,
+          organizationId: matchedIntranet.organizationId,
+          organizationName: matchedIntranet.organizationName,
+          organizationType: orgType,
+          email: matchedIntranet.email,
+          name: matchedIntranet.name,
+          role: matchedIntranet.role,
+          ngoRole: matchedIntranet.ngoRole,
+          assignedProjectIds: matchedIntranet.assignedProjectIds,
+          assignedDonorIds: matchedIntranet.assignedDonorIds,
+          assignedPartnerIds: matchedIntranet.assignedPartnerIds,
+          title: matchedIntranet.title,
+          avatarUrl: matchedIntranet.avatarUrl || getEmployeeAvatar(matchedIntranet.id, matchedIntranet.email),
+          ...getUserAccessOverride('intranet', matchedIntranet.id),
+        },
+      });
+    }
+
+    if (matchedSpace === 'accounting' && matchedAccounting) {
+      matchedAccounting.lastLoginAt = nowIso;
+      addAuditLog({
+        actorId: matchedAccounting.id,
+        actorName: matchedAccounting.name,
+        actorSpace: 'accounting',
+        action: 'LOGIN',
+        targetType: 'AUTH',
+        targetId: matchedAccounting.id,
+        targetLabel: `${matchedAccounting.name} (${matchedAccounting.email})`,
+        details: 'Connexion espace Comptabilité SYSCOHADA.',
+        severity: 'INFO',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedAccounting.id,
+        organizationId: matchedAccounting.organizationId,
+        email: matchedAccounting.email,
+        space: 'accounting',
+        success: true,
+        ipAddress: req.ip,
+        userAgent,
+      });
+      accountingSessions.set(token, { id: token, user: matchedAccounting, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_acc_session', token);
       scheduleServerSave();
       return res.json({
         token,
-        session: {
-          userId: user.id,
-          space: 'accounting',
-          name: user.name,
-          email: user.email,
-          role: user.role,
-          organizationId: user.organizationId,
-          organizationName: user.organizationName,
-          subtitle: 'Comptabilité SYSCOHADA · Google',
-          avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+        space: 'accounting',
+        user: {
+          id: matchedAccounting.id,
+          organizationId: matchedAccounting.organizationId,
+          organizationName: matchedAccounting.organizationName,
+          email: matchedAccounting.email,
+          name: matchedAccounting.name,
+          role: matchedAccounting.role,
+          avatarUrl: matchedAccounting.avatarUrl || getEmployeeAvatar(matchedAccounting.id, matchedAccounting.email),
+          ...getUserAccessOverride('accounting', matchedAccounting.id),
         },
       });
     }
 
-    if (targetSpace === 'learner') {
-      let user = store.learnerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!user) {
-        user = {
-          id: `lrn-g-${Date.now()}`,
-          email: cleanEmail,
-          name: cleanName,
-          companyName: 'Teranga Prestige Digital',
-          jobTitle: 'Apprenant B2B',
-          passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: safePhotoUrl,
-          status: 'ACTIVE',
-          createdAt: nowIso,
-          lastLoginAt: nowIso,
-        };
-        store.learnerUsers.push(user);
-      } else {
-        user.lastLoginAt = nowIso;
-        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
-      }
-      learnerSessions.set(token, { id: token, user, createdAt: Date.now() });
+    if (matchedSpace === 'learner' && matchedLearner) {
+      matchedLearner.lastLoginAt = nowIso;
+      addAuditLog({
+        actorId: matchedLearner.id,
+        actorName: matchedLearner.name,
+        actorSpace: 'learner',
+        action: 'LOGIN',
+        targetType: 'AUTH',
+        targetId: matchedLearner.id,
+        targetLabel: `${matchedLearner.name} (${matchedLearner.email})`,
+        details: 'Connexion espace Apprenant B2B.',
+        severity: 'INFO',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedLearner.id,
+        email: matchedLearner.email,
+        space: 'learner',
+        success: true,
+        ipAddress: req.ip,
+        userAgent,
+      });
+      learnerSessions.set(token, { id: token, user: matchedLearner, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_learner_session', token);
       scheduleServerSave();
       return res.json({
         token,
-        session: {
-          userId: user.id,
-          space: 'learner',
-          name: user.name,
-          email: user.email,
-          role: 'LEARNER',
-          organizationId: user.companyName,
-          organizationName: user.companyName,
-          subtitle: user.jobTitle,
-          avatarUrl: user.avatarUrl,
+        space: 'learner',
+        user: {
+          id: matchedLearner.id,
+          email: matchedLearner.email,
+          name: matchedLearner.name,
+          companyName: matchedLearner.companyName,
+          jobTitle: matchedLearner.jobTitle,
+          avatarUrl: matchedLearner.avatarUrl || getEmployeeAvatar(matchedLearner.id, matchedLearner.email),
+          ...getUserAccessOverride('learner', matchedLearner.id),
         },
       });
     }
 
-    if (targetSpace === 'instructor') {
-      let user = store.instructorUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!user) {
-        user = {
-          id: `inst-g-${Date.now()}`,
-          email: cleanEmail,
-          name: cleanName,
-          specialty: 'Formateur Expert',
-          city: 'Dakar',
-          passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: safePhotoUrl,
-          status: 'ACTIVE',
-          createdAt: nowIso,
-          lastLoginAt: nowIso,
-        };
-        store.instructorUsers.push(user);
-      } else {
-        user.lastLoginAt = nowIso;
-        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
-      }
-      instructorSessions.set(token, { id: token, user, createdAt: Date.now() });
+    if (matchedSpace === 'instructor' && matchedInstructor) {
+      matchedInstructor.lastLoginAt = nowIso;
+      addAuditLog({
+        actorId: matchedInstructor.id,
+        actorName: matchedInstructor.name,
+        actorSpace: 'instructor',
+        action: 'LOGIN',
+        targetType: 'AUTH',
+        targetId: matchedInstructor.id,
+        targetLabel: `${matchedInstructor.name} (${matchedInstructor.email})`,
+        details: 'Connexion espace Formateur Pro.',
+        severity: 'INFO',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedInstructor.id,
+        email: matchedInstructor.email,
+        space: 'instructor',
+        success: true,
+        ipAddress: req.ip,
+        userAgent,
+      });
+      instructorSessions.set(token, { id: token, user: matchedInstructor, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_instructor_session', token);
       scheduleServerSave();
       return res.json({
         token,
-        session: {
-          userId: user.id,
-          space: 'instructor',
-          name: user.name,
-          email: user.email,
-          role: 'INSTRUCTOR',
-          organizationId: user.city,
-          organizationName: `Formateur · ${user.city}`,
-          subtitle: user.specialty,
-          avatarUrl: user.avatarUrl,
+        space: 'instructor',
+        user: {
+          id: matchedInstructor.id,
+          email: matchedInstructor.email,
+          name: matchedInstructor.name,
+          specialty: matchedInstructor.specialty,
+          city: matchedInstructor.city,
+          avatarUrl: matchedInstructor.avatarUrl,
+          ...getUserAccessOverride('instructor', matchedInstructor.id),
         },
       });
     }
 
-    if (targetSpace === 'provider') {
-      let user = store.providerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!user) {
-        user = {
-          id: `prov-g-${Date.now()}`,
-          email: cleanEmail,
-          name: cleanName,
-          companyName: 'Partenaire Événementiel',
-          roleTitle: 'Prestataire Référencé',
-          city: 'Dakar',
-          passwordHash: simpleHash(`google-${Date.now()}`),
-          avatarUrl: safePhotoUrl,
-          status: 'ACTIVE',
-          createdAt: nowIso,
-          lastLoginAt: nowIso,
-        };
-        store.providerUsers.push(user);
-      } else {
-        user.lastLoginAt = nowIso;
-        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
-      }
-      providerSessions.set(token, { id: token, user, createdAt: Date.now() });
+    if (matchedSpace === 'provider' && matchedProvider) {
+      matchedProvider.lastLoginAt = nowIso;
+      addAuditLog({
+        actorId: matchedProvider.id,
+        actorName: matchedProvider.name,
+        actorSpace: 'provider',
+        action: 'LOGIN',
+        targetType: 'AUTH',
+        targetId: matchedProvider.id,
+        targetLabel: `${matchedProvider.name} (${matchedProvider.email})`,
+        details: 'Connexion espace Prestataire Événementiel.',
+        severity: 'INFO',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedProvider.id,
+        email: matchedProvider.email,
+        space: 'provider',
+        success: true,
+        ipAddress: req.ip,
+        userAgent,
+      });
+      providerSessions.set(token, { id: token, user: matchedProvider, createdAt: Date.now() });
       setSessionCookie(res, 'tpd_provider_session', token);
       scheduleServerSave();
       return res.json({
         token,
-        session: {
-          userId: user.id,
-          space: 'provider',
-          name: user.name,
-          email: user.email,
-          role: 'PROVIDER',
-          organizationId: user.companyName,
-          organizationName: user.companyName,
-          subtitle: user.roleTitle,
-          avatarUrl: user.avatarUrl,
-          companyLogoUrl: user.companyLogoUrl,
+        space: 'provider',
+        user: {
+          id: matchedProvider.id,
+          email: matchedProvider.email,
+          name: matchedProvider.name,
+          companyName: matchedProvider.companyName,
+          roleTitle: matchedProvider.roleTitle,
+          city: matchedProvider.city,
+          avatarUrl: matchedProvider.avatarUrl,
+          companyLogoUrl: matchedProvider.companyLogoUrl,
+          ...getUserAccessOverride('provider', matchedProvider.id),
         },
       });
     }
 
-    // superadmin
-    let user = store.superadminUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-    if (!user) {
-      user = {
-        id: `sup-g-${Date.now()}`,
-        email: cleanEmail,
-        name: cleanName,
-        role: 'SUPERADMIN',
-        title: 'Super Administrateur Plateforme',
-        passwordHash: simpleHash(`google-${Date.now()}`),
-        avatarUrl: safePhotoUrl,
-        status: 'ACTIVE',
-        createdAt: nowIso,
-        lastLoginAt: nowIso,
-      };
-      store.superadminUsers.push(user);
-    } else {
-      user.lastLoginAt = nowIso;
-      if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+    if (matchedSpace === 'client' && matchedClient) {
+      matchedClient.lastLoginAt = nowIso;
+      addAuditLog({
+        actorId: matchedClient.id,
+        actorName: matchedClient.name,
+        actorSpace: 'client',
+        action: 'LOGIN',
+        targetType: 'AUTH',
+        targetId: matchedClient.id,
+        targetLabel: `${matchedClient.name} (${matchedClient.email})`,
+        details: `Connexion au Portail Client (${matchedClient.companyName}).`,
+        severity: 'INFO',
+      });
+      persistLoginEventToPostgres({
+        userId: matchedClient.id,
+        email: matchedClient.email,
+        space: 'client',
+        success: true,
+        ipAddress: req.ip,
+        userAgent,
+      });
+      clientSessions.set(token, { id: token, user: matchedClient, createdAt: Date.now() });
+      setSessionCookie(res, 'tpd_client_session', token);
+      scheduleServerSave();
+      return res.json({
+        token,
+        space: 'client',
+        user: {
+          id: matchedClient.id,
+          email: matchedClient.email,
+          name: matchedClient.name,
+          companyName: matchedClient.companyName,
+          phone: matchedClient.phone,
+          avatarUrl: matchedClient.avatarUrl,
+          ...getUserAccessOverride('client', matchedClient.id),
+        },
+      });
     }
-    superadminSessions.set(token, { id: token, user, createdAt: Date.now() });
-    setSessionCookie(res, 'tpd_superadmin_session', token);
-    scheduleServerSave();
-    return res.json({
-      token,
-      session: {
-        userId: user.id,
-        space: 'superadmin',
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        organizationId: 'tpd-superadmin',
-        organizationName: 'Administration Plateforme',
-        subtitle: user.title,
-        avatarUrl: user.avatarUrl,
-      },
-    });
+
+    return res.status(401).json({ error: 'Identifiants invalides.' });
+  });
+
+  app.post('/api/auth/google', async (req: Request, res: Response) => {
+    const { space, accessToken, photoUrl } = req.body as {
+      space?: string;
+      accessToken?: string;
+      photoUrl?: string;
+    };
+
+    const requestedSpace =
+      typeof space === 'string' && space.trim() ? (space.trim() as PlatformSpace) : undefined;
+    if (requestedSpace && !AUTH_SPACE_PRIORITY.includes(requestedSpace)) {
+      return res.status(400).json({ error: 'Espace d’authentification invalide.' });
+    }
+
+    const authHeader = String(req.headers.authorization || '').trim();
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const supabaseToken = (accessToken || bearerToken || '').trim();
+    if (!supabaseToken) {
+      return res.status(403).json({
+        error: 'Authentification Google vérifiée via Supabase requise.',
+      });
+    }
+
+    const verifiedUser = await verifySupabaseJwt(supabaseToken);
+    if (!verifiedUser?.email) {
+      return res.status(401).json({
+        error: 'Jeton Supabase Google invalide ou expiré.',
+      });
+    }
+    if (!verifiedUser.emailVerified) {
+      return res.status(403).json({
+        error: 'Adresse e-mail Google non vérifiée.',
+      });
+    }
+
+    const cleanEmail = verifiedUser.email.trim().toLowerCase();
+    const candidatePhoto = verifiedUser.avatarUrl || photoUrl;
+    const sanitizedGooglePhoto = candidatePhoto
+      ? sanitizeAvatarInput(candidatePhoto)
+      : { valid: true, value: undefined };
+    const safePhotoUrl = sanitizedGooglePhoto.valid ? sanitizedGooglePhoto.value : undefined;
+    const token = crypto.randomBytes(24).toString('hex');
+    const nowIso = new Date().toISOString();
+
+    const denyUnknownAccount = (spaceName: PlatformSpace) => {
+      persistLoginEventToPostgres({
+        email: cleanEmail,
+        space: spaceName,
+        success: false,
+        failureReason: 'ACCOUNT_NOT_FOUND',
+        ipAddress: req.ip,
+      });
+      return res.status(403).json({
+        error:
+          'Aucun compte actif associé à cet e-mail. Contactez votre administrateur.',
+      });
+    };
+
+    const denySuspendedAccount = (spaceName: PlatformSpace, userId: string, organizationId?: string) => {
+      persistLoginEventToPostgres({
+        userId,
+        organizationId,
+        email: cleanEmail,
+        space: spaceName,
+        success: false,
+        failureReason: 'SUSPENDED',
+        ipAddress: req.ip,
+      });
+      return res.status(403).json({ error: 'Ce compte est suspendu.' });
+    };
+
+    const spacesToCheck = requestedSpace ? [requestedSpace] : AUTH_SPACE_PRIORITY;
+
+    for (const targetSpace of spacesToCheck) {
+      if (targetSpace === 'superadmin') {
+        const user = store.superadminUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (!user) continue;
+        if (user.status === 'SUSPENDED') return denySuspendedAccount('superadmin', user.id);
+        user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+        superadminSessions.set(token, { id: token, user, createdAt: Date.now() });
+        setSessionCookie(res, 'tpd_superadmin_session', token);
+        scheduleServerSave();
+        return res.json({
+          token,
+          space: 'superadmin',
+          session: {
+            userId: user.id,
+            space: 'superadmin',
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            organizationId: 'platform-admin',
+            organizationName: 'Administration Plateforme',
+            subtitle: user.title,
+            avatarUrl: user.avatarUrl,
+            ...getUserAccessOverride('superadmin', user.id),
+          },
+        });
+      }
+
+      if (targetSpace === 'intranet') {
+        const user = store.intranetUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (!user) continue;
+        if (user.status === 'SUSPENDED') return denySuspendedAccount('intranet', user.id, user.organizationId);
+        user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+        intranetSessions.set(token, { id: token, user, createdAt: Date.now() });
+        setSessionCookie(res, 'tpd_intranet_session', token);
+        scheduleServerSave();
+        return res.json({
+          token,
+          space: 'intranet',
+          session: {
+            userId: user.id,
+            space: 'intranet',
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            organizationId: user.organizationId,
+            organizationName: user.organizationName,
+            subtitle: user.title,
+            avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+            ...getUserAccessOverride('intranet', user.id),
+          },
+        });
+      }
+
+      if (targetSpace === 'accounting') {
+        const user = store.accountingUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (!user) continue;
+        if (user.status === 'SUSPENDED') return denySuspendedAccount('accounting', user.id, user.organizationId);
+        user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+        accountingSessions.set(token, { id: token, user, createdAt: Date.now() });
+        setSessionCookie(res, 'tpd_acc_session', token);
+        scheduleServerSave();
+        return res.json({
+          token,
+          space: 'accounting',
+          session: {
+            userId: user.id,
+            space: 'accounting',
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            organizationId: user.organizationId,
+            organizationName: user.organizationName,
+            subtitle: 'Comptabilité SYSCOHADA · Google',
+            avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+            ...getUserAccessOverride('accounting', user.id),
+          },
+        });
+      }
+
+      if (targetSpace === 'learner') {
+        const user = store.learnerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (!user) continue;
+        if (user.status === 'SUSPENDED') return denySuspendedAccount('learner', user.id);
+        user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+        learnerSessions.set(token, { id: token, user, createdAt: Date.now() });
+        setSessionCookie(res, 'tpd_learner_session', token);
+        scheduleServerSave();
+        return res.json({
+          token,
+          space: 'learner',
+          session: {
+            userId: user.id,
+            space: 'learner',
+            name: user.name,
+            email: user.email,
+            role: 'LEARNER',
+            organizationId: user.companyName,
+            organizationName: user.companyName,
+            subtitle: user.jobTitle,
+            avatarUrl: user.avatarUrl,
+            ...getUserAccessOverride('learner', user.id),
+          },
+        });
+      }
+
+      if (targetSpace === 'instructor') {
+        const user = store.instructorUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (!user) continue;
+        if (user.status === 'SUSPENDED') return denySuspendedAccount('instructor', user.id);
+        user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+        instructorSessions.set(token, { id: token, user, createdAt: Date.now() });
+        setSessionCookie(res, 'tpd_instructor_session', token);
+        scheduleServerSave();
+        return res.json({
+          token,
+          space: 'instructor',
+          session: {
+            userId: user.id,
+            space: 'instructor',
+            name: user.name,
+            email: user.email,
+            role: 'INSTRUCTOR',
+            organizationId: user.city,
+            organizationName: `Formateur · ${user.city}`,
+            subtitle: user.specialty,
+            avatarUrl: user.avatarUrl,
+            ...getUserAccessOverride('instructor', user.id),
+          },
+        });
+      }
+
+      if (targetSpace === 'provider') {
+        const user = store.providerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (!user) continue;
+        if (user.status === 'SUSPENDED') return denySuspendedAccount('provider', user.id);
+        user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+        providerSessions.set(token, { id: token, user, createdAt: Date.now() });
+        setSessionCookie(res, 'tpd_provider_session', token);
+        scheduleServerSave();
+        return res.json({
+          token,
+          space: 'provider',
+          session: {
+            userId: user.id,
+            space: 'provider',
+            name: user.name,
+            email: user.email,
+            role: 'PROVIDER',
+            organizationId: user.companyName,
+            organizationName: user.companyName,
+            subtitle: user.roleTitle,
+            avatarUrl: user.avatarUrl,
+            companyLogoUrl: user.companyLogoUrl,
+            ...getUserAccessOverride('provider', user.id),
+          },
+        });
+      }
+
+      if (targetSpace === 'client') {
+        const user = store.clientUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (!user) continue;
+        if (user.status === 'SUSPENDED') return denySuspendedAccount('client', user.id);
+        user.lastLoginAt = nowIso;
+        if (safePhotoUrl && !user.avatarUrl) user.avatarUrl = safePhotoUrl;
+        clientSessions.set(token, { id: token, user, createdAt: Date.now() });
+        setSessionCookie(res, 'tpd_client_session', token);
+        scheduleServerSave();
+        return res.json({
+          token,
+          space: 'client',
+          session: {
+            userId: user.id,
+            space: 'client',
+            name: user.name,
+            email: user.email,
+            role: 'CLIENT',
+            organizationId: user.companyName,
+            organizationName: user.companyName,
+            subtitle: `Portail Client · ${user.companyName}`,
+            avatarUrl: user.avatarUrl,
+            ...getUserAccessOverride('client', user.id),
+          },
+        });
+      }
+    }
+
+    return denyUnknownAccount(requestedSpace || 'intranet');
   });
 
   app.patch('/api/profile/avatar', (req: Request, res: Response) => {
@@ -1468,6 +2409,10 @@ async function createServer(): Promise<void> {
           o.providerAvatarUrl = nextAvatar;
         }
       });
+    } else if (actor.space === 'client') {
+      const user = store.clientUsers.find((u) => u.id === actor.id);
+      if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
+      user.avatarUrl = nextAvatar;
     } else if (actor.space === 'superadmin') {
       const user = store.superadminUsers.find((u) => u.id === actor.id);
       if (!user) return res.status(404).json({ error: 'Compte introuvable.' });
@@ -1792,26 +2737,33 @@ async function createServer(): Promise<void> {
   // MODULE DE COMPTABILITÉ (SYSCOHADA)
   // =========================================================================
 
-  app.post('/api/accounting/auth/login', (req: Request, res: Response) => {
-    const { email, password, demoQuickAccess, demoUserId } = req.body as {
+  app.post('/api/accounting/auth/login', async (req: Request, res: Response) => {
+    const { email, password } = req.body as {
       email?: string;
       password?: string;
-      demoQuickAccess?: boolean;
-      demoUserId?: string;
     };
 
     let user: AccountingUser | undefined;
-    if (demoUserId) {
-      user = store.accountingUsers.find((u) => u.id === demoUserId);
-    } else if (demoQuickAccess) {
-      user = store.accountingUsers.find((u) => u.organizationId === 'tpd-demo-accounting');
-    } else if (email && password) {
-      user = store.accountingUsers.find(
-        (u) => u.email.toLowerCase() === email.trim().toLowerCase() && u.passwordHash === simpleHash(password),
+    if (email?.trim() && password) {
+      const cleanEmail = email.trim().toLowerCase();
+      const candidate = store.accountingUsers.find(
+        (u) => u.email.toLowerCase() === cleanEmail,
       );
+      if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+        user = candidate;
+      }
     }
 
     if (!user) {
+      if (email) {
+        persistLoginEventToPostgres({
+          email,
+          space: 'accounting',
+          success: false,
+          failureReason: 'INVALID_CREDENTIALS',
+          ipAddress: req.ip,
+        });
+      }
       return res.status(401).json({ error: 'Identifiants comptables invalides.' });
     }
     if (user.status === 'SUSPENDED') {
@@ -1825,6 +2777,15 @@ async function createServer(): Promise<void> {
         targetLabel: `${user.name} (${user.email})`,
         details: 'Tentative de connexion bloquée : compte comptable suspendu.',
         severity: 'WARNING',
+      });
+      persistLoginEventToPostgres({
+        userId: user.id,
+        organizationId: user.organizationId,
+        email: user.email,
+        space: 'accounting',
+        success: false,
+        failureReason: 'SUSPENDED',
+        ipAddress: req.ip,
       });
       return res.status(403).json({ error: 'Ce compte est suspendu par le Superadmin.' });
     }
@@ -1841,6 +2802,15 @@ async function createServer(): Promise<void> {
       details: 'Connexion espace Comptabilité SYSCOHADA.',
       severity: 'INFO',
     });
+    persistLoginEventToPostgres({
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      space: 'accounting',
+      success: true,
+      ipAddress: req.ip,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    });
 
     const token = crypto.randomBytes(24).toString('hex');
     accountingSessions.set(token, { id: token, user, createdAt: Date.now() });
@@ -1856,6 +2826,7 @@ async function createServer(): Promise<void> {
         name: user.name,
         role: user.role,
         avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+        ...getUserAccessOverride('accounting', user.id),
       },
     });
   });
@@ -1879,6 +2850,7 @@ async function createServer(): Promise<void> {
         name: user.name,
         role: user.role,
         avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+        ...getUserAccessOverride('accounting', user.id),
       },
     });
   });
@@ -1975,13 +2947,14 @@ async function createServer(): Promise<void> {
     if (!user) return res.status(401).json({ error: 'Authentification comptable requise.' });
     if (user.role === 'READ_ONLY') return res.status(403).json({ error: 'Accès en lecture seule.' });
 
-    const { fiscalYearId, journalCode, entryDate, reference, description, lines } = req.body as {
+    const { fiscalYearId, journalCode, entryDate, reference, description, lines, supportingAttachments } = req.body as {
       fiscalYearId?: string;
       journalCode?: string;
       entryDate?: string;
       reference?: string;
       description?: string;
       lines?: AccountingEntryLine[];
+      supportingAttachments?: ChatFileAttachment[];
     };
 
     if (!fiscalYearId || !journalCode || !entryDate || !description || !Array.isArray(lines) || lines.length < 2) {
@@ -1996,6 +2969,7 @@ async function createServer(): Promise<void> {
       });
     }
 
+    const cleanAttachments = sanitizeChatAttachments(supportingAttachments);
     const seq = store.accountingEntries.filter((e) => e.organizationId === user.organizationId).length + 1;
     const entry = {
       id: `ent-${Date.now()}`,
@@ -2013,44 +2987,105 @@ async function createServer(): Promise<void> {
         debit: Number(l.debit || 0),
         credit: Number(l.credit || 0),
       })),
+      supportingAttachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
       createdBy: user.name,
       createdAt: new Date().toISOString(),
     };
     store.accountingEntries.unshift(entry);
+    scheduleServerSave();
     return res.status(201).json({ entry });
+  });
+
+  app.patch('/api/accounting/entries/:entryId/attachments', (req: Request, res: Response) => {
+    const user = getAccountingUser(req);
+    if (!user) return res.status(401).json({ error: 'Authentification comptable requise.' });
+    if (user.role === 'READ_ONLY') return res.status(403).json({ error: 'Accès en lecture seule.' });
+
+    const entry = store.accountingEntries.find(
+      (e) => e.id === req.params.entryId && e.organizationId === user.organizationId,
+    );
+    if (!entry) return res.status(404).json({ error: 'Écriture comptable introuvable.' });
+
+    const { attachments } = req.body as { attachments?: ChatFileAttachment[] };
+    const cleanNew = sanitizeChatAttachments(attachments);
+    if (cleanNew.length === 0) {
+      return res.status(400).json({ error: 'Aucune pièce justificative valide fournie.' });
+    }
+
+    const existing = Array.isArray(entry.supportingAttachments) ? entry.supportingAttachments : [];
+    const merged = [...existing, ...cleanNew].slice(0, 5);
+    entry.supportingAttachments = merged;
+
+    addAuditLog({
+      actorId: user.id,
+      actorName: user.name,
+      actorSpace: 'accounting',
+      action: 'ACCOUNTING_SUPPORTING_DOCS_ATTACHED',
+      targetType: 'SYSTEM',
+      targetLabel: entry.entryNumber,
+      details: `${cleanNew.length} pièce(s) justificative(s) jointe(s) à l’écriture ${entry.entryNumber}.`,
+      severity: 'INFO',
+    });
+
+    scheduleServerSave();
+    return res.json({ entry });
+  });
+
+  app.delete('/api/accounting/entries/:entryId/attachments/:attId', (req: Request, res: Response) => {
+    const user = getAccountingUser(req);
+    if (!user) return res.status(401).json({ error: 'Authentification comptable requise.' });
+    if (user.role === 'READ_ONLY') return res.status(403).json({ error: 'Accès en lecture seule.' });
+
+    const entry = store.accountingEntries.find(
+      (e) => e.id === req.params.entryId && e.organizationId === user.organizationId,
+    );
+    if (!entry) return res.status(404).json({ error: 'Écriture comptable introuvable.' });
+
+    const current = Array.isArray(entry.supportingAttachments) ? entry.supportingAttachments : [];
+    const filtered = current.filter((a) => a.id !== req.params.attId);
+    if (filtered.length === current.length) {
+      return res.status(404).json({ error: 'Pièce justificative introuvable.' });
+    }
+    entry.supportingAttachments = filtered.length > 0 ? filtered : undefined;
+    scheduleServerSave();
+    return res.json({ entry });
   });
 
   // =========================================================================
   // MODULE INTRANET DU PERSONNEL
   // =========================================================================
 
-  app.post('/api/intranet/auth/login', (req: Request, res: Response) => {
-    const { organizationId, email, password, demoRole, demoUserId } = req.body as {
+  app.post('/api/intranet/auth/login', async (req: Request, res: Response) => {
+    const { organizationId, email, password } = req.body as {
       organizationId?: string;
       email?: string;
       password?: string;
-      demoRole?: 'OWNER' | 'MANAGER' | 'EMPLOYEE';
-      demoUserId?: string;
     };
 
     let user: IntranetUser | undefined;
-    if (demoUserId) {
-      user = store.intranetUsers.find((u) => u.id === demoUserId);
-    } else if (demoRole) {
-      user = store.intranetUsers.find(
-        (u) => u.organizationId === 'tpd-demo-intranet' && u.role === demoRole,
-      );
-    } else if (email && password) {
-      const targetOrg = organizationId?.trim() || 'tpd-demo-intranet';
-      user = store.intranetUsers.find(
-        (u) =>
-          u.organizationId === targetOrg &&
-          u.email.toLowerCase() === email.trim().toLowerCase() &&
-          u.passwordHash === simpleHash(password),
-      );
+    if (email?.trim() && password) {
+      const cleanEmail = email.trim().toLowerCase();
+      const targetOrg = organizationId?.trim();
+      const candidate =
+        store.intranetUsers.find(
+          (u) => (!targetOrg || u.organizationId === targetOrg) && u.email.toLowerCase() === cleanEmail,
+        ) ||
+        store.intranetUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+        user = candidate;
+      }
     }
 
     if (!user) {
+      if (email) {
+        persistLoginEventToPostgres({
+          email,
+          space: 'intranet',
+          success: false,
+          failureReason: 'INVALID_CREDENTIALS',
+          ipAddress: req.ip,
+        });
+      }
       return res.status(401).json({ error: 'Identifiants intranet invalides.' });
     }
     if (user.status === 'SUSPENDED') {
@@ -2064,6 +3099,15 @@ async function createServer(): Promise<void> {
         targetLabel: `${user.name} (${user.email})`,
         details: 'Tentative de connexion bloquée : compte intranet suspendu.',
         severity: 'WARNING',
+      });
+      persistLoginEventToPostgres({
+        userId: user.id,
+        organizationId: user.organizationId,
+        email: user.email,
+        space: 'intranet',
+        success: false,
+        failureReason: 'SUSPENDED',
+        ipAddress: req.ip,
       });
       return res.status(403).json({ error: 'Ce compte est suspendu par le Superadmin.' });
     }
@@ -2079,6 +3123,15 @@ async function createServer(): Promise<void> {
       targetLabel: `${user.name} (${user.email})`,
       details: `Connexion espace Intranet & CRM (${user.role}).`,
       severity: 'INFO',
+    });
+    persistLoginEventToPostgres({
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      space: 'intranet',
+      success: true,
+      ipAddress: req.ip,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     });
 
     const token = crypto.randomBytes(24).toString('hex');
@@ -2106,6 +3159,7 @@ async function createServer(): Promise<void> {
         assignedPartnerIds: user.assignedPartnerIds,
         title: user.title,
         avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+        ...getUserAccessOverride('intranet', user.id),
       },
     });
   });
@@ -2139,6 +3193,7 @@ async function createServer(): Promise<void> {
         assignedPartnerIds: user.assignedPartnerIds,
         title: user.title,
         avatarUrl: user.avatarUrl || getEmployeeAvatar(user.id, user.email),
+        ...getUserAccessOverride('intranet', user.id),
       },
     });
   });
@@ -2321,23 +3376,19 @@ async function createServer(): Promise<void> {
   // MODULE ESPACE APPRENANT B2B (EN LIGNE, HYBRIDE, PRÉSENTIEL)
   // =========================================================================
 
-  app.post('/api/learner/auth/login', (req: Request, res: Response) => {
-    const { email, password, demoQuickAccess, demoUserId } = req.body as {
+  app.post('/api/learner/auth/login', async (req: Request, res: Response) => {
+    const { email, password } = req.body as {
       email?: string;
       password?: string;
-      demoQuickAccess?: boolean;
-      demoUserId?: string;
     };
 
     let learner: LearnerUser | undefined;
-    if (demoUserId) {
-      learner = store.learnerUsers.find((u) => u.id === demoUserId);
-    } else if (demoQuickAccess) {
-      learner = store.learnerUsers[0];
-    } else if (email && password) {
-      learner = store.learnerUsers.find(
-        (u) => u.email.toLowerCase() === email.trim().toLowerCase() && u.passwordHash === simpleHash(password),
-      );
+    if (email?.trim() && password) {
+      const cleanEmail = email.trim().toLowerCase();
+      const candidate = store.learnerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+        learner = candidate;
+      }
     }
 
     if (!learner) {
@@ -2384,6 +3435,7 @@ async function createServer(): Promise<void> {
         companyName: learner.companyName,
         jobTitle: learner.jobTitle,
         avatarUrl: learner.avatarUrl || getEmployeeAvatar(learner.id, learner.email),
+        ...getUserAccessOverride('learner', learner.id),
       },
     });
   });
@@ -2406,6 +3458,7 @@ async function createServer(): Promise<void> {
         companyName: learner.companyName,
         jobTitle: learner.jobTitle,
         avatarUrl: learner.avatarUrl || getEmployeeAvatar(learner.id, learner.email),
+        ...getUserAccessOverride('learner', learner.id),
       },
     });
   });
@@ -2461,8 +3514,55 @@ async function createServer(): Promise<void> {
       (n) => n.courseId === course.id && n.learnerId === learnerId,
     );
 
+    const learnerUser = store.learnerUsers.find((u) => u.id === learnerId);
+    const sessionAttendee = learnerUser
+      ? findSessionAttendeeForLearner(course.linkedCourseId, learnerUser.email, learnerUser.name)
+      : undefined;
+    const matchedEnrollment = course.linkedCourseId
+      ? store.instructorEnrollments.find(
+          (e) =>
+            e.courseId === course.linkedCourseId &&
+            (e.learnerId === learnerId ||
+              (learnerUser && e.learnerName.trim().toLowerCase() === learnerUser.name.trim().toLowerCase())),
+        )
+      : undefined;
+
+    const isAbsent =
+      sessionAttendee?.status === 'ABSENT' ||
+      matchedEnrollment?.attendanceStatus === 'ABSENT' ||
+      course.attendanceStatus === 'ABSENT';
+
+    const issuedCertificate = (() => {
+      if (isAbsent) return undefined;
+      if (sessionAttendee?.status === 'ATTESTE' && sessionAttendee.certificateCode) {
+        return {
+          certificateNumber: sessionAttendee.certificateCode,
+          issuedAt: (sessionAttendee.issuedAt || new Date().toISOString()).slice(0, 10),
+          mention: 'Attestation officielle délivrée par le Responsable de Formation',
+          issuedBy:
+            sessionAttendee.issuedByName || 'Responsable de Formation · Teranga Prestige',
+        };
+      }
+      if (!course.linkedCourseId && course.certificate?.issuedBy) {
+        return course.certificate;
+      }
+      return undefined;
+    })();
+
+    const resolvedAttendanceStatus = isAbsent
+      ? 'ABSENT'
+      : issuedCertificate
+        ? 'CERTIFIE'
+        : sessionAttendee?.status === 'PRESENT' || matchedEnrollment?.attendanceStatus === 'PRESENT'
+          ? 'PRESENT'
+          : matchedEnrollment?.attendanceStatus === 'EN_LIGNE_ACTIF'
+            ? 'EN_LIGNE_ACTIF'
+            : 'INSCRIT';
+
     return {
       ...course,
+      certificate: issuedCertificate,
+      attendanceStatus: resolvedAttendanceStatus,
       instructorAvatarUrl: matchedInstructor?.avatarUrl || linked?.instructorAvatarUrl,
       description:
         linked?.description ||
@@ -2474,7 +3574,7 @@ async function createServer(): Promise<void> {
       objectives:
         objectives.length > 0
           ? objectives
-          : ['Maîtriser les compétences clés du référentiel métier', 'Obtenir votre attestation nominative vérifiable'],
+          : ['Maîtriser les compétences clés du référentiel métier', 'Attestation QR code délivrée par le Responsable Formation'],
       sections,
       questions,
       notes,
@@ -2517,22 +3617,9 @@ async function createServer(): Promise<void> {
 
     lesson.completed = typeof completed === 'boolean' ? completed : !lesson.completed;
     const allCompleted = course.lessons.every((l) => l.completed);
-    let newlyCertified = false;
-
-    if (allCompleted && !course.certificate) {
-      const modalityLabel =
-        course.modality === 'EN_LIGNE'
-          ? 'En ligne'
-          : course.modality === 'HYBRIDE'
-          ? 'Hybride'
-          : 'Présentiel';
-      course.certificate = {
-        certificateNumber: `CERT-TPD-2026-${String(Math.floor(1000 + Math.random() * 9000))}`,
-        issuedAt: new Date().toISOString().slice(0, 10),
-        mention: `Validé avec succès — Formation B2B (${modalityLabel})`,
-      };
-      newlyCertified = true;
-    }
+    // Les attestations ne sont jamais générées automatiquement par l'apprenant :
+    // seul le Responsable Formation peut les délivrer via le bouton "Délivrer QR".
+    const newlyCertified = false;
 
     // Synchroniser la progression en temps réel vers l'espace Formateur Pro
     if (course.linkedCourseId) {
@@ -2543,15 +3630,18 @@ async function createServer(): Promise<void> {
       );
       if (enrollment) {
         enrollment.progressPct = pct;
-        enrollment.attendanceStatus = course.certificate
-          ? 'CERTIFIE'
-          : enrollment.modality === 'EN_LIGNE'
-          ? 'EN_LIGNE_ACTIF'
-          : 'PRESENT';
+        if (enrollment.attendanceStatus !== 'CERTIFIE' && enrollment.attendanceStatus !== 'ABSENT') {
+          enrollment.attendanceStatus =
+            enrollment.modality === 'EN_LIGNE' ? 'EN_LIGNE_ACTIF' : 'PRESENT';
+        }
       }
     }
 
-    return res.json({ course: hydrateLearnerCourse(course, learner.id), newlyCertified });
+    return res.json({
+      course: hydrateLearnerCourse(course, learner.id),
+      newlyCertified,
+      allLessonsCompleted: allCompleted,
+    });
   });
 
   app.post('/api/learner/courses/:courseId/questions', (req: Request, res: Response) => {
@@ -2693,6 +3783,7 @@ async function createServer(): Promise<void> {
       enrolledAt: new Date().toISOString().slice(0, 10),
     };
     store.instructorEnrollments.unshift(newEnrollment);
+    registerSessionAttendeeFromLearner(ic, learner);
 
     upsertCommissionForEnrollment(newEnrollment, ic);
 
@@ -2706,23 +3797,19 @@ async function createServer(): Promise<void> {
   // MODULE ESPACE FORMATEUR PRO (CRÉATION & GESTION DE COURS MULTIFORMATS)
   // =========================================================================
 
-  app.post('/api/instructor/auth/login', (req: Request, res: Response) => {
-    const { email, password, demoQuickAccess, demoUserId } = req.body as {
+  app.post('/api/instructor/auth/login', async (req: Request, res: Response) => {
+    const { email, password } = req.body as {
       email?: string;
       password?: string;
-      demoQuickAccess?: boolean;
-      demoUserId?: string;
     };
 
     let instructor: InstructorUser | undefined;
-    if (demoUserId) {
-      instructor = store.instructorUsers.find((u) => u.id === demoUserId);
-    } else if (demoQuickAccess) {
-      instructor = store.instructorUsers[0];
-    } else if (email && password) {
-      instructor = store.instructorUsers.find(
-        (u) => u.email.toLowerCase() === email.trim().toLowerCase() && u.passwordHash === simpleHash(password),
-      );
+    if (email?.trim() && password) {
+      const cleanEmail = email.trim().toLowerCase();
+      const candidate = store.instructorUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+        instructor = candidate;
+      }
     }
 
     if (!instructor) {
@@ -2769,6 +3856,7 @@ async function createServer(): Promise<void> {
         specialty: instructor.specialty,
         city: instructor.city,
         avatarUrl: instructor.avatarUrl,
+        ...getUserAccessOverride('instructor', instructor.id),
       },
     });
   });
@@ -2791,6 +3879,7 @@ async function createServer(): Promise<void> {
         specialty: instructor.specialty,
         city: instructor.city,
         avatarUrl: instructor.avatarUrl,
+        ...getUserAccessOverride('instructor', instructor.id),
       },
     });
   });
@@ -2892,11 +3981,17 @@ async function createServer(): Promise<void> {
       } else {
         canManage = r.requesterUserId === actor.id;
       }
+      const dep = computeTrainingDepositState(r);
+      const triChannel = findTriPartyChannelForDossier('TRAINING', r.id);
       return {
         ...r,
         instructorAvatarUrl: r.instructorId
           ? store.instructorUsers.find((u) => u.id === r.instructorId)?.avatarUrl
           : undefined,
+        depositRequiredFcfa: dep.depositRequiredFcfa,
+        depositPaidFcfa: dep.depositPaidFcfa,
+        depositPaidAt: dep.depositPaidAt,
+        triPartyChannelId: triChannel?.id || r.triPartyChannelId,
         canManage,
       };
     });
@@ -2950,6 +4045,9 @@ async function createServer(): Promise<void> {
     const sessions = store.courseOrganizationSessions
       .filter((s) => s.instructorId === instructor.id)
       .sort((a, b) => a.sessionDate.localeCompare(b.sessionDate));
+    const moduleReports = store.instructorModuleReports
+      .filter((r) => r.instructorId === instructor.id)
+      .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
     const trainingRequestsPayload = buildTrainingRequestsOverviewForActor({
       id: instructor.id,
       space: 'instructor',
@@ -2972,6 +4070,7 @@ async function createServer(): Promise<void> {
       courses,
       enrollments,
       sessions,
+      moduleReports,
       trainingRequestsPayload,
     });
   });
@@ -3022,16 +4121,19 @@ async function createServer(): Promise<void> {
 
     store.instructorCourses.unshift(created);
     if (initialStatus === 'PENDING_VALIDATION') {
-      pushPlatformNotification({
-        userId: 'int-u-2',
-        organizationId: 'tpd-demo-intranet',
-        title: `Nouvelle offre de formation à valider : ${created.title}`,
-        message: `${instructor.name} soumet « ${created.title} » (${created.category}) pour validation et publication sur le site vitrine.`,
-        category: 'WORKFLOW',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP', 'EMAIL'],
-        targetSection: 'training',
-      });
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Nouvelle offre de formation à valider : ${created.title}`,
+          message: `${instructor.name} soumet « ${created.title} » (${created.category}) pour validation et publication sur le site vitrine.`,
+          category: 'WORKFLOW',
+          priority: 'HAUTE',
+          channelsSent: ['IN_APP', 'EMAIL'],
+          targetSection: 'training',
+        });
+      }
     }
     return res.status(201).json({ course: created });
   });
@@ -3084,16 +4186,19 @@ async function createServer(): Promise<void> {
 
     store.instructorCourses[idx] = updated;
     if (nextStatus === 'PENDING_VALIDATION') {
-      pushPlatformNotification({
-        userId: 'int-u-2',
-        organizationId: 'tpd-demo-intranet',
-        title: `Offre de formation soumise pour validation : ${updated.title}`,
-        message: `${instructor.name} a mis à jour et soumis « ${updated.title} » pour publication sur le site vitrine.`,
-        category: 'WORKFLOW',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP'],
-        targetSection: 'training',
-      });
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Offre de formation soumise pour validation : ${updated.title}`,
+          message: `${instructor.name} a mis à jour et soumis « ${updated.title} » pour publication sur le site vitrine.`,
+          category: 'WORKFLOW',
+          priority: 'HAUTE',
+          channelsSent: ['IN_APP'],
+          targetSection: 'training',
+        });
+      }
     }
     return res.json({ course: updated });
   });
@@ -3123,16 +4228,19 @@ async function createServer(): Promise<void> {
     if (status === 'PENDING_VALIDATION') {
       course.submittedAt = now;
       course.rejectionReason = undefined;
-      pushPlatformNotification({
-        userId: 'int-u-2',
-        organizationId: 'tpd-demo-intranet',
-        title: `Offre de formation soumise pour validation : ${course.title}`,
-        message: `${instructor.name} demande la validation et la publication de « ${course.title} » sur le site vitrine.`,
-        category: 'WORKFLOW',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP', 'EMAIL'],
-        targetSection: 'training',
-      });
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Offre de formation soumise pour validation : ${course.title}`,
+          message: `${instructor.name} demande la validation et la publication de « ${course.title} » sur le site vitrine.`,
+          category: 'WORKFLOW',
+          priority: 'HAUTE',
+          channelsSent: ['IN_APP', 'EMAIL'],
+          targetSection: 'training',
+        });
+      }
     }
     course.updatedAt = now;
     return res.json({ course });
@@ -3196,28 +4304,23 @@ async function createServer(): Promise<void> {
     };
     if (!attendanceStatus) return res.status(400).json({ error: 'Statut requis.' });
 
-    enrollment.attendanceStatus = attendanceStatus;
     if (attendanceStatus === 'CERTIFIE') {
-      enrollment.progressPct = 100;
-      // Synchroniser automatiquement la délivrance du certificat côté Espace Apprenant
-      const learnerCourse = store.learnerCourses.find(
-        (c) =>
-          c.linkedCourseId === enrollment.courseId &&
-          (enrollment.learnerId ? c.learnerId === enrollment.learnerId : true),
-      );
-      if (learnerCourse) {
-        learnerCourse.lessons.forEach((l) => {
-          l.completed = true;
-        });
-        if (!learnerCourse.certificate) {
-          learnerCourse.certificate = {
-            certificateNumber: `CERT-TPD-2026-${String(Math.floor(1000 + Math.random() * 9000))}`,
-            issuedAt: new Date().toISOString().slice(0, 10),
-            mention: `Certifié par le formateur ${instructor.name}`,
-          };
-        }
-      }
+      return res.status(403).json({
+        error:
+          'La génération et la délivrance des attestations sont exclusivement réservées au Responsable de Formation.',
+      });
     }
+
+    enrollment.attendanceStatus = attendanceStatus;
+    const matchedLearner = enrollment.learnerId
+      ? store.learnerUsers.find((u) => u.id === enrollment.learnerId)
+      : undefined;
+    syncSessionAttendeeAttendanceFromInstructor(
+      enrollment.courseId,
+      { email: matchedLearner?.email, name: enrollment.learnerName },
+      attendanceStatus,
+    );
+
     return res.json({ enrollment });
   });
 
@@ -3372,7 +4475,20 @@ async function createServer(): Promise<void> {
     if (typeof payload.enrolledCount === 'number' && payload.enrolledCount >= 0) {
       session.enrolledCount = payload.enrolledCount;
     }
-    if (payload.status) session.status = payload.status as CourseSessionStatus;
+    if (payload.status) {
+      if (payload.status === 'EN_COURS' && session.linkedRequestId) {
+        const linkedTr = store.trainingRequests.find((r) => r.id === session.linkedRequestId);
+        if (linkedTr) {
+          const dep = computeTrainingDepositState(linkedTr);
+          if (!dep.isDepositPaid) {
+            return res.status(400).json({
+              error: `Démarrage bloqué : le client doit d’abord régler l’acompte de 50% (${new Intl.NumberFormat('fr-FR').format(dep.depositRequiredFcfa)} FCFA) avant le lancement de la formation.`,
+            });
+          }
+        }
+      }
+      session.status = payload.status as CourseSessionStatus;
+    }
     if (payload.notes !== undefined) session.notes = payload.notes.trim() || undefined;
     if (Array.isArray(payload.checklist)) session.checklist = payload.checklist;
     session.updatedAt = new Date().toISOString();
@@ -3406,6 +4522,423 @@ async function createServer(): Promise<void> {
       instructorId: instructor.id,
     });
 
+    return res.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // RÉDACTEUR DE RAPPORTS DE MODULES FORMATEUR
+  // -------------------------------------------------------------------------
+
+  function computeModuleReportCompleteness(r: {
+    title: string;
+    moduleEndDate: string;
+    pedagogicalSummary: string;
+    acquiredSkillsAndStrengths: string;
+    difficultiesAndBlockers: string;
+    assessmentsAndExercises: string;
+    recommendationsNextModule: string;
+    actionItems: InstructorModuleReportActionItem[];
+  }): number {
+    const checks = [
+      Boolean(r.title.trim()),
+      Boolean(r.moduleEndDate.trim()),
+      Boolean(r.pedagogicalSummary.trim().length >= 20),
+      Boolean(r.acquiredSkillsAndStrengths.trim().length >= 15),
+      Boolean(r.difficultiesAndBlockers.trim().length >= 10),
+      Boolean(r.assessmentsAndExercises.trim().length >= 15),
+      Boolean(r.recommendationsNextModule.trim().length >= 15),
+      Boolean(r.actionItems.some((a) => a.label.trim().length > 0)),
+    ];
+    return Math.round((checks.filter(Boolean).length / checks.length) * 100);
+  }
+
+  function nextModuleReportReference(): string {
+    const year = new Date().getFullYear();
+    const seq = store.instructorModuleReports.length + 1;
+    let candidate = `RPT-MOD-${year}-${String(seq).padStart(3, '0')}`;
+    let counter = seq;
+    while (store.instructorModuleReports.some((r) => r.reference === candidate)) {
+      counter += 1;
+      candidate = `RPT-MOD-${year}-${String(counter).padStart(3, '0')}`;
+    }
+    return candidate;
+  }
+
+  function sanitizeActionItems(
+    items: unknown,
+    fallbackOwner: string,
+    fallbackDate: string,
+  ): InstructorModuleReportActionItem[] {
+    if (!Array.isArray(items)) return [];
+    return items
+      .map((raw, idx) => {
+        const obj = (raw || {}) as Partial<InstructorModuleReportActionItem>;
+        const label = String(obj.label || '').trim();
+        if (!label) return null;
+        return {
+          id: obj.id || `act-mod-${Date.now()}-${idx}`,
+          label,
+          owner: String(obj.owner || fallbackOwner).trim() || fallbackOwner,
+          dueDate: String(obj.dueDate || fallbackDate).trim() || fallbackDate,
+          done: Boolean(obj.done),
+        };
+      })
+      .filter((x): x is InstructorModuleReportActionItem => Boolean(x));
+  }
+
+  app.get('/api/instructor/module-reports', (req: Request, res: Response) => {
+    const instructor = getInstructorUser(req);
+    if (!instructor) return res.status(401).json({ error: 'Authentification formateur requise.' });
+
+    const moduleReports = store.instructorModuleReports
+      .filter((r) => r.instructorId === instructor.id)
+      .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+
+    return res.json({ moduleReports });
+  });
+
+  app.post('/api/instructor/module-reports', (req: Request, res: Response) => {
+    const instructor = getInstructorUser(req);
+    if (!instructor) return res.status(401).json({ error: 'Authentification formateur requise.' });
+
+    const payload = req.body as Partial<InstructorModuleReport>;
+    const course = store.instructorCourses.find(
+      (c) => c.id === payload.courseId && c.instructorId === instructor.id,
+    );
+    if (!course) {
+      return res.status(404).json({ error: 'Cours associé introuvable pour ce formateur.' });
+    }
+
+    const chapterIdx = course.chapters.findIndex((ch) => ch.id === payload.moduleId);
+    const chapter = chapterIdx >= 0 ? course.chapters[chapterIdx] : course.chapters[0];
+    if (!chapter) {
+      return res.status(400).json({ error: 'Veuillez sélectionner un module / chapitre valide.' });
+    }
+
+    const linkedSession = payload.sessionId
+      ? store.courseOrganizationSessions.find(
+          (s) => s.id === payload.sessionId && s.instructorId === instructor.id,
+        )
+      : undefined;
+
+    const now = new Date().toISOString();
+    const moduleEndDate = (payload.moduleEndDate || now.slice(0, 10)).trim();
+    const title =
+      payload.title?.trim() ||
+      `Rapport de fin de module ${chapterIdx >= 0 ? chapterIdx + 1 : 1} — ${chapter.title}`;
+    const pedagogicalSummary = (payload.pedagogicalSummary || '').trim();
+    const acquiredSkillsAndStrengths = (payload.acquiredSkillsAndStrengths || '').trim();
+    const difficultiesAndBlockers = (payload.difficultiesAndBlockers || '').trim();
+    const assessmentsAndExercises = (payload.assessmentsAndExercises || '').trim();
+    const recommendationsNextModule = (payload.recommendationsNextModule || '').trim();
+    const actionItems = sanitizeActionItems(payload.actionItems, instructor.name, moduleEndDate);
+
+    const status: InstructorModuleReportStatus =
+      payload.status === 'FINALISE' || payload.status === 'SOUMIS_RESPONSABLE'
+        ? payload.status
+        : 'BROUILLON';
+
+    const enrolledCount = Math.max(0, Number(payload.enrolledCount ?? linkedSession?.enrolledCount ?? course.enrolledCount ?? 0));
+    const presentCount = Math.min(
+      enrolledCount > 0 ? enrolledCount : Number.MAX_SAFE_INTEGER,
+      Math.max(0, Number(payload.presentCount ?? enrolledCount)),
+    );
+
+    const completenessPct = computeModuleReportCompleteness({
+      title,
+      moduleEndDate,
+      pedagogicalSummary,
+      acquiredSkillsAndStrengths,
+      difficultiesAndBlockers,
+      assessmentsAndExercises,
+      recommendationsNextModule,
+      actionItems,
+    });
+
+    const created: InstructorModuleReport = {
+      id: `rmod-${Date.now()}`,
+      reference: nextModuleReportReference(),
+      instructorId: instructor.id,
+      instructorName: instructor.name,
+      courseId: course.id,
+      courseTitle: course.title,
+      moduleId: chapter.id,
+      moduleTitle: chapter.title,
+      moduleOrder: chapterIdx >= 0 ? chapterIdx + 1 : 1,
+      sessionId: linkedSession?.id,
+      sessionCohortName: linkedSession?.cohortName,
+      clientOrCohortLabel:
+        payload.clientOrCohortLabel?.trim() || linkedSession?.cohortName || undefined,
+      title,
+      moduleEndDate,
+      modality: payload.modality || linkedSession?.modality || course.modality,
+      durationDeliveredHours: Math.max(0.5, Number(payload.durationDeliveredHours ?? 3.5)),
+      enrolledCount,
+      presentCount,
+      completionRatePct: Math.min(100, Math.max(0, Number(payload.completionRatePct ?? 100))),
+      averageEvaluationPct: Math.min(100, Math.max(0, Number(payload.averageEvaluationPct ?? 80))),
+      pedagogicalSummary,
+      acquiredSkillsAndStrengths,
+      difficultiesAndBlockers,
+      assessmentsAndExercises,
+      recommendationsNextModule,
+      actionItems,
+      status,
+      completenessPct,
+      submittedToManagerAt: status === 'SOUMIS_RESPONSABLE' ? now : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.instructorModuleReports.unshift(created);
+
+    if (status === 'SOUMIS_RESPONSABLE') {
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Rapport de fin de module soumis : ${created.reference}`,
+          message: `${instructor.name} a transmis le rapport « ${created.title} » (${created.courseTitle} · ${created.moduleTitle}).`,
+          category: 'WORKFLOW',
+          priority: 'NORMALE',
+          channelsSent: ['IN_APP'],
+          targetSection: 'training',
+        });
+      }
+    }
+
+    return res.status(201).json({ report: created });
+  });
+
+  app.put('/api/instructor/module-reports/:reportId', (req: Request, res: Response) => {
+    const instructor = getInstructorUser(req);
+    if (!instructor) return res.status(401).json({ error: 'Authentification formateur requise.' });
+
+    const idx = store.instructorModuleReports.findIndex(
+      (r) => r.id === req.params.reportId && r.instructorId === instructor.id,
+    );
+    if (idx === -1) return res.status(404).json({ error: 'Rapport de module introuvable.' });
+
+    const existing = store.instructorModuleReports[idx];
+    const payload = req.body as Partial<InstructorModuleReport>;
+
+    const targetCourseId = payload.courseId || existing.courseId;
+    const course = store.instructorCourses.find(
+      (c) => c.id === targetCourseId && c.instructorId === instructor.id,
+    );
+    if (!course) {
+      return res.status(404).json({ error: 'Cours associé introuvable.' });
+    }
+
+    const targetModuleId = payload.moduleId || existing.moduleId;
+    const chapterIdx = course.chapters.findIndex((ch) => ch.id === targetModuleId);
+    const chapter = chapterIdx >= 0 ? course.chapters[chapterIdx] : course.chapters[0];
+    if (!chapter) {
+      return res.status(400).json({ error: 'Module / chapitre introuvable pour ce cours.' });
+    }
+
+    const linkedSession =
+      payload.sessionId !== undefined
+        ? payload.sessionId
+          ? store.courseOrganizationSessions.find(
+              (s) => s.id === payload.sessionId && s.instructorId === instructor.id,
+            )
+          : undefined
+        : existing.sessionId
+        ? store.courseOrganizationSessions.find((s) => s.id === existing.sessionId)
+        : undefined;
+
+    const now = new Date().toISOString();
+    const moduleEndDate = (payload.moduleEndDate ?? existing.moduleEndDate).trim();
+    const title = (payload.title ?? existing.title).trim() || existing.title;
+    const pedagogicalSummary = (payload.pedagogicalSummary ?? existing.pedagogicalSummary).trim();
+    const acquiredSkillsAndStrengths = (
+      payload.acquiredSkillsAndStrengths ?? existing.acquiredSkillsAndStrengths
+    ).trim();
+    const difficultiesAndBlockers = (
+      payload.difficultiesAndBlockers ?? existing.difficultiesAndBlockers
+    ).trim();
+    const assessmentsAndExercises = (
+      payload.assessmentsAndExercises ?? existing.assessmentsAndExercises
+    ).trim();
+    const recommendationsNextModule = (
+      payload.recommendationsNextModule ?? existing.recommendationsNextModule
+    ).trim();
+    const actionItems =
+      payload.actionItems !== undefined
+        ? sanitizeActionItems(payload.actionItems, instructor.name, moduleEndDate)
+        : existing.actionItems;
+
+    const nextStatus: InstructorModuleReportStatus =
+      payload.status && ['BROUILLON', 'FINALISE', 'SOUMIS_RESPONSABLE'].includes(payload.status)
+        ? payload.status
+        : existing.status;
+
+    const enrolledCount = Math.max(0, Number(payload.enrolledCount ?? existing.enrolledCount));
+    const presentCount = Math.min(
+      enrolledCount > 0 ? enrolledCount : Number.MAX_SAFE_INTEGER,
+      Math.max(0, Number(payload.presentCount ?? existing.presentCount)),
+    );
+
+    const completenessPct = computeModuleReportCompleteness({
+      title,
+      moduleEndDate,
+      pedagogicalSummary,
+      acquiredSkillsAndStrengths,
+      difficultiesAndBlockers,
+      assessmentsAndExercises,
+      recommendationsNextModule,
+      actionItems,
+    });
+
+    const newlySubmitted =
+      nextStatus === 'SOUMIS_RESPONSABLE' && existing.status !== 'SOUMIS_RESPONSABLE';
+
+    const updated: InstructorModuleReport = {
+      ...existing,
+      courseId: course.id,
+      courseTitle: course.title,
+      moduleId: chapter.id,
+      moduleTitle: chapter.title,
+      moduleOrder: chapterIdx >= 0 ? chapterIdx + 1 : existing.moduleOrder,
+      sessionId: linkedSession?.id,
+      sessionCohortName: linkedSession?.cohortName,
+      clientOrCohortLabel:
+        payload.clientOrCohortLabel !== undefined
+          ? payload.clientOrCohortLabel.trim() || undefined
+          : existing.clientOrCohortLabel,
+      title,
+      moduleEndDate,
+      modality: payload.modality || existing.modality,
+      durationDeliveredHours: Math.max(
+        0.5,
+        Number(payload.durationDeliveredHours ?? existing.durationDeliveredHours),
+      ),
+      enrolledCount,
+      presentCount,
+      completionRatePct: Math.min(
+        100,
+        Math.max(0, Number(payload.completionRatePct ?? existing.completionRatePct)),
+      ),
+      averageEvaluationPct: Math.min(
+        100,
+        Math.max(0, Number(payload.averageEvaluationPct ?? existing.averageEvaluationPct)),
+      ),
+      pedagogicalSummary,
+      acquiredSkillsAndStrengths,
+      difficultiesAndBlockers,
+      assessmentsAndExercises,
+      recommendationsNextModule,
+      actionItems,
+      status: nextStatus,
+      completenessPct,
+      submittedToManagerAt: newlySubmitted
+        ? now
+        : nextStatus === 'SOUMIS_RESPONSABLE'
+        ? existing.submittedToManagerAt || now
+        : undefined,
+      updatedAt: now,
+    };
+
+    store.instructorModuleReports[idx] = updated;
+
+    if (newlySubmitted) {
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Rapport de fin de module soumis : ${updated.reference}`,
+          message: `${instructor.name} a transmis le rapport « ${updated.title} » (${updated.courseTitle} · ${updated.moduleTitle}).`,
+          category: 'WORKFLOW',
+          priority: 'NORMALE',
+          channelsSent: ['IN_APP'],
+          targetSection: 'training',
+        });
+      }
+    }
+
+    return res.json({ report: updated });
+  });
+
+  app.patch('/api/instructor/module-reports/:reportId/status', (req: Request, res: Response) => {
+    const instructor = getInstructorUser(req);
+    if (!instructor) return res.status(401).json({ error: 'Authentification formateur requise.' });
+
+    const report = store.instructorModuleReports.find(
+      (r) => r.id === req.params.reportId && r.instructorId === instructor.id,
+    );
+    if (!report) return res.status(404).json({ error: 'Rapport de module introuvable.' });
+
+    const { status } = req.body as { status?: InstructorModuleReportStatus };
+    if (!status || !['BROUILLON', 'FINALISE', 'SOUMIS_RESPONSABLE'].includes(status)) {
+      return res.status(400).json({ error: 'Statut invalide.' });
+    }
+
+    const now = new Date().toISOString();
+    const newlySubmitted =
+      status === 'SOUMIS_RESPONSABLE' && report.status !== 'SOUMIS_RESPONSABLE';
+    report.status = status;
+    if (newlySubmitted) {
+      report.submittedToManagerAt = now;
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Rapport de fin de module soumis : ${report.reference}`,
+          message: `${instructor.name} a transmis le rapport « ${report.title} » (${report.courseTitle} · ${report.moduleTitle}).`,
+          category: 'WORKFLOW',
+          priority: 'NORMALE',
+          channelsSent: ['IN_APP'],
+          targetSection: 'training',
+        });
+      }
+    } else if (status === 'BROUILLON') {
+      report.submittedToManagerAt = undefined;
+    }
+    report.updatedAt = now;
+
+    return res.json({ report });
+  });
+
+  app.post('/api/instructor/module-reports/:reportId/duplicate', (req: Request, res: Response) => {
+    const instructor = getInstructorUser(req);
+    if (!instructor) return res.status(401).json({ error: 'Authentification formateur requise.' });
+
+    const source = store.instructorModuleReports.find(
+      (r) => r.id === req.params.reportId && r.instructorId === instructor.id,
+    );
+    if (!source) return res.status(404).json({ error: 'Rapport de module introuvable.' });
+
+    const now = new Date().toISOString();
+    const copy: InstructorModuleReport = {
+      ...structuredClone(source),
+      id: `rmod-${Date.now()}`,
+      reference: nextModuleReportReference(),
+      title: `${source.title} (Copie)`,
+      status: 'BROUILLON',
+      submittedToManagerAt: undefined,
+      managerFeedback: undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.instructorModuleReports.unshift(copy);
+    return res.status(201).json({ report: copy });
+  });
+
+  app.delete('/api/instructor/module-reports/:reportId', (req: Request, res: Response) => {
+    const instructor = getInstructorUser(req);
+    if (!instructor) return res.status(401).json({ error: 'Authentification formateur requise.' });
+
+    const idx = store.instructorModuleReports.findIndex(
+      (r) => r.id === req.params.reportId && r.instructorId === instructor.id,
+    );
+    if (idx === -1) return res.status(404).json({ error: 'Rapport de module introuvable.' });
+
+    store.instructorModuleReports.splice(idx, 1);
     return res.json({ ok: true });
   });
 
@@ -3874,6 +5407,18 @@ async function createServer(): Promise<void> {
       reqItem.quotedAmountFcfa = requestedQuotedAmount;
     }
 
+    if (
+      stage === 'EN_COURS' ||
+      (stage === 'TERMINEE' && reqItem.stage !== 'EN_COURS' && reqItem.stage !== 'TERMINEE')
+    ) {
+      const dep = computeTrainingDepositState(reqItem);
+      if (!dep.isDepositPaid) {
+        return res.status(400).json({
+          error: `Démarrage bloqué : le client doit d’abord régler l’acompte de 50% (${new Intl.NumberFormat('fr-FR').format(dep.depositRequiredFcfa)} FCFA) avant le lancement de la formation.`,
+        });
+      }
+    }
+
     reqItem.stage = stage;
     if (stage === 'VALIDEE_PLANIFIEE' || stage === 'EN_COURS' || stage === 'TERMINEE') {
       if (!reqItem.quoteNumber) reqItem.quoteNumber = `DEV-FRM-2026-${String(seq).padStart(3, '0')}`;
@@ -3939,16 +5484,24 @@ async function createServer(): Promise<void> {
     });
 
     if (stage === 'DEVIS_ENVOYE') {
-      pushPlatformNotification({
-        userId: 'int-u-2',
-        organizationId: 'tpd-demo-intranet',
-        title: `Devis formateur reçu (${reqItem.quoteNumber})`,
-        message: `${reqItem.instructorName || actor.name} a transmis son devis détaillé (${(reqItem.trainerTotalFcfa || 0).toLocaleString('fr-FR')} FCFA) pour ${reqItem.requesterName}. Appliquez la commission (%) et envoyez le devis final client.`,
-        category: 'WORKFLOW',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
-        targetSection: 'training',
-      });
+      const reqUserOrgId = reqItem.requesterUserId
+        ? store.intranetUsers.find((u) => u.id === reqItem.requesterUserId)?.organizationId
+        : undefined;
+      const mgrTarget = resolveOrgManagerRecipient(reqUserOrgId || actor.organizationId);
+      const notifyUserId = reqItem.requesterUserId || mgrTarget.userId;
+      const notifyOrgId = reqUserOrgId || mgrTarget.organizationId;
+      if (notifyUserId && notifyOrgId) {
+        pushPlatformNotification({
+          userId: notifyUserId,
+          organizationId: notifyOrgId,
+          title: `Devis formateur reçu (${reqItem.quoteNumber})`,
+          message: `${reqItem.instructorName || actor.name} a transmis son devis détaillé (${(reqItem.trainerTotalFcfa || 0).toLocaleString('fr-FR')} FCFA) pour ${reqItem.requesterName}. Appliquez la commission (%) et envoyez le devis final client.`,
+          category: 'WORKFLOW',
+          priority: 'HAUTE',
+          channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
+          targetSection: 'training',
+        });
+      }
     }
 
     upsertCommissionForTrainingRequest(reqItem);
@@ -3983,9 +5536,14 @@ async function createServer(): Promise<void> {
     const reqItem = store.trainingRequests.find((r) => r.id === req.params.requestId);
     if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
 
-    const { content } = req.body as { content?: string };
-    if (!content?.trim()) {
-      return res.status(400).json({ error: 'Le message ne peut pas être vide.' });
+    const { content, attachments } = req.body as {
+      content?: string;
+      attachments?: ChatFileAttachment[];
+    };
+    const rawText = typeof content === 'string' ? content.trim() : '';
+    const cleanAttachments = sanitizeChatAttachments(attachments);
+    if (!rawText && cleanAttachments.length === 0) {
+      return res.status(400).json({ error: 'Le message ou une pièce jointe ne peut pas être vide.' });
     }
 
     const now = new Date().toISOString();
@@ -3999,7 +5557,8 @@ async function createServer(): Promise<void> {
       senderId: actor.id,
       senderName: actor.name,
       senderRole: roleLabel,
-      content: content.trim(),
+      content: rawText || formatAttachmentsPreview(cleanAttachments),
+      attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
       createdAt: now,
     };
 
@@ -4018,23 +5577,19 @@ async function createServer(): Promise<void> {
   // MODULE ESPACE PRESTATAIRES ÉVÉNEMENTIELS (OFFRES, DEMANDES, DEVIS, FACTURES)
   // =========================================================================
 
-  app.post('/api/provider/auth/login', (req: Request, res: Response) => {
-    const { email, password, demoQuickAccess, demoUserId } = req.body as {
+  app.post('/api/provider/auth/login', async (req: Request, res: Response) => {
+    const { email, password } = req.body as {
       email?: string;
       password?: string;
-      demoQuickAccess?: boolean;
-      demoUserId?: string;
     };
 
     let provider: ProviderUser | undefined;
-    if (demoUserId) {
-      provider = store.providerUsers.find((u) => u.id === demoUserId);
-    } else if (demoQuickAccess) {
-      provider = store.providerUsers[0];
-    } else if (email && password) {
-      provider = store.providerUsers.find(
-        (u) => u.email.toLowerCase() === email.trim().toLowerCase() && u.passwordHash === simpleHash(password),
-      );
+    if (email?.trim() && password) {
+      const cleanEmail = email.trim().toLowerCase();
+      const candidate = store.providerUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+        provider = candidate;
+      }
     }
 
     if (!provider) {
@@ -4083,6 +5638,7 @@ async function createServer(): Promise<void> {
         city: provider.city,
         avatarUrl: provider.avatarUrl,
         companyLogoUrl: provider.companyLogoUrl,
+        ...getUserAccessOverride('provider', provider.id),
       },
     });
   });
@@ -4107,6 +5663,103 @@ async function createServer(): Promise<void> {
         city: provider.city,
         avatarUrl: provider.avatarUrl,
         companyLogoUrl: provider.companyLogoUrl,
+        ...getUserAccessOverride('provider', provider.id),
+      },
+    });
+  });
+
+  // =========================================================================
+  // AUTHENTIFICATION PORTAIL CLIENT (DEVIS, COMMANDES, LIVRAISONS, FACTURES)
+  // =========================================================================
+
+  app.post('/api/client/auth/login', async (req: Request, res: Response) => {
+    const { email, password } = req.body as {
+      email?: string;
+      password?: string;
+    };
+
+    let client: ClientUser | undefined;
+    if (email?.trim() && password) {
+      const cleanEmail = email.trim().toLowerCase();
+      const candidate = store.clientUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (
+        candidate &&
+        ((await verifyUserPassword(cleanEmail, password, candidate.passwordHash)) ||
+          verifyStoredPassword(password, candidate.temporaryPasswordHash))
+      ) {
+        client = candidate;
+      }
+    }
+
+    if (!client) {
+      return res.status(401).json({ error: 'Identifiants Portail Client invalides.' });
+    }
+    if (client.status === 'SUSPENDED') {
+      addAuditLog({
+        actorId: client.id,
+        actorName: client.name,
+        actorSpace: 'client',
+        action: 'LOGIN_BLOCKED',
+        targetType: 'AUTH',
+        targetId: client.id,
+        targetLabel: `${client.name} (${client.email})`,
+        details: 'Tentative de connexion bloquée : compte client suspendu.',
+        severity: 'WARNING',
+      });
+      return res.status(403).json({ error: 'Ce compte client est suspendu.' });
+    }
+
+    client.lastLoginAt = new Date().toISOString();
+    addAuditLog({
+      actorId: client.id,
+      actorName: client.name,
+      actorSpace: 'client',
+      action: 'LOGIN',
+      targetType: 'AUTH',
+      targetId: client.id,
+      targetLabel: `${client.name} (${client.email})`,
+      details: `Connexion au Portail Client (${client.companyName}).`,
+      severity: 'INFO',
+    });
+
+    const token = crypto.randomBytes(24).toString('hex');
+    clientSessions.set(token, { id: token, user: client, createdAt: Date.now() });
+    setSessionCookie(res, 'tpd_client_session', token);
+    scheduleServerSave();
+
+    return res.json({
+      token,
+      user: {
+        id: client.id,
+        email: client.email,
+        name: client.name,
+        companyName: client.companyName,
+        phone: client.phone,
+        avatarUrl: client.avatarUrl,
+        ...getUserAccessOverride('client', client.id),
+      },
+    });
+  });
+
+  app.post('/api/client/auth/logout', (req: Request, res: Response) => {
+    const token = extractToken(req, 'tpd_client_session');
+    if (token) clientSessions.delete(token);
+    res.clearCookie('tpd_client_session', { path: '/' });
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/client/auth/me', (req: Request, res: Response) => {
+    const client = getClientUser(req);
+    if (!client) return res.status(401).json({ error: 'Non authentifié.' });
+    return res.json({
+      user: {
+        id: client.id,
+        email: client.email,
+        name: client.name,
+        companyName: client.companyName,
+        phone: client.phone,
+        avatarUrl: client.avatarUrl,
+        ...getUserAccessOverride('client', client.id),
       },
     });
   });
@@ -4173,12 +5826,32 @@ async function createServer(): Promise<void> {
     const requests = store.providerRequests
       .filter((r) => r.providerId === provider.id && r.stage !== 'RECUE_ORGANISATEUR')
       .slice()
+      .map((r) => {
+        const dep = computeEventDepositState(r);
+        const triChannel = findTriPartyChannelForDossier('EVENT', r.id);
+        return {
+          ...r,
+          depositRequiredFcfa: dep.depositRequiredFcfa,
+          depositPaidFcfa: dep.depositPaidFcfa,
+          depositPaidAt: dep.depositPaidAt,
+          triPartyChannelId: triChannel?.id || r.triPartyChannelId,
+        };
+      })
       .sort((a, b) => {
         const aTime = new Date(a.updatedAt || a.createdAt).getTime();
         const bTime = new Date(b.updatedAt || b.createdAt).getTime();
         if (bTime !== aTime) return bTime - aTime;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
+
+    const budgetEnvelopes = store.providerBudgetEnvelopes
+      .filter((e) => e.providerId === provider.id)
+      .slice()
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    const budgetExpenses = store.providerBudgetExpenses
+      .filter((x) => x.providerId === provider.id)
+      .slice()
+      .sort((a, b) => (b.date || '').localeCompare(a.date || '') || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
     return res.json({
       provider: {
@@ -4193,6 +5866,8 @@ async function createServer(): Promise<void> {
       },
       offers,
       requests,
+      budgetEnvelopes,
+      budgetExpenses,
     });
   });
 
@@ -4233,16 +5908,19 @@ async function createServer(): Promise<void> {
 
     store.providerOffers.unshift(created);
     if (nextStatus === 'PENDING_VALIDATION') {
-      pushPlatformNotification({
-        userId: 'int-u-2',
-        organizationId: 'tpd-demo-intranet',
-        title: `Nouvelle offre prestataire à valider (${provider.companyName})`,
-        message: `${provider.name} (${provider.companyName}) a soumis « ${created.title} » pour validation et publication sur le site vitrine.`,
-        category: 'SYSTEME',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP', 'EMAIL'],
-        targetSection: 'events',
-      });
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Nouvelle offre prestataire à valider (${provider.companyName})`,
+          message: `${provider.name} (${provider.companyName}) a soumis « ${created.title} » pour validation et publication sur le site vitrine.`,
+          category: 'SYSTEME',
+          priority: 'HAUTE',
+          channelsSent: ['IN_APP', 'EMAIL'],
+          targetSection: 'events',
+        });
+      }
     }
     return res.status(201).json({ offer: created });
   });
@@ -4291,16 +5969,19 @@ async function createServer(): Promise<void> {
 
     store.providerOffers[idx] = updated;
     if (nextStatus === 'PENDING_VALIDATION') {
-      pushPlatformNotification({
-        userId: 'int-u-2',
-        organizationId: 'tpd-demo-intranet',
-        title: `Offre prestataire soumise pour validation (${provider.companyName})`,
-        message: `${provider.name} a mis à jour « ${updated.title} » et demande sa validation pour le site vitrine.`,
-        category: 'SYSTEME',
-        priority: 'NORMALE',
-        channelsSent: ['IN_APP'],
-        targetSection: 'events',
-      });
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Offre prestataire soumise pour validation (${provider.companyName})`,
+          message: `${provider.name} a mis à jour « ${updated.title} » et demande sa validation pour le site vitrine.`,
+          category: 'SYSTEME',
+          priority: 'NORMALE',
+          channelsSent: ['IN_APP'],
+          targetSection: 'events',
+        });
+      }
     }
     return res.json({ offer: updated });
   });
@@ -4331,16 +6012,19 @@ async function createServer(): Promise<void> {
     if (status === 'PENDING_VALIDATION') {
       offer.submittedAt = now;
       offer.rejectionReason = undefined;
-      pushPlatformNotification({
-        userId: 'int-u-2',
-        organizationId: 'tpd-demo-intranet',
-        title: `Offre en attente de validation Vitrine (${provider.companyName})`,
-        message: `${provider.name} a soumis « ${offer.title} » pour publication sur le site vitrine.`,
-        category: 'SYSTEME',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP'],
-        targetSection: 'events',
-      });
+      const mgrTarget = resolveOrgManagerRecipient();
+      if (mgrTarget.userId && mgrTarget.organizationId) {
+        pushPlatformNotification({
+          userId: mgrTarget.userId,
+          organizationId: mgrTarget.organizationId,
+          title: `Offre en attente de validation Vitrine (${provider.companyName})`,
+          message: `${provider.name} a soumis « ${offer.title} » pour publication sur le site vitrine.`,
+          category: 'SYSTEME',
+          priority: 'HAUTE',
+          channelsSent: ['IN_APP'],
+          targetSection: 'events',
+        });
+      }
     }
     offer.updatedAt = now;
     return res.json({ offer });
@@ -4503,6 +6187,15 @@ async function createServer(): Promise<void> {
       });
     }
 
+    if (nextStage === 'EN_COURS') {
+      const dep = computeEventDepositState(reqItem);
+      if (!dep.isDepositPaid) {
+        return res.status(400).json({
+          error: `Démarrage bloqué : le client doit d’abord régler l’acompte de 50% (${new Intl.NumberFormat('fr-FR').format(dep.depositRequiredFcfa)} FCFA) avant le démarrage de la prestation.`,
+        });
+      }
+    }
+
     reqItem.stage = nextStage;
     if (Array.isArray(schedulePlan)) {
       reqItem.schedulePlan = schedulePlan
@@ -4523,16 +6216,21 @@ async function createServer(): Promise<void> {
       if (!reqItem.quoteNumber) {
         reqItem.quoteNumber = `DEV-PRV-2026-${String(seq).padStart(3, '0')}`;
       }
-      pushPlatformNotification({
-        userId: reqItem.requesterUserId || 'int-u-2',
-        organizationId: reqItem.requesterOrgId || 'tpd-demo-intranet',
-        title: `Devis détaillé prestataire reçu (${reqItem.quoteNumber})`,
-        message: `${provider.companyName} a envoyé un devis détaillé de ${new Intl.NumberFormat('fr-FR').format(reqItem.providerTotalFcfa || reqItem.amountFcfa)} FCFA pour ${reqItem.clientCompany}. Appliquez votre commission (%) pour envoyer le devis final au client.`,
-        category: 'WORKFLOW',
-        priority: 'HAUTE',
-        channelsSent: ['IN_APP', 'EMAIL'],
-        targetSection: 'events',
-      });
+      const mgrTarget = resolveOrgManagerRecipient(reqItem.requesterOrgId);
+      const notifyUserId = reqItem.requesterUserId || mgrTarget.userId;
+      const notifyOrgId = reqItem.requesterOrgId || mgrTarget.organizationId;
+      if (notifyUserId && notifyOrgId) {
+        pushPlatformNotification({
+          userId: notifyUserId,
+          organizationId: notifyOrgId,
+          title: `Devis détaillé prestataire reçu (${reqItem.quoteNumber})`,
+          message: `${provider.companyName} a envoyé un devis détaillé de ${new Intl.NumberFormat('fr-FR').format(reqItem.providerTotalFcfa || reqItem.amountFcfa)} FCFA pour ${reqItem.clientCompany}. Appliquez votre commission (%) pour envoyer le devis final au client.`,
+          category: 'WORKFLOW',
+          priority: 'HAUTE',
+          channelsSent: ['IN_APP', 'EMAIL'],
+          targetSection: 'events',
+        });
+      }
     }
     if (stage === 'COMMANDE_CONFIRMEE') {
       if (!reqItem.quoteNumber) reqItem.quoteNumber = `DEV-PRV-2026-${String(seq).padStart(3, '0')}`;
@@ -4546,8 +6244,453 @@ async function createServer(): Promise<void> {
 
     syncProviderRequestToCrm(reqItem, provider);
     upsertCommissionForProviderRequest(reqItem, provider);
+    clientPortalHooks?.broadcastClientEvent({
+      clientEmail: reqItem.clientEmail,
+      clientCompany: reqItem.clientCompany,
+      eventType: 'provider_stage:updated',
+      dossierId: `EVENT:${reqItem.id}`,
+    });
 
     return res.json({ request: reqItem });
+  });
+
+  function computeExpenseStatus(
+    plannedFcfa: number,
+    committedFcfa: number,
+    paidFcfa: number,
+  ): ProviderBudgetExpenseStatus {
+    const base = committedFcfa > 0 ? committedFcfa : plannedFcfa;
+    if (base > 0 && paidFcfa >= base) return 'PAYE';
+    if (paidFcfa > 0) return 'PARTIEL';
+    if (committedFcfa > 0) return 'ENGAGE';
+    return 'PREVU';
+  }
+
+  function buildProviderBudgetPayload(providerId: string) {
+    const envelopes = store.providerBudgetEnvelopes
+      .filter((e) => e.providerId === providerId)
+      .slice()
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    const expenses = store.providerBudgetExpenses
+      .filter((x) => x.providerId === providerId)
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.date || '').localeCompare(a.date || '') ||
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      );
+    return { budgetEnvelopes: envelopes, budgetExpenses: expenses };
+  }
+
+  app.get('/api/provider/budget', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+    return res.json(buildProviderBudgetPayload(provider.id));
+  });
+
+  app.post('/api/provider/budget/envelopes', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+
+    const body = req.body as {
+      title?: string;
+      requestId?: string;
+      allocatedBudgetFcfa?: number;
+      targetMarginPercent?: number;
+      notes?: string;
+    };
+
+    const title = (body.title || '').trim();
+    if (!title) {
+      return res.status(400).json({ error: 'L’intitulé de l’enveloppe budgétaire est requis.' });
+    }
+    const allocatedBudgetFcfa = Math.max(0, Math.round(Number(body.allocatedBudgetFcfa || 0)));
+    const targetMarginPercent = Math.max(
+      0,
+      Math.min(100, Number(body.targetMarginPercent ?? 25)),
+    );
+    const requestId =
+      body.requestId &&
+      store.providerRequests.some((r) => r.id === body.requestId && r.providerId === provider.id)
+        ? body.requestId
+        : undefined;
+
+    const now = new Date().toISOString();
+    const created: ProviderBudgetEnvelope = {
+      id: `pbe-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      providerId: provider.id,
+      requestId,
+      title,
+      allocatedBudgetFcfa,
+      targetMarginPercent,
+      notes: body.notes?.trim() || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.providerBudgetEnvelopes.unshift(created);
+    return res.status(201).json({ envelope: created, ...buildProviderBudgetPayload(provider.id) });
+  });
+
+  app.patch('/api/provider/budget/envelopes/:envelopeId', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+
+    const env = store.providerBudgetEnvelopes.find(
+      (e) => e.id === req.params.envelopeId && e.providerId === provider.id,
+    );
+    if (!env) return res.status(404).json({ error: 'Enveloppe budgétaire introuvable.' });
+
+    const body = req.body as {
+      title?: string;
+      requestId?: string | null;
+      allocatedBudgetFcfa?: number;
+      targetMarginPercent?: number;
+      notes?: string;
+    };
+
+    if (typeof body.title === 'string' && body.title.trim()) {
+      env.title = body.title.trim();
+    }
+    if (body.allocatedBudgetFcfa !== undefined) {
+      env.allocatedBudgetFcfa = Math.max(0, Math.round(Number(body.allocatedBudgetFcfa || 0)));
+    }
+    if (body.targetMarginPercent !== undefined) {
+      env.targetMarginPercent = Math.max(0, Math.min(100, Number(body.targetMarginPercent || 0)));
+    }
+    if (body.requestId === null || body.requestId === '') {
+      env.requestId = undefined;
+    } else if (
+      body.requestId &&
+      store.providerRequests.some((r) => r.id === body.requestId && r.providerId === provider.id)
+    ) {
+      env.requestId = body.requestId;
+    }
+    if (body.notes !== undefined) {
+      env.notes = body.notes.trim() || undefined;
+    }
+    env.updatedAt = new Date().toISOString();
+
+    return res.json({ envelope: env, ...buildProviderBudgetPayload(provider.id) });
+  });
+
+  app.delete('/api/provider/budget/envelopes/:envelopeId', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+
+    const idx = store.providerBudgetEnvelopes.findIndex(
+      (e) => e.id === req.params.envelopeId && e.providerId === provider.id,
+    );
+    if (idx === -1) return res.status(404).json({ error: 'Enveloppe budgétaire introuvable.' });
+
+    const [removed] = store.providerBudgetEnvelopes.splice(idx, 1);
+    store.providerBudgetExpenses.forEach((x) => {
+      if (x.providerId === provider.id && x.envelopeId === removed.id) {
+        x.envelopeId = undefined;
+      }
+    });
+
+    return res.json({ ok: true, ...buildProviderBudgetPayload(provider.id) });
+  });
+
+  app.post('/api/provider/budget/expenses', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+
+    const body = req.body as {
+      envelopeId?: string;
+      requestId?: string;
+      date?: string;
+      type?: ProviderBudgetEntryType;
+      category?: ProviderBudgetCategory;
+      label?: string;
+      supplierName?: string;
+      quantity?: number;
+      unitCostFcfa?: number;
+      plannedFcfa?: number;
+      committedFcfa?: number;
+      paidFcfa?: number;
+      paymentMethod?: ProviderBudgetPaymentMethod;
+      receiptRef?: string;
+      notes?: string;
+    };
+
+    const label = (body.label || '').trim();
+    if (!label) {
+      return res.status(400).json({ error: 'Le libellé de l’achat ou de la dépense est requis.' });
+    }
+
+    const quantity = Math.max(1, Math.round(Number(body.quantity || 1)));
+    const unitCostFcfa = Math.max(0, Math.round(Number(body.unitCostFcfa || 0)));
+    const computedBase = quantity * unitCostFcfa;
+    const plannedFcfa = Math.max(0, Math.round(Number(body.plannedFcfa ?? computedBase)));
+    const committedFcfa = Math.max(0, Math.round(Number(body.committedFcfa ?? computedBase)));
+    const paidFcfa = Math.max(0, Math.round(Number(body.paidFcfa ?? 0)));
+
+    const validTypes: ProviderBudgetEntryType[] = ['ACHAT', 'DEPENSE', 'LOCATION', 'MAIN_OEUVRE'];
+    const validCategories: ProviderBudgetCategory[] = [
+      'MATERIEL',
+      'ACHATS_FOURNITURES',
+      'MAIN_OEUVRE',
+      'TRANSPORT_LOGISTIQUE',
+      'SOUS_TRAITANCE',
+      'COMMUNICATION_DIVERS',
+    ];
+    const validMethods: ProviderBudgetPaymentMethod[] = [
+      'WAVE_OM',
+      'VIREMENT',
+      'ESPECES',
+      'CHEQUE',
+      'CARTE',
+    ];
+
+    const linkedEnvelope = body.envelopeId
+      ? store.providerBudgetEnvelopes.find(
+          (e) => e.id === body.envelopeId && e.providerId === provider.id,
+        )
+      : undefined;
+    const resolvedRequestId =
+      body.requestId &&
+      store.providerRequests.some((r) => r.id === body.requestId && r.providerId === provider.id)
+        ? body.requestId
+        : linkedEnvelope?.requestId;
+
+    const now = new Date().toISOString();
+    const created: ProviderBudgetExpense = {
+      id: `pbx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      providerId: provider.id,
+      envelopeId: linkedEnvelope?.id,
+      requestId: resolvedRequestId,
+      date: (body.date || now.slice(0, 10)).slice(0, 10),
+      type: body.type && validTypes.includes(body.type) ? body.type : 'ACHAT',
+      category:
+        body.category && validCategories.includes(body.category)
+          ? body.category
+          : 'ACHATS_FOURNITURES',
+      label,
+      supplierName: (body.supplierName || '').trim() || 'Fournisseur local',
+      quantity,
+      unitCostFcfa: unitCostFcfa || (committedFcfa > 0 ? Math.round(committedFcfa / quantity) : 0),
+      plannedFcfa: plannedFcfa || committedFcfa,
+      committedFcfa,
+      paidFcfa,
+      paymentMethod:
+        body.paymentMethod && validMethods.includes(body.paymentMethod)
+          ? body.paymentMethod
+          : 'WAVE_OM',
+      receiptRef: body.receiptRef?.trim() || undefined,
+      status: computeExpenseStatus(plannedFcfa || committedFcfa, committedFcfa, paidFcfa),
+      notes: body.notes?.trim() || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.providerBudgetExpenses.unshift(created);
+    return res.status(201).json({ expense: created, ...buildProviderBudgetPayload(provider.id) });
+  });
+
+  app.patch('/api/provider/budget/expenses/:expenseId', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+
+    const exp = store.providerBudgetExpenses.find(
+      (x) => x.id === req.params.expenseId && x.providerId === provider.id,
+    );
+    if (!exp) return res.status(404).json({ error: 'Dépense ou achat introuvable.' });
+
+    const body = req.body as {
+      envelopeId?: string | null;
+      requestId?: string | null;
+      date?: string;
+      type?: ProviderBudgetEntryType;
+      category?: ProviderBudgetCategory;
+      label?: string;
+      supplierName?: string;
+      quantity?: number;
+      unitCostFcfa?: number;
+      plannedFcfa?: number;
+      committedFcfa?: number;
+      paidFcfa?: number;
+      payDeltaFcfa?: number;
+      markPaid?: boolean;
+      markCommitted?: boolean;
+      paymentMethod?: ProviderBudgetPaymentMethod;
+      receiptRef?: string;
+      notes?: string;
+    };
+
+    if (typeof body.label === 'string' && body.label.trim()) exp.label = body.label.trim();
+    if (typeof body.supplierName === 'string') {
+      exp.supplierName = body.supplierName.trim() || 'Fournisseur local';
+    }
+    if (body.date) exp.date = body.date.slice(0, 10);
+    if (body.type) exp.type = body.type;
+    if (body.category) exp.category = body.category;
+    if (body.paymentMethod) exp.paymentMethod = body.paymentMethod;
+    if (body.receiptRef !== undefined) exp.receiptRef = body.receiptRef.trim() || undefined;
+    if (body.notes !== undefined) exp.notes = body.notes.trim() || undefined;
+
+    if (body.envelopeId === null || body.envelopeId === '') {
+      exp.envelopeId = undefined;
+    } else if (
+      body.envelopeId &&
+      store.providerBudgetEnvelopes.some(
+        (e) => e.id === body.envelopeId && e.providerId === provider.id,
+      )
+    ) {
+      exp.envelopeId = body.envelopeId;
+    }
+
+    if (body.requestId === null || body.requestId === '') {
+      exp.requestId = undefined;
+    } else if (
+      body.requestId &&
+      store.providerRequests.some((r) => r.id === body.requestId && r.providerId === provider.id)
+    ) {
+      exp.requestId = body.requestId;
+    }
+
+    if (body.quantity !== undefined) exp.quantity = Math.max(1, Math.round(Number(body.quantity)));
+    if (body.unitCostFcfa !== undefined) {
+      exp.unitCostFcfa = Math.max(0, Math.round(Number(body.unitCostFcfa)));
+    }
+    if (body.plannedFcfa !== undefined) {
+      exp.plannedFcfa = Math.max(0, Math.round(Number(body.plannedFcfa)));
+    }
+    if (body.committedFcfa !== undefined) {
+      exp.committedFcfa = Math.max(0, Math.round(Number(body.committedFcfa)));
+    }
+    if (body.markCommitted) {
+      exp.committedFcfa = exp.committedFcfa > 0 ? exp.committedFcfa : exp.plannedFcfa;
+    }
+    if (body.paidFcfa !== undefined) {
+      exp.paidFcfa = Math.max(0, Math.round(Number(body.paidFcfa)));
+    }
+    if (body.payDeltaFcfa !== undefined && Number(body.payDeltaFcfa) > 0) {
+      exp.committedFcfa = exp.committedFcfa > 0 ? exp.committedFcfa : exp.plannedFcfa;
+      exp.paidFcfa = Math.min(
+        Math.max(exp.committedFcfa, exp.paidFcfa + Math.round(Number(body.payDeltaFcfa))),
+        exp.paidFcfa + Math.round(Number(body.payDeltaFcfa)),
+      );
+    }
+    if (body.markPaid) {
+      const target = exp.committedFcfa > 0 ? exp.committedFcfa : exp.plannedFcfa;
+      exp.committedFcfa = target;
+      exp.paidFcfa = target;
+    }
+
+    exp.status = computeExpenseStatus(exp.plannedFcfa, exp.committedFcfa, exp.paidFcfa);
+    exp.updatedAt = new Date().toISOString();
+
+    return res.json({ expense: exp, ...buildProviderBudgetPayload(provider.id) });
+  });
+
+  app.delete('/api/provider/budget/expenses/:expenseId', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+
+    const idx = store.providerBudgetExpenses.findIndex(
+      (x) => x.id === req.params.expenseId && x.providerId === provider.id,
+    );
+    if (idx === -1) return res.status(404).json({ error: 'Dépense ou achat introuvable.' });
+
+    store.providerBudgetExpenses.splice(idx, 1);
+    return res.json({ ok: true, ...buildProviderBudgetPayload(provider.id) });
+  });
+
+  app.post('/api/provider/budget/import-from-request/:requestId', (req: Request, res: Response) => {
+    const provider = getProviderUser(req);
+    if (!provider) return res.status(401).json({ error: 'Authentification prestataire requise.' });
+
+    const reqItem = store.providerRequests.find(
+      (r) => r.id === req.params.requestId && r.providerId === provider.id,
+    );
+    if (!reqItem) return res.status(404).json({ error: 'Mission introuvable.' });
+
+    const body = req.body as { targetMarginPercent?: number };
+    const targetMarginPercent = Math.max(0, Math.min(80, Number(body.targetMarginPercent ?? 30)));
+    const revenueTotal = reqItem.providerTotalFcfa || reqItem.amountFcfa || 0;
+    const allocatedBudgetFcfa = Math.max(
+      0,
+      Math.round(revenueTotal * (1 - targetMarginPercent / 100)),
+    );
+
+    const now = new Date().toISOString();
+    let envelope = store.providerBudgetEnvelopes.find(
+      (e) => e.providerId === provider.id && e.requestId === reqItem.id,
+    );
+
+    if (!envelope) {
+      envelope = {
+        id: `pbe-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        providerId: provider.id,
+        requestId: reqItem.id,
+        title: `${reqItem.eventType} — ${reqItem.clientCompany}`,
+        allocatedBudgetFcfa,
+        targetMarginPercent,
+        notes: `Budget prévisionnel importé depuis le dossier ${reqItem.quoteNumber || reqItem.requestReference || reqItem.id}.`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.providerBudgetEnvelopes.unshift(envelope);
+    }
+
+    const existingForReq = store.providerBudgetExpenses.filter(
+      (x) => x.providerId === provider.id && x.requestId === reqItem.id,
+    );
+
+    let addedLines = 0;
+    if (existingForReq.length === 0) {
+      const items = reqItem.quoteItems && reqItem.quoteItems.length > 0
+        ? reqItem.quoteItems
+        : [
+            {
+              id: `qi-auto-${Date.now()}`,
+              label: `Exécution : ${reqItem.offerTitle}`,
+              quantity: 1,
+              unitPriceFcfa: allocatedBudgetFcfa,
+              totalFcfa: allocatedBudgetFcfa,
+            },
+          ];
+
+      const costRatio = reqItem.quoteItems && reqItem.quoteItems.length > 0
+        ? 1 - targetMarginPercent / 100
+        : 1;
+
+      items.forEach((qi, idx) => {
+        const planned = Math.max(0, Math.round(qi.totalFcfa * costRatio));
+        const unitCost = Math.max(0, Math.round(planned / Math.max(1, qi.quantity)));
+        const exp: ProviderBudgetExpense = {
+          id: `pbx-${Date.now()}-${idx + 1}-${Math.random().toString(36).slice(2, 4)}`,
+          providerId: provider.id,
+          envelopeId: envelope!.id,
+          requestId: reqItem.id,
+          date: now.slice(0, 10),
+          type: 'DEPENSE',
+          category: 'ACHATS_FOURNITURES',
+          label: qi.label,
+          supplierName: 'À affecter (prévision devis)',
+          quantity: Math.max(1, qi.quantity),
+          unitCostFcfa: unitCost,
+          plannedFcfa: planned,
+          committedFcfa: 0,
+          paidFcfa: 0,
+          paymentMethod: 'WAVE_OM',
+          status: 'PREVU',
+          notes: qi.details || `Prévision issue du devis (${targetMarginPercent}% marge cible)`,
+          createdAt: now,
+          updatedAt: now,
+        };
+        store.providerBudgetExpenses.unshift(exp);
+        addedLines += 1;
+      });
+    }
+
+    return res.status(201).json({
+      envelope,
+      addedLines,
+      ...buildProviderBudgetPayload(provider.id),
+    });
   });
 
   // =========================================================================
@@ -4647,6 +6790,22 @@ async function createServer(): Promise<void> {
       activeSessionsCount: countUserSessions('provider', u.id),
     }));
 
+    const clientRecords = store.clientUsers.map((u) => ({
+      userId: u.id,
+      space: 'client' as const,
+      name: u.name,
+      email: u.email,
+      role: 'CLIENT',
+      organizationId: u.companyName,
+      organizationName: u.companyName,
+      subtitle: `Client B2B · ${u.companyName}`,
+      avatarUrl: u.avatarUrl,
+      status: u.status ?? ('ACTIVE' as UserAccountStatus),
+      createdAt: u.createdAt || '2026-01-20T10:00:00Z',
+      lastLoginAt: u.lastLoginAt,
+      activeSessionsCount: countUserSessions('client', u.id),
+    }));
+
     const superadminRecords = store.superadminUsers.map((u) => ({
       userId: u.id,
       space: 'superadmin' as const,
@@ -4670,6 +6829,7 @@ async function createServer(): Promise<void> {
       ...learnerRecords,
       ...instructorRecords,
       ...providerRecords,
+      ...clientRecords,
     ];
   }
 
@@ -4681,6 +6841,7 @@ async function createServer(): Promise<void> {
       { space: 'learner', label: 'Apprenants' },
       { space: 'instructor', label: 'Formateurs' },
       { space: 'provider', label: 'Prestataires' },
+      { space: 'client', label: 'Clients B2B' },
       { space: 'superadmin', label: 'Superadmin' },
     ];
     const usersBySpace = spaceMeta.map((m) => {
@@ -4710,23 +6871,19 @@ async function createServer(): Promise<void> {
     };
   }
 
-  app.post('/api/superadmin/auth/login', (req: Request, res: Response) => {
-    const { email, password, demoQuickAccess, demoUserId } = req.body as {
+  app.post('/api/superadmin/auth/login', async (req: Request, res: Response) => {
+    const { email, password } = req.body as {
       email?: string;
       password?: string;
-      demoQuickAccess?: boolean;
-      demoUserId?: string;
     };
 
     let admin: SuperadminUser | undefined;
-    if (demoUserId) {
-      admin = store.superadminUsers.find((u) => u.id === demoUserId);
-    } else if (demoQuickAccess) {
-      admin = store.superadminUsers[0];
-    } else if (email && password) {
-      admin = store.superadminUsers.find(
-        (u) => u.email.toLowerCase() === email.trim().toLowerCase() && u.passwordHash === simpleHash(password),
-      );
+    if (email?.trim() && password) {
+      const cleanEmail = email.trim().toLowerCase();
+      const candidate = store.superadminUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (candidate && (await verifyUserPassword(cleanEmail, password, candidate.passwordHash))) {
+        admin = candidate;
+      }
     }
 
     if (!admin) {
@@ -4775,6 +6932,7 @@ async function createServer(): Promise<void> {
         avatarUrl: admin.avatarUrl,
         organizationId: 'tpd-superadmin',
         organizationName: 'Administration Plateforme',
+        ...getUserAccessOverride('superadmin', admin.id),
       },
     });
   });
@@ -4799,6 +6957,7 @@ async function createServer(): Promise<void> {
         avatarUrl: admin.avatarUrl,
         organizationId: 'tpd-superadmin',
         organizationName: 'Administration Plateforme',
+        ...getUserAccessOverride('superadmin', admin.id),
       },
     });
   });
@@ -4821,7 +6980,7 @@ async function createServer(): Promise<void> {
     return res.json({ auditLogs: store.auditLogs });
   });
 
-  app.post('/api/superadmin/users', (req: Request, res: Response) => {
+  app.post('/api/superadmin/users', async (req: Request, res: Response) => {
     const admin = getSuperadminUser(req);
     if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
     if (admin.role !== 'SUPERADMIN') {
@@ -4884,10 +7043,22 @@ async function createServer(): Promise<void> {
         role === 'OWNER' || role === 'DIRECTION' || role === 'MANAGER' || role === 'EMPLOYEE'
           ? role
           : 'EMPLOYEE';
+      const resolvedOrgId =
+        organizationId?.trim() ||
+        saasState.organizations[0]?.id ||
+        (organizationName?.trim()
+          ? organizationName
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+          : '') ||
+        'org-principal';
+      const resolvedOrgName = organizationName?.trim() || saasState.organizations[0]?.name || resolvedOrgId;
       const created: IntranetUser = {
         id: `int-${Date.now()}`,
-        organizationId: organizationId?.trim() || 'tpd-demo-intranet',
-        organizationName: organizationName?.trim() || 'Teranga Prestige — Intranet',
+        organizationId: resolvedOrgId,
+        organizationName: resolvedOrgName,
         email: cleanEmail,
         name: name.trim(),
         role: allowedRole,
@@ -4895,11 +7066,20 @@ async function createServer(): Promise<void> {
         assignedProjectIds: Array.isArray(assignedProjectIds) ? assignedProjectIds : undefined,
         title: subtitle?.trim() || allowedRole,
         avatarUrl: avatarCheck.value,
-        passwordHash: simpleHash(password),
+        passwordHash: hashPasswordSecure(password),
         status: initialStatus,
         createdAt: nowIso,
       };
       store.intranetUsers.push(created);
+      ensureDefaultOrganizationAndMembership({
+        userId: created.id,
+        email: created.email,
+        name: created.name,
+        organizationId: created.organizationId,
+        organizationName: created.organizationName,
+        roleCode: allowedRole,
+        title: created.title,
+      });
       store.intranetChannels.forEach((ch) => {
         if (ch.organizationId === created.organizationId && !ch.isPrivate) {
           ch.memberIds.push(created.id);
@@ -4911,17 +7091,31 @@ async function createServer(): Promise<void> {
       }
       const allowedRole: AccountingUser['role'] =
         role === 'OWNER' || role === 'ACCOUNTANT' || role === 'READ_ONLY' ? role : 'ACCOUNTANT';
-      store.accountingUsers.push({
+      const resolvedAccOrgId =
+        organizationId?.trim() || saasState.organizations[0]?.id || 'org-principal';
+      const resolvedAccOrgName =
+        organizationName?.trim() || saasState.organizations[0]?.name || resolvedAccOrgId;
+      const createdAcc: AccountingUser = {
         id: `acc-${Date.now()}`,
-        organizationId: 'tpd-demo-accounting',
-        organizationName: organizationName?.trim() || 'Senelec Digital (Démo SYSCOHADA)',
+        organizationId: resolvedAccOrgId,
+        organizationName: resolvedAccOrgName,
         email: cleanEmail,
         name: name.trim(),
         role: allowedRole,
         avatarUrl: avatarCheck.value,
-        passwordHash: simpleHash(password),
+        passwordHash: hashPasswordSecure(password),
         status: initialStatus,
         createdAt: nowIso,
+      };
+      store.accountingUsers.push(createdAcc);
+      ensureDefaultOrganizationAndMembership({
+        userId: createdAcc.id,
+        email: createdAcc.email,
+        name: createdAcc.name,
+        organizationId: createdAcc.organizationId,
+        organizationName: createdAcc.organizationName,
+        roleCode: allowedRole,
+        title: allowedRole,
       });
     } else if (space === 'learner') {
       if (store.learnerUsers.some((u) => u.email.toLowerCase() === cleanEmail)) {
@@ -4934,7 +7128,7 @@ async function createServer(): Promise<void> {
         companyName: organizationName?.trim() || 'Entreprise Partenaire B2B',
         jobTitle: subtitle?.trim() || 'Apprenant B2B',
         avatarUrl: avatarCheck.value,
-        passwordHash: simpleHash(password),
+        passwordHash: hashPasswordSecure(password),
         status: initialStatus,
         createdAt: nowIso,
       });
@@ -4949,7 +7143,7 @@ async function createServer(): Promise<void> {
         specialty: subtitle?.trim() || 'Formateur Expert B2B',
         city: city?.trim() || 'Dakar',
         avatarUrl: avatarCheck.value,
-        passwordHash: simpleHash(password),
+        passwordHash: hashPasswordSecure(password),
         status: initialStatus,
         createdAt: nowIso,
       });
@@ -4966,7 +7160,22 @@ async function createServer(): Promise<void> {
         city: city?.trim() || 'Dakar',
         avatarUrl: avatarCheck.value,
         companyLogoUrl: logoCheck.value,
-        passwordHash: simpleHash(password),
+        passwordHash: hashPasswordSecure(password),
+        status: initialStatus,
+        createdAt: nowIso,
+      });
+    } else if (space === 'client') {
+      if (store.clientUsers.some((u) => u.email.toLowerCase() === cleanEmail)) {
+        return res.status(409).json({ error: 'Cet e-mail existe déjà dans Portail Client.' });
+      }
+      store.clientUsers.push({
+        id: `cli-${Date.now()}`,
+        email: cleanEmail,
+        name: name.trim(),
+        companyName: organizationName?.trim() || `${name.trim()} Entreprise`,
+        avatarUrl: avatarCheck.value,
+        passwordHash: hashPasswordSecure(password),
+        hasCustomPassword: true,
         status: initialStatus,
         createdAt: nowIso,
       });
@@ -4982,7 +7191,7 @@ async function createServer(): Promise<void> {
         role: allowedRole,
         title: subtitle?.trim() || 'Administrateur Plateforme',
         avatarUrl: avatarCheck.value,
-        passwordHash: simpleHash(password),
+        passwordHash: hashPasswordSecure(password),
         status: initialStatus,
         createdAt: nowIso,
       });
@@ -5001,10 +7210,17 @@ async function createServer(): Promise<void> {
       severity: 'INFO',
     });
 
+    await flushPersistenceToPostgres({ force: true });
+    void syncUserToSupabaseAuth({
+      email: cleanEmail,
+      password,
+      fullName: name.trim(),
+    });
+
     return res.status(201).json(buildSuperadminOverview());
   });
 
-  app.patch('/api/superadmin/users/:space/:userId', (req: Request, res: Response) => {
+  app.patch('/api/superadmin/users/:space/:userId', async (req: Request, res: Response) => {
     const admin = getSuperadminUser(req);
     if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
 
@@ -5087,7 +7303,7 @@ async function createServer(): Promise<void> {
         user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
         syncEmployeeAvatar(user.id, user.email, user.avatarUrl);
       }
-      if (password && password.length >= 6) user.passwordHash = simpleHash(password);
+      if (password && password.length >= 6) user.passwordHash = hashPasswordSecure(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
         statusChangedTo = status;
@@ -5107,7 +7323,7 @@ async function createServer(): Promise<void> {
         user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
         syncEmployeeAvatar(user.id, user.email, user.avatarUrl);
       }
-      if (password && password.length >= 6) user.passwordHash = simpleHash(password);
+      if (password && password.length >= 6) user.passwordHash = hashPasswordSecure(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
         statusChangedTo = status;
@@ -5122,7 +7338,7 @@ async function createServer(): Promise<void> {
       if (organizationName?.trim()) user.companyName = organizationName.trim();
       if (subtitle !== undefined) user.jobTitle = subtitle.trim();
       if (avatarCheck) user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
-      if (password && password.length >= 6) user.passwordHash = simpleHash(password);
+      if (password && password.length >= 6) user.passwordHash = hashPasswordSecure(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
         statusChangedTo = status;
@@ -5143,7 +7359,7 @@ async function createServer(): Promise<void> {
           c.instructorAvatarUrl = user.avatarUrl;
         }
       });
-      if (password && password.length >= 6) user.passwordHash = simpleHash(password);
+      if (password && password.length >= 6) user.passwordHash = hashPasswordSecure(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
         statusChangedTo = status;
@@ -5168,11 +7384,28 @@ async function createServer(): Promise<void> {
           o.companyLogoUrl = user.companyLogoUrl;
         }
       });
-      if (password && password.length >= 6) user.passwordHash = simpleHash(password);
+      if (password && password.length >= 6) user.passwordHash = hashPasswordSecure(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
         statusChangedTo = status;
         if (status === 'SUSPENDED') revokeUserSessions('provider', user.id);
+      }
+      foundLabel = `${user.name} (${user.email})`;
+    } else if (space === 'client') {
+      const user = store.clientUsers.find((u) => u.id === userId);
+      if (!user) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+      if (name?.trim()) user.name = name.trim();
+      if (email?.trim()) user.email = email.trim().toLowerCase();
+      if (organizationName?.trim()) user.companyName = organizationName.trim();
+      if (avatarCheck) user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
+      if (password && password.length >= 6) {
+        user.passwordHash = hashPasswordSecure(password);
+        user.hasCustomPassword = true;
+      }
+      if (status && status !== (user.status ?? 'ACTIVE')) {
+        user.status = status;
+        statusChangedTo = status;
+        if (status === 'SUSPENDED') revokeUserSessions('client', user.id);
       }
       foundLabel = `${user.name} (${user.email})`;
     } else if (space === 'superadmin') {
@@ -5185,7 +7418,7 @@ async function createServer(): Promise<void> {
       }
       if (subtitle !== undefined) user.title = subtitle.trim();
       if (avatarCheck) user.avatarUrl = avatarCheck.clear ? undefined : avatarCheck.value;
-      if (password && password.length >= 6) user.passwordHash = simpleHash(password);
+      if (password && password.length >= 6) user.passwordHash = hashPasswordSecure(password);
       if (status && status !== (user.status ?? 'ACTIVE')) {
         user.status = status;
         statusChangedTo = status;
@@ -5218,10 +7451,11 @@ async function createServer(): Promise<void> {
       severity: statusChangedTo === 'SUSPENDED' ? 'WARNING' : 'INFO',
     });
 
+    await flushPersistenceToPostgres({ force: true });
     return res.json(buildSuperadminOverview());
   });
 
-  app.post('/api/superadmin/users/:space/:userId/revoke-sessions', (req: Request, res: Response) => {
+  app.post('/api/superadmin/users/:space/:userId/revoke-sessions', async (req: Request, res: Response) => {
     const admin = getSuperadminUser(req);
     if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
 
@@ -5241,10 +7475,11 @@ async function createServer(): Promise<void> {
       severity: 'WARNING',
     });
 
+    await flushPersistenceToPostgres({ force: true });
     return res.json({ revoked, ...buildSuperadminOverview() });
   });
 
-  app.delete('/api/superadmin/users/:space/:userId', (req: Request, res: Response) => {
+  app.delete('/api/superadmin/users/:space/:userId', async (req: Request, res: Response) => {
     const admin = getSuperadminUser(req);
     if (!admin) return res.status(403).json({ error: 'Accès réservé au Superadmin.' });
     if (admin.role !== 'SUPERADMIN') {
@@ -5284,6 +7519,11 @@ async function createServer(): Promise<void> {
       if (idx === -1) return res.status(404).json({ error: 'Utilisateur introuvable.' });
       removedLabel = `${store.providerUsers[idx].name} (${store.providerUsers[idx].email})`;
       store.providerUsers.splice(idx, 1);
+    } else if (space === 'client') {
+      const idx = store.clientUsers.findIndex((u) => u.id === userId);
+      if (idx === -1) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+      removedLabel = `${store.clientUsers[idx].name} (${store.clientUsers[idx].email})`;
+      store.clientUsers.splice(idx, 1);
     } else if (space === 'superadmin') {
       const idx = store.superadminUsers.findIndex((u) => u.id === userId);
       if (idx === -1) return res.status(404).json({ error: 'Utilisateur introuvable.' });
@@ -5306,6 +7546,7 @@ async function createServer(): Promise<void> {
       severity: 'CRITICAL',
     });
 
+    await flushPersistenceToPostgres({ force: true });
     return res.json(buildSuperadminOverview());
   });
 
@@ -5425,6 +7666,7 @@ async function createServer(): Promise<void> {
       'DEVIS_ENVOYE',
       'DEVIS_FINAL_CLIENT',
       'COMMANDE_CONFIRMEE',
+      'EN_COURS',
       'FACTURE_EMISE',
       'PAYEE',
     ];
@@ -5787,6 +8029,7 @@ async function createServer(): Promise<void> {
       'DEVIS_ENVOYE',
       'DEVIS_FINAL_CLIENT',
       'COMMANDE_CONFIRMEE',
+      'EN_COURS',
       'FACTURE_EMISE',
     ]);
 
@@ -5807,6 +8050,7 @@ async function createServer(): Promise<void> {
       { stage: 'DEVIS_ENVOYE', label: 'Devis prest.', isActive: true },
       { stage: 'DEVIS_FINAL_CLIENT', label: 'Devis clients', isActive: true },
       { stage: 'COMMANDE_CONFIRMEE', label: 'Commandes', isActive: true },
+      { stage: 'EN_COURS', label: 'En cours', isActive: true },
       { stage: 'FACTURE_EMISE', label: 'Facturées', isActive: true },
       { stage: 'PAYEE', label: 'Payées', isActive: false },
     ];
@@ -5919,7 +8163,54 @@ async function createServer(): Promise<void> {
         (c) => c.organizationId === actor.organizationId && (!c.isPrivate || c.memberIds.includes(actor.id)),
       );
       const myProviderRequests = store.providerRequests.filter((r) => r.requesterUserId === actor.id);
-      const accEntries = store.accountingEntries.filter((e) => e.organizationId === 'tpd-demo-accounting');
+      const accEntries = store.accountingEntries.filter((e) => e.organizationId === actor.organizationId);
+      const contactById = new Map(contacts.map((c) => [c.id, c]));
+
+      const docOrders = docs.map((d) => {
+        const totals = calcServerDocTotals(d);
+        const contact = contactById.get(d.contactId);
+        const channel =
+          d.kind === 'QUOTE'
+            ? 'Devis CRM'
+            : d.kind === 'CUSTOMER_INVOICE'
+              ? 'Facture client'
+              : d.kind === 'SUPPLIER_INVOICE'
+                ? 'Fournisseur'
+                : 'Commande CRM';
+        const status: 'paid' | 'pending' | 'refunded' | 'failed' =
+          d.status === 'PAID' || d.status === 'DELIVERED' ? 'paid' : 'pending';
+        return {
+          id: d.number || d.id,
+          customer: d.contactName || contact?.name || 'Client',
+          email: contact?.email || 'contact@terangaprestige.sn',
+          status,
+          channel,
+          date: (d.date || '2026-11-30').slice(0, 10),
+          amount: totals.ttc,
+        };
+      });
+
+      const reqOrders = myProviderRequests.map((r) => {
+        const status: 'paid' | 'pending' | 'refunded' | 'failed' =
+          r.stage === 'PAYEE'
+            ? 'paid'
+            : r.stage === 'REFUSEE'
+              ? 'failed'
+              : 'pending';
+        return {
+          id: r.invoiceNumber || r.quoteNumber || r.id,
+          customer: r.clientCompany || r.clientName || 'Client',
+          email: r.offerTitle,
+          status,
+          channel: 'Événementiel',
+          date: (r.eventDate || '2026-11-30').slice(0, 10),
+          amount: r.finalClientTotalFcfa || r.amountFcfa || 0,
+        };
+      });
+
+      const recentOrders = [...docOrders, ...reqOrders].sort((a, b) =>
+        b.date.localeCompare(a.date),
+      );
 
       return res.json({
         actor,
@@ -5943,6 +8234,7 @@ async function createServer(): Promise<void> {
             { label: 'Envoyés', amount: validatedAmount, count: validatedCount, fill: '#3b82f6' },
             { label: 'En négo.', amount: partialAmount, count: partialCount, fill: '#f59e0b' },
           ],
+          recentOrders,
         },
         events: myEvents,
         trainings: publishedTrainings.slice(0, 4).map((c) => ({
@@ -6077,6 +8369,7 @@ async function createServer(): Promise<void> {
       { stage: 'DEVIS_ENVOYE', label: 'Devis' },
       { stage: 'DEVIS_FINAL_CLIENT', label: 'Devis clients' },
       { stage: 'COMMANDE_CONFIRMEE', label: 'Commandes' },
+      { stage: 'EN_COURS', label: 'En cours' },
       { stage: 'FACTURE_EMISE', label: 'Facturées' },
       { stage: 'PAYEE', label: 'Payées' },
     ];
@@ -6160,8 +8453,8 @@ async function createServer(): Promise<void> {
     const now = new Date().toISOString();
     const created: InstructorCourse = {
       id: `ic-${Date.now()}`,
-      instructorId: store.instructorUsers[0]?.id || 'inst-1',
-      instructorName: instructor?.trim() || store.instructorUsers[0]?.name || 'Formateur Teranga',
+      instructorId: store.instructorUsers[0]?.id || actor.id,
+      instructorName: instructor?.trim() || store.instructorUsers[0]?.name || actor.name,
       title: title.trim(),
       category: category?.trim() || 'Management & Leadership',
       pricingModel: 'ONE_TIME',
@@ -6591,7 +8884,85 @@ async function createServer(): Promise<void> {
     if (status === 'VALIDATED' || status === 'PAID') {
       syncDocumentToAccounting(doc, actor.name);
     }
+    clientPortalHooks?.broadcastClientEvent({
+      clientCompany: doc.contactName,
+      eventType: `crm_doc:${doc.kind.toLowerCase()}`,
+      dossierId: doc.linkedSourceKey || `CRM:${doc.id}`,
+    });
     return res.json({ document: doc });
+  });
+
+  app.post('/api/crm/documents/:docId/send-to-client', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    const canSend =
+      (actor.space === 'intranet' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(actor.role)) ||
+      (actor.space === 'accounting' && ['OWNER', 'ACCOUNTANT'].includes(actor.role));
+    if (!canSend) {
+      return res.status(403).json({ error: 'Action réservée à la Direction ou au Commercial.' });
+    }
+    const doc = store.crmDocuments.find(
+      (d) => d.id === req.params.docId && (actor.space === 'accounting' || d.ownerUserId === actor.id),
+    );
+    if (!doc) return res.status(404).json({ error: 'Document introuvable.' });
+    if (doc.kind !== 'QUOTE') {
+      return res.status(400).json({ error: 'Seuls les devis peuvent être envoyés sur le Portail Client.' });
+    }
+
+    if (doc.status === 'DRAFT') {
+      doc.status = 'VALIDATED';
+    }
+
+    const contact =
+      store.crmContacts.find((c) => c.id === doc.contactId) ||
+      store.crmContacts.find((c) => c.name.toLowerCase() === doc.contactName.toLowerCase());
+    const matchedClient = store.clientUsers.find(
+      (u) => u.companyName.toLowerCase() === doc.contactName.toLowerCase(),
+    );
+    const body = req.body as { email?: string; clientName?: string };
+    const targetEmail = (body.email || contact?.email || matchedClient?.email || '').trim().toLowerCase();
+    if (!targetEmail) {
+      return res.status(400).json({
+        error: 'Aucune adresse e-mail client trouvée sur ce contact. Veuillez renseigner l’e-mail du client.',
+      });
+    }
+
+    const totals = calcServerDocTotals(doc);
+    const baseOrigin =
+      (typeof req.headers.origin === 'string' && req.headers.origin) ||
+      (typeof req.headers.host === 'string' && req.headers.host
+        ? `${req.protocol || 'https'}://${req.headers.host}`
+        : undefined);
+
+    clientPortalHooks?.notifyExistingClientQuoteSent({
+      email: targetEmail,
+      name: body.clientName || matchedClient?.name || contact?.name || doc.contactName,
+      companyName: doc.contactName,
+      phone: contact?.phone || matchedClient?.phone,
+      quoteNumber: doc.number,
+      requestRef: doc.number,
+      offerTitle: doc.lines[0]?.label || `Devis ${doc.number}`,
+      amountFcfa: totals.ttc,
+      sentByName: actor.name,
+      sourceType: 'CRM_QUOTE',
+      sourceId: doc.id,
+      baseOrigin,
+    });
+
+    store.crmActivities.unshift({
+      id: `act-${Date.now()}`,
+      ownerUserId: doc.ownerUserId,
+      organizationId: doc.organizationId,
+      contactId: doc.contactId,
+      contactName: doc.contactName,
+      kind: 'DOCUMENT',
+      summary: `Devis ${doc.number} validé pour le client (${targetEmail}). Les accès Portail Client pourront être créés manuellement après paiement de l’acompte.`,
+      createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      author: actor.name,
+    });
+
+    scheduleServerSave();
+    return res.json({ document: doc, clientPortalAccess: null });
   });
 
   app.patch('/api/crm/documents/:docId/deliver', (req: Request, res: Response) => {
@@ -6610,6 +8981,11 @@ async function createServer(): Promise<void> {
     const allDelivered = doc.lines.every((l) => l.deliveredQuantity >= l.quantity);
     const anyDelivered = doc.lines.some((l) => l.deliveredQuantity > 0);
     doc.status = allDelivered ? 'DELIVERED' : anyDelivered ? 'PARTIAL' : doc.status;
+    clientPortalHooks?.broadcastClientEvent({
+      clientCompany: doc.contactName,
+      eventType: 'crm_doc:delivery',
+      dossierId: doc.linkedSourceKey || `CRM:${doc.id}`,
+    });
     return res.json({ document: doc });
   });
 
@@ -6660,6 +9036,11 @@ async function createServer(): Promise<void> {
       summary: `Règlement de ${numericAmount} FCFA enregistré sur ${doc.number} (synchronisé SYSCOHADA).`,
       createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
       author: actor.name,
+    });
+    clientPortalHooks?.broadcastClientEvent({
+      clientCompany: doc.contactName,
+      eventType: 'crm_doc:payment',
+      dossierId: doc.linkedSourceKey || `CRM:${doc.id}`,
     });
     return res.status(201).json({ document: doc, payment });
   });
@@ -7527,6 +9908,17 @@ async function createServer(): Promise<void> {
       }),
   });
 
+  // Register Payroll & Attendance Schedule Calculation Module
+  registerPayrollModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
   const httpServer = http.createServer(app);
 
   // Register Teams Communication & Collaboration Module (WebSockets, WebRTC Signaling, Co-editing, Files)
@@ -7616,6 +10008,25 @@ async function createServer(): Promise<void> {
       }),
   });
 
+  // Register Client Portal Module (Quotes, Purchase Orders, Delivery Notes, Paid & Unpaid Invoices, Live Tracking, Auto Access Provisioning)
+  clientPortalHooks = registerClientPortalModule(app, {
+    getActiveActor,
+    resolveSseActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+    pushNotification: pushPlatformNotification,
+    calcDocTotals: calcServerDocTotals,
+    syncDocumentToAccounting,
+    syncPaymentToAccounting,
+    syncProviderCommission: (reqItem) => upsertCommissionForProviderRequest(reqItem),
+    syncTrainingCommission: (reqItem) => upsertCommissionForTrainingRequest(reqItem),
+    broadcastTrainingEvent: broadcastTrainingRealtime,
+  });
+
   // Register Event Organizer Portal Module (Dashboard KPIs, Guests/Check-in, Logistics Checklist, Budget, Run-of-Show, Provider Quotes)
   registerOrganizerPortalModule(app, {
     getActiveActor,
@@ -7627,6 +10038,29 @@ async function createServer(): Promise<void> {
       }),
     pushNotification: pushPlatformNotification,
     syncProviderCommission: (reqItem) => upsertCommissionForProviderRequest(reqItem),
+    onClientQuoteSent: (input) =>
+      clientPortalHooks?.notifyExistingClientQuoteSent({
+        ...input,
+        sourceType: 'EVENT',
+      }) ?? null,
+    onRecordClientDeposit: (input) =>
+      clientPortalHooks
+        ? clientPortalHooks.recordDepositPaymentForDossier({
+            ...input,
+            sourceKind: 'EVENT',
+          })
+        : { error: 'Service acompte indisponible.', statusCode: 500 },
+    onClientConfirmationSent: (input) =>
+      clientPortalHooks?.recordClientConfirmationMessage({
+        ...input,
+        sourceType: 'EVENT',
+      }),
+    onClientOrderUpdated: (clientEmail, clientCompany, eventType) =>
+      clientPortalHooks?.broadcastClientEvent({
+        clientEmail,
+        clientCompany,
+        eventType: eventType || 'order:updated',
+      }),
   });
 
   // Register Training Manager Portal Module (Sessions, Check-in, QR Certificates, Annual Plan, Budget, Habilitations, Mediation)
@@ -7641,6 +10075,43 @@ async function createServer(): Promise<void> {
     pushNotification: pushPlatformNotification,
     broadcastTrainingEvent: broadcastTrainingRealtime,
     syncTrainingCommission: (reqItem) => upsertCommissionForTrainingRequest(reqItem),
+    onClientQuoteSent: (input) =>
+      clientPortalHooks?.notifyExistingClientQuoteSent({
+        ...input,
+        sourceType: 'TRAINING',
+      }) ?? null,
+    onRecordClientDeposit: (input) =>
+      clientPortalHooks
+        ? clientPortalHooks.recordDepositPaymentForDossier({
+            ...input,
+            sourceKind: 'TRAINING',
+          })
+        : { error: 'Service acompte indisponible.', statusCode: 500 },
+    onClientConfirmationSent: (input) =>
+      clientPortalHooks?.recordClientConfirmationMessage({
+        ...input,
+        sourceType: 'TRAINING',
+      }),
+    onClientOrderUpdated: (clientEmail, clientCompany, eventType) =>
+      clientPortalHooks?.broadcastClientEvent({
+        clientEmail,
+        clientCompany,
+        eventType: eventType || 'training:updated',
+      }),
+  });
+
+  // Register Tri-Party Discussion Channels Module (Client · Responsable · Prestataire/Formateur after 50% deposit)
+  registerTriPartyChannelModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+    pushNotification: pushPlatformNotification,
+    notifyClientEvent: (inp) => clientPortalHooks?.broadcastClientEvent(inp),
+    broadcastTrainingEvent: broadcastTrainingRealtime,
   });
 
   // Register Public Showcase Module (Live Platform Catalog Summary & Demo Requests -> Notifications)
@@ -7674,36 +10145,259 @@ async function createServer(): Promise<void> {
     getBridgeHelpers: getCahierNgoBridge,
   });
 
-  // Restore persisted state from disk snapshot if present
-  loadServerSnapshot();
-  ensureNgoCoreSeed(getCahierNgoBridge());
-  evaluateNgoTriggers('ong-teranga-solidarite');
-
-  // Error middleware
-  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('[Server Error]', err);
-    res.status(500).json({ error: 'Erreur interne du serveur.' });
+  // Register Rédacteur de Procès-Verbaux (PV) — Bureau Numérique
+  registerPvModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
   });
 
-  // Mount Vite in dev, or serve static dist/ in production
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+  // Register Rédacteur de Contrats & Conventions — Bureau Numérique
+  registerContractsModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Register SignatureAPI Electronic Signatures Module
+  registerSignatureApiModule(app, {
+    getActiveActor,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Register Unified Settings & Access Control Module
+  registerSettingsModule(app, {
+    getActiveActor,
+    getCurrentRequestToken: (req, space) => {
+      const cookieMap: Record<PlatformSpace, string> = {
+        superadmin: 'tpd_superadmin_session',
+        intranet: 'tpd_intranet_session',
+        accounting: 'tpd_acc_session',
+        learner: 'tpd_learner_session',
+        instructor: 'tpd_instructor_session',
+        provider: 'tpd_provider_session',
+        client: 'tpd_client_session',
+      };
+      return extractToken(req, cookieMap[space]);
+    },
+    listSessionsForUser: (space, userId) => {
+      const map = getSessionMapForSpace(space);
+      const result: Array<{ token: string; userId: string; createdAt: number }> = [];
+      for (const [token, rec] of map.entries()) {
+        if (rec.user.id === userId) {
+          result.push({ token, userId: rec.user.id, createdAt: rec.createdAt });
+        }
+      }
+      return result;
+    },
+    revokeSessionByToken: (space, token) => {
+      const map = getSessionMapForSpace(space);
+      return map.delete(token);
+    },
+    revokeUserSessions,
+    syncEmployeeAvatar,
+    addAuditLog,
+  });
+
+  // Register SYSCOHADA Tax Declarations & DGID E-Tax Module
+  registerTaxDeclarationsModule(app, {
+    getAccountingUser,
+    addAuditLog: (entry) =>
+      addAuditLog({
+        ...entry,
+        targetType: 'SYSTEM',
+        targetLabel: entry.target,
+      }),
+  });
+
+  // Demo dataset diagnostics & idempotent re-seeding
+  app.get('/api/demo/stats', (req: Request, res: Response) => {
+    const actor = getActiveActor(req);
+    if (!actor) return res.status(401).json({ error: 'Authentification requise.' });
+    return res.json({
+      ok: true,
+      countsByModule: getDemoPlatformStats(),
     });
-    app.use(vite.middlewares);
-  } else {
+  });
+
+  app.post('/api/demo/seed', (_req: Request, res: Response) => {
+    return res.status(403).json({
+      error: 'Les données de démonstration sont désactivées : la plateforme utilise uniquement la base de données réelle.',
+    });
+  });
+
+  // Register SaaS Multi-Tenant, Dynamic RBAC, Billing, Storage & Supabase Auth Module
+  registerSaasRoutes(app, {
+    getActiveActor,
+    findUserByEmail: (email: string) => {
+      const clean = email.trim().toLowerCase();
+      const sup = store.superadminUsers.find((u) => u.email.toLowerCase() === clean);
+      if (sup) {
+        return {
+          id: sup.id,
+          email: sup.email,
+          name: sup.name,
+          role: sup.role,
+          space: 'superadmin' as const,
+          organizationId: 'platform-admin',
+          organizationName: 'Administration Plateforme',
+          status: sup.status,
+        };
+      }
+      const intra = store.intranetUsers.find((u) => u.email.toLowerCase() === clean);
+      if (intra) {
+        return {
+          id: intra.id,
+          email: intra.email,
+          name: intra.name,
+          role: intra.role,
+          space: 'intranet' as const,
+          organizationId: intra.organizationId,
+          organizationName: intra.organizationName,
+          status: intra.status,
+        };
+      }
+      const acc = store.accountingUsers.find((u) => u.email.toLowerCase() === clean);
+      if (acc) {
+        return {
+          id: acc.id,
+          email: acc.email,
+          name: acc.name,
+          role: acc.role,
+          space: 'accounting' as const,
+          organizationId: acc.organizationId,
+          organizationName: acc.organizationName,
+          status: acc.status,
+        };
+      }
+      return null;
+    },
+    addAuditLog: (entry) => addAuditLog(entry),
+    getAuditLogs: () => store.auditLogs,
+  });
+
+  const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  registerModulePersistence('authSessions', {
+    getState: () => {
+      const now = Date.now();
+      const serialize = <T extends { id: string }>(map: Map<string, SessionRecord<T>>) =>
+        Array.from(map.values())
+          .filter((rec) => now - rec.createdAt <= SESSION_TTL_MS)
+          .slice(-200)
+          .map((rec) => ({ id: rec.id, userId: rec.user.id, createdAt: rec.createdAt }));
+      return {
+        accounting: serialize(accountingSessions),
+        intranet: serialize(intranetSessions),
+        learner: serialize(learnerSessions),
+        instructor: serialize(instructorSessions),
+        provider: serialize(providerSessions),
+        client: serialize(clientSessions),
+        superadmin: serialize(superadminSessions),
+      };
+    },
+    restoreState: (data) => {
+      const now = Date.now();
+      const hydrate = <T extends { id: string; status?: string }>(
+        entries: unknown,
+        target: Map<string, SessionRecord<T>>,
+        users: T[],
+      ) => {
+        if (!Array.isArray(entries)) return;
+        for (const item of entries) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as { id?: string; userId?: string; createdAt?: number };
+          if (!rec.id || !rec.userId || !rec.createdAt) continue;
+          if (now - rec.createdAt > SESSION_TTL_MS) continue;
+          const user = users.find((u) => u.id === rec.userId && u.status !== 'SUSPENDED');
+          if (user) {
+            target.set(rec.id, { id: rec.id, user, createdAt: rec.createdAt });
+          }
+        }
+      };
+      hydrate(data.accounting, accountingSessions, store.accountingUsers);
+      hydrate(data.intranet, intranetSessions, store.intranetUsers);
+      hydrate(data.learner, learnerSessions, store.learnerUsers);
+      hydrate(data.instructor, instructorSessions, store.instructorUsers);
+      hydrate(data.provider, providerSessions, store.providerUsers);
+      hydrate(data.client, clientSessions, store.clientUsers);
+      hydrate(data.superadmin, superadminSessions, store.superadminUsers);
+    },
+  });
+
+  // Restore persisted state from disk snapshot if present, bootstrap optional env admins, and re-run after DB hydration
+  loadServerSnapshot();
+  registerAfterHydrationHook(bootstrapEnvAdminAccounts);
+  bootstrapEnvAdminAccounts();
+
+  // Guarantee unmatched API paths always return structured JSON 404 (in both tests, dev, and prod)
+  app.all(['/api/*', '/v1/*'], (_req: Request, res: Response) => {
+    res.status(404).json({ ok: false, error: 'Endpoint API introuvable.', code: 'NOT_FOUND' });
+  });
+
+  // Error middleware
+  app.use(centralErrorHandler);
+
+  return { app, httpServer };
+}
+
+function createServer(): void {
+  const { app, httpServer } = createApiApp();
+
+  // Démarre l'hydratation PostgreSQL / Supabase en parallèle sans retarder l'écoute HTTP (indispensable pour LiteSpeed lsnode.js & /health)
+  const dbHydrationPromise = startPostgresHydrationInBackground();
+
+  const gracefulShutdown = async (signal: string) => {
+    console.log(`[Server] Signal ${signal} reçu — synchronisation base de données en cours...`);
+    try {
+      await flushPersistenceToPostgres();
+    } catch (err) {
+      console.warn('[Server] Erreur flush final PostgreSQL:', err);
+    }
+    process.exit(0);
+  };
+  process.once('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => void gracefulShutdown('SIGINT'));
+
+  const startListening = (modeLabel: string) => {
+    let activePort = PORT;
+    httpServer.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE' && activePort !== 3000) {
+        console.warn(`[Server] Port ${activePort} déjà utilisé, bascule automatique sur le port 3000.`);
+        activePort = 3000;
+        httpServer.listen(activePort, HOST);
+        return;
+      }
+      console.error('[Server] Erreur critique au démarrage:', err);
+      process.exit(1);
+    });
+
+    httpServer.listen(activePort, HOST, () => {
+      console.log(`Teranga Prestige Digital prêt sur http://${HOST}:${activePort} (mode ${modeLabel})`);
+    });
+  };
+
+  // Serve static dist/ synchronously in production; mount Vite asynchronously in development
+  const isProd = process.env.NODE_ENV === 'production';
+  if (isProd) {
     const distDir = path.join(ROOT_DIR, 'dist');
     const imagesDir = path.join(ROOT_DIR, 'src/assets/images');
     if (fs.existsSync(imagesDir)) {
       app.use('/src/assets/images', express.static(imagesDir));
     }
     app.use(express.static(distDir));
-    app.all(['/api/*', '/v1/*'], (_req: Request, res: Response) => {
-      res.status(404).json({ error: 'Endpoint API introuvable.' });
-    });
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
@@ -7712,14 +10406,39 @@ async function createServer(): Promise<void> {
         res.status(404).send('Build dist/index.html introuvable. Exécutez npm run build.');
       }
     });
+    startListening('production');
+    return;
   }
 
-  httpServer.listen(PORT, HOST, () => {
-    console.log(`Teranga Prestige Digital prêt sur http://${HOST}:${PORT} (mode ${isProd ? 'production' : 'développement'})`);
+  void (async () => {
+    await dbHydrationPromise;
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = (await import(
+      /* @vite-ignore */ vitePkg
+    )) as typeof import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+    startListening('développement');
+  })().catch((err) => {
+    console.error('Échec du démarrage du serveur:', err);
+    process.exit(1);
   });
 }
 
-createServer().catch((err) => {
-  console.error('Échec du démarrage du serveur:', err);
-  process.exit(1);
-});
+const isBrowserRuntime =
+  typeof window !== 'undefined' ||
+  Boolean((globalThis as { __TERANEX_STATIC_DEMO__?: boolean }).__TERANEX_STATIC_DEMO__);
+
+const isTestRuntime =
+  typeof process !== 'undefined' &&
+  (process.env.NODE_ENV === 'test' ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    Boolean(process.env.VITEST) ||
+    Boolean(process.argv?.some((arg) => /(?:^|\/|\\)tests?(?:\/|\\)|--test\b/i.test(arg))));
+
+if (!isBrowserRuntime && !isTestRuntime) {
+  createServer();
+}

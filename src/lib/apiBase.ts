@@ -1,6 +1,10 @@
 const API_BASE_STORAGE_KEY = 'teranex_api_base_url';
 const INTERCEPTOR_FLAG = '__teranexFetchPatched';
 
+export type ApiRuntimeMode = 'live';
+
+let nativeFetchRef: typeof window.fetch | null = null;
+
 export function normalizeApiBaseUrl(raw?: string | null): string {
   if (!raw) return '';
   const trimmed = raw.trim().replace(/\/+$/, '');
@@ -53,8 +57,9 @@ export function getApiBaseUrl(): string {
       // ignore storage failure
     }
   }
-  const envUrl = normalizeApiBaseUrl(import.meta.env?.VITE_API_BASE_URL);
-  return envUrl;
+  return normalizeApiBaseUrl(
+    import.meta.env?.VITE_API_URL || import.meta.env?.VITE_API_BASE_URL,
+  );
 }
 
 export function setApiBaseUrl(rawUrl: string): string {
@@ -110,40 +115,45 @@ export function resolveWsUrl(wsPath: string): string {
   return `${proto}//${window.location.host}${normalizedPath}`;
 }
 
-export function installApiFetchInterceptor(): void {
-  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
-  const win = window as Window & { [INTERCEPTOR_FLAG]?: boolean };
-  if (win[INTERCEPTOR_FLAG]) return;
-  win[INTERCEPTOR_FLAG] = true;
-
-  const nativeFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    if (typeof input === 'string') {
-      return nativeFetch(resolveApiUrl(input), init);
+function extractApiRelativePath(input: RequestInfo | URL): string | null {
+  let raw = '';
+  if (typeof input === 'string') {
+    raw = input;
+  } else if (input instanceof URL) {
+    raw = input.toString();
+  } else {
+    raw = input.url;
+  }
+  if (!raw) return null;
+  if (raw.startsWith('/api/') || raw.startsWith('/v1/') || raw === '/api' || raw === '/v1') {
+    return raw;
+  }
+  if (typeof window !== 'undefined') {
+    const prefix = `${window.location.origin}/`;
+    if (raw.startsWith(prefix)) {
+      const rel = raw.slice(window.location.origin.length);
+      if (rel.startsWith('/api/') || rel.startsWith('/v1/')) {
+        return rel;
+      }
     }
-    if (input instanceof URL) {
-      return nativeFetch(resolveApiUrl(input.toString()), init);
-    }
-    const resolved = resolveApiUrl(input.url);
-    if (resolved !== input.url) {
-      return nativeFetch(new Request(resolved, input), init);
-    }
-    return nativeFetch(input, init);
-  };
+  }
+  return null;
 }
 
 export interface BackendHealthResult {
   ok: boolean;
-  status?: number;
   mode?: string;
+  runtime: ApiRuntimeMode;
+  status?: number;
   reason?: 'network' | 'http' | 'not_json';
 }
 
-export async function checkBackendHealth(timeoutMs = 5000): Promise<BackendHealthResult> {
+async function probeRemoteOrSameOriginHealth(timeoutMs = 3500): Promise<BackendHealthResult> {
+  const fetcher = nativeFetchRef || window.fetch.bind(window);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch('/api/health', {
+    const res = await fetcher(resolveApiUrl('/api/health'), {
       method: 'GET',
       credentials: 'include',
       signal: controller.signal,
@@ -152,21 +162,69 @@ export async function checkBackendHealth(timeoutMs = 5000): Promise<BackendHealt
     const rawText = await res.text();
     const trimmed = rawText.trim();
     if (!contentType.includes('application/json') || trimmed.startsWith('<')) {
-      return { ok: false, status: res.status, reason: 'not_json' };
+      return { ok: false, runtime: 'live', status: res.status, reason: 'not_json' };
     }
     if (!res.ok) {
-      return { ok: false, status: res.status, reason: 'http' };
+      return { ok: false, runtime: 'live', status: res.status, reason: 'http' };
     }
     const parsed = JSON.parse(trimmed) as { ok?: boolean; mode?: string };
     if (!parsed?.ok) {
-      return { ok: false, status: res.status, reason: 'http' };
+      return { ok: false, runtime: 'live', status: res.status, reason: 'http' };
     }
-    return { ok: true, status: res.status, mode: parsed.mode };
+    return { ok: true, runtime: 'live', status: res.status, mode: parsed.mode };
   } catch {
-    return { ok: false, reason: 'network' };
+    return { ok: false, runtime: 'live', reason: 'network' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function installApiFetchInterceptor(): void {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  const win = window as Window & { [INTERCEPTOR_FLAG]?: boolean };
+  if (win[INTERCEPTOR_FLAG]) return;
+  win[INTERCEPTOR_FLAG] = true;
+
+  const nativeFetch = window.fetch.bind(window);
+  nativeFetchRef = nativeFetch;
+
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const apiRel = extractApiRelativePath(input);
+
+    let patchedInit = init;
+    if (apiRel && typeof window !== 'undefined') {
+      try {
+        const orgId =
+          window.sessionStorage.getItem('tpd_active_org_id') ||
+          window.localStorage.getItem('tpd_active_org_id');
+        if (orgId) {
+          const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+          if (!headers.has('X-Organization-Id')) {
+            headers.set('X-Organization-Id', orgId);
+            patchedInit = { ...init, headers };
+          }
+        }
+      } catch {
+        // ignore header injection failure
+      }
+    }
+
+    if (typeof input === 'string') {
+      return nativeFetch(resolveApiUrl(input), patchedInit);
+    }
+    if (input instanceof URL) {
+      return nativeFetch(resolveApiUrl(input.toString()), patchedInit);
+    }
+    const resolved = resolveApiUrl(input.url);
+    if (resolved !== input.url) {
+      return nativeFetch(new Request(resolved, input), patchedInit);
+    }
+    return nativeFetch(input, patchedInit);
+  };
+}
+
+export async function checkBackendHealth(timeoutMs = 3500): Promise<BackendHealthResult> {
+  return probeRemoteOrSameOriginHealth(timeoutMs);
 }
 
 export async function readApiJson<T = Record<string, unknown>>(

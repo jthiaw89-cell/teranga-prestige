@@ -7,6 +7,7 @@ import {
   CheckSquare,
   Clock,
   Edit3,
+  FileText,
   Laptop,
   Layers,
   ListChecks,
@@ -32,6 +33,7 @@ interface Props {
   onSessionsChange: React.Dispatch<React.SetStateAction<CourseOrganizationSession[]>>;
   onCoursesChange: React.Dispatch<React.SetStateAction<InstructorCourse[]>>;
   onNotify: (msg: string) => void;
+  onWriteModuleReport?: (courseId: string, chapterId?: string, sessionId?: string) => void;
 }
 
 const SESSION_STATUS_META: Record<
@@ -77,6 +79,7 @@ export const InstructorCourseOrganizationTab: React.FC<Props> = ({
   onSessionsChange,
   onCoursesChange,
   onNotify,
+  onWriteModuleReport,
 }) => {
   const [subView, setSubView] = useState<'sessions' | 'curriculum'>('sessions');
   const [courseFilter, setCourseFilter] = useState<string>('ALL');
@@ -578,6 +581,19 @@ export const InstructorCourseOrganizationTab: React.FC<Props> = ({
                             Reporter
                           </button>
                         )}
+                        {onWriteModuleReport && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onWriteModuleReport(sess.courseId, sess.chapterId, sess.id)
+                            }
+                            title="Rédiger le rapport de fin de module"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-orange-200 dark:border-orange-800 bg-orange-50/70 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300 hover:bg-orange-100 whitespace-nowrap shrink-0 transition"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            Rapport module
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditSessionModal(sess)}
@@ -749,10 +765,20 @@ export const InstructorCourseOrganizationTab: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => openNewSessionModal(activeCurriculumCourse.id, ch.id)}
-                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 text-xs font-semibold hover:bg-orange-100 dark:hover:bg-orange-900/50"
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 text-xs font-semibold hover:bg-orange-100 dark:hover:bg-orange-900/50 whitespace-nowrap shrink-0"
                       >
                         Planifier séance
                       </button>
+                      {onWriteModuleReport && (
+                        <button
+                          type="button"
+                          onClick={() => onWriteModuleReport(activeCurriculumCourse.id, ch.id)}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-700 text-xs font-semibold hover:bg-gray-50 dark:hover:bg-gray-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-orange-600" />
+                          Rapport fin de module
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

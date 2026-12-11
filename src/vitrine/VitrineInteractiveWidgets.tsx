@@ -172,7 +172,7 @@ export const HeroMockupComposition: React.FC<{
           initial={{ y: 8 }}
           animate={{ y: [0, -5, 0] }}
           transition={{ duration: 5, repeat: Infinity, ease: 'easeInOut' }}
-          className="sm:ml-10 rounded-xl border border-amber-200/60 bg-[#FAF7F2] text-[#0B1F3A] p-3 shadow-xl flex items-center justify-between gap-3"
+          className="sm:ml-10 rounded-xl border border-slate-200 bg-[#FAF7F2] text-[#0B1F3A] p-3 shadow-xl flex items-center justify-between gap-3"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[#0B1F3A] text-[#D9A441] flex items-center justify-center shrink-0">
@@ -242,8 +242,8 @@ export const ScrollytellingWorkflowSection: React.FC = () => {
               onViewportEnter={() => setActiveStep(idx)}
               className={`w-full text-left p-5 rounded-2xl border transition-all ${
                 active
-                  ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] shadow-lg'
-                  : 'bg-white text-[#0B1F3A] border-slate-200 hover:border-[#D68910]'
+                  ? 'bg-[#0B1F3A] text-white border-slate-800 shadow-lg'
+                  : 'bg-white text-[#0B1F3A] border-slate-200 hover:border-slate-300'
               }`}
             >
               <div
@@ -575,7 +575,7 @@ export const BureauInteractiveDemos: React.FC = () => {
           <FileCheck2 className="w-5 h-5 text-[#0F9D73]" />
         </div>
 
-        <div className="p-4 rounded-xl bg-[#FAF7F2] border border-amber-200/70 space-y-1.5">
+        <div className="p-4 rounded-xl bg-[#FAF7F2] border border-slate-200 space-y-1.5">
           <div className="text-xs font-mono text-slate-500">ORDRE DE MISSION #OM-2026-042</div>
           <div className="text-sm font-bold text-[#0B1F3A]">
             Déplacement Dakar → Saint-Louis · Audit Agence Régionale (2 jours)

@@ -4,6 +4,7 @@ import type http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
   AuthSpace,
+  ChatFileAttachment,
   TeamsCollabDoc,
   TeamsConversationKind,
   TeamsConversationRecord,
@@ -14,12 +15,14 @@ import type {
   TeamsMeetingRecord,
   TeamsMessageAttachment,
   TeamsMessageRecord,
+  TeamsParticipantCallMediaState,
   TeamsParticipantSummary,
   TeamsPresenceStatus,
   TeamsSharedFile,
   TeamsWorkspacePayload,
 } from '../src/types.js';
-import { store } from './db.js';
+import { formatAttachmentsPreview, sanitizeChatAttachments } from './chatAttachmentUtils.js';
+import { resolveActiveOrgAndManager, store } from './db.js';
 import { registerModulePersistence } from './persistence.js';
 
 export interface TeamsActor {
@@ -49,356 +52,22 @@ export interface RegisterTeamsDeps {
 
 // --- Authoritative Server State ---
 
-const teamsConversations: TeamsConversationRecord[] = [
-  // Mirror existing intranet channels + extended Teams project / onboarding / formation / group channels
-  {
-    id: 'ch-general',
-    kind: 'CHANNEL',
-    name: 'Général',
-    slug: 'general',
-    topic: 'Annonces officielles et vie d’entreprise pour tout le personnel.',
-    organizationId: 'tpd-demo-intranet',
-    isPrivate: false,
-    memberIds: ['int-u-1', 'int-u-2', 'int-u-3', 'acc-u-1'],
-    createdByUserId: 'int-u-1',
-    createdByName: 'Cheikh Tidiane Fall',
-    lastMessageAt: '2026-11-19T09:05:00Z',
-  },
-  {
-    id: 'ch-direction',
-    kind: 'CHANNEL',
-    name: 'Direction & Gouvernance',
-    slug: 'direction',
-    topic: 'Pilotage stratégique, budgets et gouvernance.',
-    organizationId: 'tpd-demo-intranet',
-    isPrivate: true,
-    memberIds: ['int-u-1', 'acc-u-1'],
-    createdByUserId: 'int-u-1',
-    createdByName: 'Cheikh Tidiane Fall',
-    lastMessageAt: '2026-11-18T16:00:00Z',
-  },
-  {
-    id: 'ch-managers',
-    kind: 'CHANNEL',
-    name: 'Managers & Chefs de Pôle',
-    slug: 'managers',
-    topic: 'Coordination opérationnelle des pôles Bureau, Événementiel et Formation.',
-    organizationId: 'tpd-demo-intranet',
-    isPrivate: true,
-    memberIds: ['int-u-1', 'int-u-2', 'acc-u-1'],
-    createdByUserId: 'int-u-1',
-    createdByName: 'Cheikh Tidiane Fall',
-    lastMessageAt: '2026-11-19T11:20:00Z',
-  },
-  {
-    id: 'ch-projet-cicad',
-    kind: 'PROJECT',
-    name: 'Projet — Sommet CICAD Diamniadio',
-    slug: 'projet-sommet-cicad',
-    topic: 'Suivi à distance logistique, protocole VIP, régie et prestataires.',
-    organizationId: 'tpd-demo-intranet',
-    isPrivate: false,
-    memberIds: ['int-u-1', 'int-u-2', 'int-u-3', 'prov-1', 'acc-u-1'],
-    createdByUserId: 'int-u-2',
-    createdByName: 'Fatou Binetou Sarr',
-    linkedProjectCode: 'PRJ-CICAD-2026',
-    lastMessageAt: '2026-11-20T09:15:00Z',
-  },
-  {
-    id: 'ch-onboarding',
-    kind: 'ONBOARDING',
-    name: 'Intégration Nouveaux Employés',
-    slug: 'integration-rh',
-    topic: 'Parcours d’accueil, charte SI, outils internes et parrainage.',
-    organizationId: 'tpd-demo-intranet',
-    isPrivate: false,
-    memberIds: ['int-u-1', 'int-u-2', 'int-u-3'],
-    createdByUserId: 'int-u-1',
-    createdByName: 'Cheikh Tidiane Fall',
-    lastMessageAt: '2026-11-18T10:30:00Z',
-  },
-  {
-    id: 'ch-formation-cloud',
-    kind: 'FORMATION',
-    name: 'Cours — Architecture Cloud & Gouvernance SI',
-    slug: 'formation-cloud-si',
-    topic: 'Classes à distance, partage de supports, travaux de groupe et remise de devoirs.',
-    organizationId: 'global-training',
-    isPrivate: false,
-    memberIds: ['inst-1', 'inst-2', 'lrn-1', 'lrn-2', 'int-u-2', 'int-u-3', 'sup-1'],
-    createdByUserId: 'inst-1',
-    createdByName: 'Dr. Mamadou Lamine Diallo',
-    linkedCourseTitle: 'Architecture Cloud Souverain & Gouvernance SI',
-    lastMessageAt: '2026-11-20T08:40:00Z',
-  },
-  {
-    id: 'grp-eval-projet',
-    kind: 'GROUP',
-    name: 'Groupe Projet — Protocole & Finance',
-    slug: 'groupe-protocole-finance',
-    topic: 'Discussion de groupe directe Direction / Pôle Événementiel / DAF.',
-    organizationId: 'tpd-demo-intranet',
-    isPrivate: true,
-    memberIds: ['int-u-1', 'int-u-2', 'acc-u-1'],
-    createdByUserId: 'int-u-2',
-    createdByName: 'Fatou Binetou Sarr',
-    lastMessageAt: '2026-11-19T15:10:00Z',
-  },
-  {
-    id: 'dm-int-u-2-int-u-3',
-    kind: 'DM',
-    name: 'Fatou Binetou Sarr ↔ Moussa Ndiaye',
-    slug: 'dm-fatou-moussa',
-    topic: 'Échange privé direct',
-    organizationId: 'tpd-demo-intranet',
-    isPrivate: true,
-    memberIds: ['int-u-2', 'int-u-3'],
-    createdByUserId: 'int-u-2',
-    createdByName: 'Fatou Binetou Sarr',
-    lastMessageAt: '2026-11-20T09:00:00Z',
-  },
-];
+const teamsConversations: TeamsConversationRecord[] = [];
 
-const teamsMessages: TeamsMessageRecord[] = [
-  // Mirror initial messages from store.intranetMessages + rich Teams messages
-  ...store.intranetMessages.map((m) => ({
-    id: m.id,
-    conversationId: m.channelId,
-    senderId: m.senderId,
-    senderName: m.senderName,
-    senderRole: m.senderRole,
-    content: m.content,
-    attachment: m.attachment,
-    reactions: [{ emoji: '👍', userIds: ['int-u-2'] }],
-    createdAt: m.createdAt,
-  })),
-  {
-    id: 'tmsg-101',
-    conversationId: 'ch-projet-cicad',
-    senderId: 'int-u-2',
-    senderName: 'Fatou Binetou Sarr',
-    senderRole: 'MANAGER',
-    content:
-      'Bonjour l’équipe ! Le conducteur minute par minute du Sommet CICAD est ouvert en coédition dans l’onglet Documents collaboratifs.',
-    linkedDocId: 'tdoc-1',
-    linkedDocTitle: 'Conducteur Officiel & Logistique — Sommet CICAD',
-    reactions: [{ emoji: '🚀', userIds: ['int-u-1', 'int-u-3'] }],
-    createdAt: '2026-11-20T08:50:00Z',
-  },
-  {
-    id: 'tmsg-102',
-    conversationId: 'ch-projet-cicad',
-    senderId: 'int-u-3',
-    senderName: 'Moussa Ndiaye',
-    senderRole: 'EMPLOYEE',
-    content:
-      'Bien reçu ! J’ai mis à jour la section matériel régie et ajouté les références des 3 kits audio testés.',
-    replyToId: 'tmsg-101',
-    replyToPreview: 'Le conducteur minute par minute du Sommet CICAD est ouvert...',
-    reactions: [{ emoji: '✅', userIds: ['int-u-2'] }],
-    createdAt: '2026-11-20T09:15:00Z',
-  },
-  {
-    id: 'tmsg-103',
-    conversationId: 'ch-onboarding',
-    senderId: 'int-u-1',
-    senderName: 'Cheikh Tidiane Fall',
-    senderRole: 'OWNER',
-    content:
-      'Bienvenue aux nouveaux collaborateurs ! Retrouvez le guide d’intégration et la checklist SI dans les fichiers partagés du canal.',
-    linkedDocId: 'tdoc-2',
-    linkedDocTitle: 'Livret d’Accueil & Checklist Intégration J1–J30',
-    reactions: [{ emoji: '👏', userIds: ['int-u-2', 'int-u-3'] }],
-    createdAt: '2026-11-18T10:30:00Z',
-  },
-  {
-    id: 'tmsg-104',
-    conversationId: 'ch-formation-cloud',
-    senderId: 'inst-1',
-    senderName: 'Dr. Mamadou Lamine Diallo',
-    senderRole: 'INSTRUCTOR',
-    content:
-      'Session visio de ce matin prête. Merci aux groupes de déposer le devoir d’architecture avant 18h dans l’espace Coédition / Devoirs.',
-    linkedDocId: 'tdoc-3',
-    linkedDocTitle: 'Devoir Groupe A — Plan PRA & Souveraineté Données',
-    reactions: [{ emoji: '📘', userIds: ['lrn-1'] }],
-    createdAt: '2026-11-20T08:40:00Z',
-  },
-  {
-    id: 'tmsg-105',
-    conversationId: 'dm-int-u-2-int-u-3',
-    senderId: 'int-u-2',
-    senderName: 'Fatou Binetou Sarr',
-    senderRole: 'MANAGER',
-    content: 'Moussa, on fait un appel vidéo rapide de 5 min pour caler le chargement SUV de demain ?',
-    reactions: [],
-    createdAt: '2026-11-20T09:00:00Z',
-  },
-];
+const teamsMessages: TeamsMessageRecord[] = [];
 
-const teamsMeetings: TeamsMeetingRecord[] = [
-  {
-    id: 'tmtg-1',
-    conversationId: 'ch-projet-cicad',
-    conversationName: 'Projet — Sommet CICAD Diamniadio',
-    title: 'Point Hebdo Régie & Protocole VIP',
-    mode: 'REUNION_PROJET',
-    status: 'EN_COURS',
-    hostUserId: 'int-u-2',
-    hostName: 'Fatou Binetou Sarr',
-    scheduledAt: '2026-11-20T09:30:00Z',
-    startedAt: '2026-11-20T09:30:00Z',
-    activeParticipantIds: ['int-u-2'],
-    activeParticipantNames: ['Fatou Binetou Sarr'],
-    isRecording: false,
-    recordings: [
-      {
-        id: 'trec-1',
-        meetingId: 'tmtg-prev-1',
-        conversationId: 'ch-projet-cicad',
-        title: 'Revue Scénographie CICAD — Session #1',
-        durationSeconds: 1840,
-        recordedByName: 'Fatou Binetou Sarr',
-        sizeBytes: 14_250_000,
-        mimeType: 'video/webm',
-        createdAt: '2026-11-18T16:15:00Z',
-      },
-    ],
-    notesSummary: 'Validation implantations salles plénières + coordination navettes VIP.',
-  },
-  {
-    id: 'tmtg-2',
-    conversationId: 'ch-formation-cloud',
-    conversationName: 'Cours — Architecture Cloud & Gouvernance SI',
-    title: 'Classe Virtuelle — Module 3 : Haute Disponibilité & PRA',
-    mode: 'COURS_DISTANT',
-    status: 'PLANIFIEE',
-    hostUserId: 'inst-1',
-    hostName: 'Dr. Mamadou Lamine Diallo',
-    scheduledAt: '2026-11-20T14:00:00Z',
-    activeParticipantIds: [],
-    activeParticipantNames: [],
-    isRecording: false,
-    recordings: [
-      {
-        id: 'trec-2',
-        meetingId: 'tmtg-prev-2',
-        conversationId: 'ch-formation-cloud',
-        title: 'Cours Module 2 — Replay Architecture Multi-Zone',
-        durationSeconds: 3420,
-        recordedByName: 'Dr. Mamadou Lamine Diallo',
-        sizeBytes: 28_900_000,
-        mimeType: 'video/webm',
-        createdAt: '2026-11-17T12:00:00Z',
-      },
-    ],
-    notesSummary: 'Cours synchrone avec partage d’écran schéma réseau et séance Q/R.',
-  },
-];
+const teamsMeetings: TeamsMeetingRecord[] = [];
 
-const teamsCollabDocs: TeamsCollabDoc[] = [
-  {
-    id: 'tdoc-1',
-    conversationId: 'ch-projet-cicad',
-    title: 'Conducteur Officiel & Logistique — Sommet CICAD',
-    category: 'PROJET',
-    content: `# Conducteur Sommet CICAD Diamniadio\n\n## 1. Horaires clés Jour J\n- 07h30 : Ouverture régie audio/vidéo et test micros VIP\n- 08h30 : Accueil délégations et remise badges QR\n- 09h30 : Cérémonie d'ouverture plénière\n\n## 2. Responsabilités\n- Protocole & Scénographie : Fatou Binetou Sarr\n- Logistique & Kits Régie : Moussa Ndiaye\n- Budget & Engagement : Amadou Konté`,
-    createdByUserId: 'int-u-2',
-    createdByName: 'Fatou Binetou Sarr',
-    lastEditedByUserId: 'int-u-3',
-    lastEditedByName: 'Moussa Ndiaye',
-    activeEditorNames: [],
-    versions: [
-      {
-        id: 'ver-1',
-        editorName: 'Fatou Binetou Sarr',
-        summary: 'Structure initiale conducteur',
-        contentSnapshot: '# Conducteur Sommet CICAD Diamniadio',
-        savedAt: '2026-11-19T14:00:00Z',
-      },
-    ],
-    createdAt: '2026-11-19T14:00:00Z',
-    updatedAt: '2026-11-20T09:14:00Z',
-  },
-  {
-    id: 'tdoc-2',
-    conversationId: 'ch-onboarding',
-    title: 'Livret d’Accueil & Checklist Intégration J1–J30',
-    category: 'ONBOARDING',
-    content: `# Parcours d’Intégration Collaborateur\n\n- [x] Activation compte Intranet, GED et Planning partagé\n- [x] Remise badge d’accès et dotation poste de travail\n- [ ] Lecture des notes de service et charte sécurité\n- [ ] Point d’étape Manager à J+15`,
-    createdByUserId: 'int-u-1',
-    createdByName: 'Cheikh Tidiane Fall',
-    lastEditedByUserId: 'int-u-1',
-    lastEditedByName: 'Cheikh Tidiane Fall',
-    activeEditorNames: [],
-    versions: [],
-    createdAt: '2026-11-15T09:00:00Z',
-    updatedAt: '2026-11-18T10:30:00Z',
-  },
-  {
-    id: 'tdoc-3',
-    conversationId: 'ch-formation-cloud',
-    title: 'Devoir Groupe A — Plan PRA & Souveraineté Données',
-    category: 'DEVOIR_GROUPE',
-    content: `# Devoir de Groupe — Architecture PRA Sénégal\n\n## Objectif\nDéfinir un plan de reprise d'activité (RTO < 2h, RPO < 15 min) pour un portail administratif national.\n\n## Travail du groupe\n1. Réplication asynchrone PostgreSQL vers site secondaire Diamniadio.\n2. Chiffrement KMS local et journalisation immuable.\n3. Tests trimestriels de bascule documentés.`,
-    createdByUserId: 'lrn-1',
-    createdByName: 'Awa Diagne',
-    lastEditedByUserId: 'lrn-1',
-    lastEditedByName: 'Awa Diagne',
-    activeEditorNames: [],
-    homeworkStatus: 'RENDU',
-    versions: [],
-    createdAt: '2026-11-18T15:00:00Z',
-    updatedAt: '2026-11-19T19:40:00Z',
-  },
-];
+const teamsCollabDocs: TeamsCollabDoc[] = [];
 
-const teamsSharedFiles: TeamsSharedFile[] = [
-  {
-    id: 'tfile-1',
-    conversationId: 'ch-projet-cicad',
-    filename: 'Plan_Implantation_CICAD_v3.txt',
-    mimeType: 'text/plain',
-    sizeBytes: 18420,
-    dataUrl: 'data:text/plain;charset=utf-8,Plan%20d%27implantation%20CICAD%20Diamniadio%20-%20Salles%20A%2C%20B%2C%20C',
-    category: 'DOCUMENT',
-    uploadedByUserId: 'int-u-2',
-    uploadedByName: 'Fatou Binetou Sarr',
-    createdAt: '2026-11-19T10:20:00Z',
-  },
-  {
-    id: 'tfile-2',
-    conversationId: 'ch-formation-cloud',
-    filename: 'Support_Cours_Module3_PRA.txt',
-    mimeType: 'text/plain',
-    sizeBytes: 42100,
-    dataUrl: 'data:text/plain;charset=utf-8,Support%20de%20cours%20Module%203%20-%20Haute%20Disponibilite%20%26%20PRA',
-    category: 'SUPPORT_COURS',
-    uploadedByUserId: 'inst-1',
-    uploadedByName: 'Dr. Mamadou Lamine Diallo',
-    createdAt: '2026-11-19T08:00:00Z',
-  },
-  {
-    id: 'tfile-3',
-    conversationId: 'ch-formation-cloud',
-    filename: 'Devoir_GroupeA_Awa_Diagne.txt',
-    mimeType: 'text/plain',
-    sizeBytes: 15200,
-    dataUrl: 'data:text/plain;charset=utf-8,Rendu%20Devoir%20Groupe%20A%20-%20Plan%20PRA',
-    category: 'DEVOIR',
-    uploadedByUserId: 'lrn-1',
-    uploadedByName: 'Awa Diagne',
-    homeworkStatus: 'RENDU',
-    createdAt: '2026-11-19T19:45:00Z',
-  },
-];
+const teamsSharedFiles: TeamsSharedFile[] = [];
 
 export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { wss: WebSocketServer } {
   const { server, getActiveActor, resolveActorFromIncoming, addAuditLog } = deps;
 
   // WebSocket client registry & presence tracking
   const socketsByUser = new Map<string, Set<WebSocket>>();
-  const socketMeta = new WeakMap<WebSocket, { actor: TeamsActor; openDocId?: string }>();
+  const socketMeta = new WeakMap<WebSocket, { actor: TeamsActor; openDocId?: string; activeMeetingId?: string }>();
   const customPresence = new Map<string, TeamsPresenceStatus>();
 
   function getDirectoryParticipants(actor?: TeamsActor): TeamsParticipantSummary[] {
@@ -410,10 +79,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       );
       if (inMeeting) return 'IN_MEETING';
       if ((socketsByUser.get(userId)?.size || 0) > 0) return 'ONLINE';
-      // Demo colleagues active by default when seeded or recently logged
-      return ['int-u-1', 'int-u-2', 'int-u-3', 'acc-u-1', 'inst-1', 'lrn-1'].includes(userId)
-        ? 'ONLINE'
-        : 'OFFLINE';
+      return 'OFFLINE';
     };
 
     const all: TeamsParticipantSummary[] = [
@@ -528,7 +194,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
           organizationId: ch.organizationId,
           isPrivate: ch.isPrivate,
           memberIds: [...ch.memberIds],
-          createdByUserId: ch.memberIds[0] || 'int-u-1',
+          createdByUserId: ch.memberIds[0] || resolveActiveOrgAndManager(ch.organizationId)?.managerUserId || '',
           createdByName: 'Organisation',
         });
       }
@@ -567,7 +233,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       if (
         actor.space === 'accounting' &&
         ['OWNER', 'ACCOUNTANT'].includes(actor.role) &&
-        conv.organizationId === 'tpd-demo-intranet'
+        conv.organizationId === actor.organizationId
       ) {
         return true;
       }
@@ -709,17 +375,77 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
         } else if (parsed.type === 'rtc:signal') {
           const meetingId = String(p.meetingId || '');
           const targetUserId = p.targetUserId ? String(p.targetUserId) : undefined;
+          const signalType = String(p.signalType || '');
           const meeting = teamsMeetings.find((m) => m.id === meetingId);
           if (!meeting) return;
           const conv = teamsConversations.find((c) => c.id === meeting.conversationId);
           if (!conv || !canAccessConversation(actor, conv)) return;
+
+          const meta = socketMeta.get(ws);
+          const nowIso = new Date().toISOString();
+
+          if (signalType === 'join-call') {
+            if (meta) meta.activeMeetingId = meetingId;
+            if (meeting.status === 'PLANIFIEE') {
+              meeting.status = 'EN_COURS';
+              if (!meeting.startedAt) meeting.startedAt = nowIso;
+            }
+            if (!meeting.activeParticipantIds.includes(actor.id)) {
+              meeting.activeParticipantIds.push(actor.id);
+              meeting.activeParticipantNames.push(actor.name);
+            }
+            if (!meeting.participantStates) meeting.participantStates = {};
+            const incomingState = (p.data as Partial<TeamsParticipantCallMediaState> | undefined) || {};
+            meeting.participantStates[actor.id] = {
+              micEnabled: incomingState.micEnabled ?? true,
+              camEnabled: incomingState.camEnabled ?? meeting.mode !== 'AUDIO',
+              screenEnabled: Boolean(incomingState.screenEnabled),
+              audioOnly: Boolean(incomingState.audioOnly),
+              joinedAt: meeting.participantStates[actor.id]?.joinedAt || nowIso,
+            };
+            customPresence.set(actor.id, 'IN_MEETING');
+            broadcastToUsers('ALL', 'presence:update', { userId: actor.id, presence: 'IN_MEETING' });
+
+            // Send authoritative active peer list back to the joining socket
+            ws.send(
+              JSON.stringify({
+                type: 'rtc:peers',
+                payload: {
+                  meetingId,
+                  peerIds: meeting.activeParticipantIds.filter((id) => id !== actor.id),
+                  participantStates: meeting.participantStates,
+                },
+              }),
+            );
+            broadcastToConversation(conv, 'meeting:updated', { meeting });
+          } else if (signalType === 'leave-call') {
+            if (meta && meta.activeMeetingId === meetingId) {
+              meta.activeMeetingId = undefined;
+            }
+          } else if (signalType === 'media-state' && p.data && typeof p.data === 'object') {
+            if (!meeting.participantStates) meeting.participantStates = {};
+            const prev = meeting.participantStates[actor.id] || {
+              micEnabled: true,
+              camEnabled: meeting.mode !== 'AUDIO',
+              screenEnabled: false,
+              joinedAt: nowIso,
+            };
+            const st = p.data as Partial<TeamsParticipantCallMediaState>;
+            meeting.participantStates[actor.id] = {
+              micEnabled: typeof st.micEnabled === 'boolean' ? st.micEnabled : prev.micEnabled,
+              camEnabled: typeof st.camEnabled === 'boolean' ? st.camEnabled : prev.camEnabled,
+              screenEnabled: typeof st.screenEnabled === 'boolean' ? st.screenEnabled : prev.screenEnabled,
+              audioOnly: typeof st.audioOnly === 'boolean' ? st.audioOnly : prev.audioOnly,
+              joinedAt: prev.joinedAt,
+            };
+          }
 
           const signalPayload = {
             meetingId,
             conversationId: meeting.conversationId,
             fromUserId: actor.id,
             fromUserName: actor.name,
-            signalType: p.signalType,
+            signalType,
             data: p.data,
           };
 
@@ -728,6 +454,29 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
           } else {
             broadcastToConversation(conv, 'rtc:signal', signalPayload, actor.id);
           }
+        } else if (parsed.type === 'call:decline') {
+          const meetingId = String(p.meetingId || '');
+          const meeting = teamsMeetings.find((m) => m.id === meetingId);
+          if (!meeting) return;
+          const conv = teamsConversations.find((c) => c.id === meeting.conversationId);
+          if (!conv || !canAccessConversation(actor, conv)) return;
+
+          if (!meeting.declinedUserIds) meeting.declinedUserIds = [];
+          if (!meeting.declinedUserIds.includes(actor.id)) {
+            meeting.declinedUserIds.push(actor.id);
+          }
+          broadcastToConversation(
+            conv,
+            'call:declined',
+            {
+              meetingId,
+              conversationId: conv.id,
+              userId: actor.id,
+              userName: actor.name,
+            },
+            actor.id,
+          );
+          broadcastToConversation(conv, 'meeting:updated', { meeting });
         }
       } catch {
         // ignore malformed frame
@@ -747,11 +496,77 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       const set = socketsByUser.get(actor.id);
       if (set) {
         set.delete(ws);
+        // Check if another socket of the same user still holds activeMeetingId
+        const otherSocketInSameMeeting =
+          meta?.activeMeetingId &&
+          Array.from(set).some((otherWs) => socketMeta.get(otherWs)?.activeMeetingId === meta.activeMeetingId);
+
+        if (meta?.activeMeetingId && !otherSocketInSameMeeting) {
+          const mtg = teamsMeetings.find((m) => m.id === meta.activeMeetingId);
+          if (mtg && mtg.activeParticipantIds.includes(actor.id)) {
+            mtg.activeParticipantIds = mtg.activeParticipantIds.filter((id) => id !== actor.id);
+            mtg.activeParticipantNames = mtg.activeParticipantNames.filter((n) => n !== actor.name);
+            if (mtg.participantStates) delete mtg.participantStates[actor.id];
+            if (mtg.screenSharingUserId === actor.id) {
+              mtg.screenSharingUserId = undefined;
+              mtg.screenSharingUserName = undefined;
+            }
+            const conv = teamsConversations.find((c) => c.id === mtg.conversationId);
+            if (conv) {
+              broadcastToConversation(
+                conv,
+                'rtc:signal',
+                {
+                  meetingId: mtg.id,
+                  conversationId: mtg.conversationId,
+                  fromUserId: actor.id,
+                  fromUserName: actor.name,
+                  signalType: 'leave-call',
+                },
+                actor.id,
+              );
+              broadcastToConversation(conv, 'meeting:updated', { meeting: mtg });
+            }
+            if (customPresence.get(actor.id) === 'IN_MEETING') {
+              customPresence.set(actor.id, 'ONLINE');
+              broadcastToUsers('ALL', 'presence:update', { userId: actor.id, presence: 'ONLINE' });
+            }
+          }
+        }
+
         if (set.size === 0) {
           socketsByUser.delete(actor.id);
+          // Clean up any stale meeting memberships for fully disconnected user
+          for (const mtg of teamsMeetings) {
+            if (mtg.status === 'EN_COURS' && mtg.activeParticipantIds.includes(actor.id)) {
+              mtg.activeParticipantIds = mtg.activeParticipantIds.filter((id) => id !== actor.id);
+              mtg.activeParticipantNames = mtg.activeParticipantNames.filter((n) => n !== actor.name);
+              if (mtg.participantStates) delete mtg.participantStates[actor.id];
+              if (mtg.screenSharingUserId === actor.id) {
+                mtg.screenSharingUserId = undefined;
+                mtg.screenSharingUserName = undefined;
+              }
+              const conv = teamsConversations.find((c) => c.id === mtg.conversationId);
+              if (conv) {
+                broadcastToConversation(
+                  conv,
+                  'rtc:signal',
+                  {
+                    meetingId: mtg.id,
+                    conversationId: mtg.conversationId,
+                    fromUserId: actor.id,
+                    fromUserName: actor.name,
+                    signalType: 'leave-call',
+                  },
+                  actor.id,
+                );
+                broadcastToConversation(conv, 'meeting:updated', { meeting: mtg });
+              }
+            }
+          }
           broadcastToUsers('ALL', 'presence:update', {
             userId: actor.id,
-            presence: customPresence.get(actor.id) || 'ONLINE',
+            presence: customPresence.get(actor.id) === 'IN_MEETING' ? 'OFFLINE' : customPresence.get(actor.id) || 'OFFLINE',
           });
         }
       }
@@ -906,7 +721,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       name: resolvedName,
       slug,
       topic: body.topic?.trim() || undefined,
-      organizationId: kind === 'FORMATION' ? 'global-training' : actor.organizationId || 'tpd-demo-intranet',
+      organizationId: kind === 'FORMATION' ? 'global-training' : actor.organizationId,
       isPrivate,
       memberIds: uniqueMembers,
       createdByUserId: actor.id,
@@ -945,11 +760,23 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       content?: string;
       replyToId?: string;
       attachment?: TeamsMessageAttachment;
+      attachments?: ChatFileAttachment[];
       linkedDocId?: string;
       linkedDocTitle?: string;
     };
 
-    if (!body.conversationId || (!body.content?.trim() && !body.attachment && !body.linkedDocId)) {
+    const incomingRaw = body.attachments
+      ? body.attachments
+      : body.attachment
+      ? [body.attachment]
+      : [];
+    const cleanAttachments = sanitizeChatAttachments(incomingRaw);
+    const primaryAttachment = cleanAttachments[0] || body.attachment;
+
+    if (
+      !body.conversationId ||
+      (!body.content?.trim() && cleanAttachments.length === 0 && !body.attachment && !body.linkedDocId)
+    ) {
       return res.status(400).json({ error: 'Canal et message requis.' });
     }
 
@@ -974,10 +801,11 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       senderName: actor.name,
       senderRole: actor.role,
       senderAvatarUrl: selfProfile?.avatarUrl,
-      content: (body.content || '').trim(),
+      content: (body.content || '').trim() || formatAttachmentsPreview(cleanAttachments),
       replyToId: replyTarget?.id,
       replyToPreview: replyTarget ? (replyTarget.content || replyTarget.attachment?.filename || '').slice(0, 80) : undefined,
-      attachment: body.attachment,
+      attachment: cleanAttachments.length <= 1 ? primaryAttachment : undefined,
+      attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
       linkedDocId: body.linkedDocId,
       linkedDocTitle: body.linkedDocTitle,
       reactions: [],
@@ -987,16 +815,17 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
     teamsMessages.push(msg);
     conv.lastMessageAt = nowIso;
 
-    // Also store attachment in TeamsSharedFile library
-    if (body.attachment) {
+    // Also store attachments in TeamsSharedFile library
+    const filesToIndex = cleanAttachments.length > 0 ? cleanAttachments : body.attachment ? [body.attachment] : [];
+    for (const att of filesToIndex) {
       const fileRec: TeamsSharedFile = {
-        id: body.attachment.id || `tfile-${Date.now()}`,
+        id: att.id || `tfile-${Date.now()}`,
         conversationId: conv.id,
-        filename: body.attachment.filename,
-        mimeType: body.attachment.mimeType,
-        sizeBytes: body.attachment.sizeBytes,
-        dataUrl: body.attachment.dataUrl,
-        category: body.attachment.mimeType.startsWith('image/')
+        filename: att.filename,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+        dataUrl: att.dataUrl,
+        category: att.mimeType.startsWith('image/')
           ? 'IMAGE'
           : conv.kind === 'FORMATION'
             ? 'DEVOIR'
@@ -1108,6 +937,17 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       startedAt: startImmediately ? nowIso : undefined,
       activeParticipantIds: startImmediately ? [actor.id] : [],
       activeParticipantNames: startImmediately ? [actor.name] : [],
+      participantStates: startImmediately
+        ? {
+            [actor.id]: {
+              micEnabled: true,
+              camEnabled: mode !== 'AUDIO',
+              screenEnabled: false,
+              joinedAt: nowIso,
+            },
+          }
+        : {},
+      declinedUserIds: [],
       isRecording: false,
       recordings: [],
       notesSummary: body.notesSummary?.trim() || undefined,
@@ -1122,7 +962,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       senderId: actor.id,
       senderName: actor.name,
       senderRole: actor.role,
-      content: `${startImmediately ? '📞 Réunion démarrée' : '📅 Réunion planifiée'} : ${meeting.title}`,
+      content: `${startImmediately ? (mode === 'AUDIO' ? '📞 Appel audio démarré' : '📹 Appel vidéo démarré') : '📅 Réunion planifiée'} : ${meeting.title}`,
       reactions: [],
       createdAt: nowIso,
     };
@@ -1131,6 +971,28 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
 
     broadcastToConversation(conv, 'meeting:updated', { meeting });
     broadcastToConversation(conv, 'message:created', { message: sysMsg });
+
+    if (startImmediately) {
+      customPresence.set(actor.id, 'IN_MEETING');
+      broadcastToUsers('ALL', 'presence:update', { userId: actor.id, presence: 'IN_MEETING' });
+      const callerProfile = getDirectoryParticipants(actor).find((d) => d.userId === actor.id);
+      broadcastToConversation(
+        conv,
+        'call:incoming',
+        {
+          meetingId: meeting.id,
+          conversationId: conv.id,
+          conversationName: conv.name,
+          title: meeting.title,
+          mode: meeting.mode,
+          callerUserId: actor.id,
+          callerName: actor.name,
+          callerAvatarUrl: callerProfile?.avatarUrl,
+          startedAt: nowIso,
+        },
+        actor.id,
+      );
+    }
 
     addAuditLog({
       actorId: actor.id,
@@ -1143,6 +1005,122 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
     });
 
     return res.status(201).json({ meeting, ...buildTeamsWorkspace(actor) });
+  });
+
+  // Direct 1-to-1 Audio or Video Call to any authorized colleague
+  app.post('/api/teams/calls/direct', (req: Request, res: Response) => {
+    const actor = requireTeamsActor(req, res);
+    if (!actor) return;
+
+    const body = req.body as { targetUserId?: string; mode?: TeamsMeetingMode };
+    const targetUserId = String(body.targetUserId || '').trim();
+    const mode: TeamsMeetingMode = body.mode === 'AUDIO' ? 'AUDIO' : 'VIDEO';
+    if (!targetUserId || targetUserId === actor.id) {
+      return res.status(400).json({ error: 'Destinataire invalide pour cet appel.' });
+    }
+
+    const dir = getDirectoryParticipants(actor);
+    const targetPerson = dir.find((d) => d.userId === targetUserId);
+    if (!targetPerson) {
+      return res.status(403).json({ error: 'Destinataire introuvable ou non autorisé dans votre annuaire.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    let dmConv = teamsConversations.find(
+      (c) =>
+        c.kind === 'DM' &&
+        c.memberIds.length === 2 &&
+        c.memberIds.includes(actor.id) &&
+        c.memberIds.includes(targetUserId),
+    );
+
+    if (!dmConv) {
+      const slug = `dm-${actor.id}-${targetUserId}`
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-');
+      dmConv = {
+        id: `dm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'DM',
+        name: `${actor.name} ↔ ${targetPerson.name}`,
+        slug,
+        topic: 'Échange privé direct',
+        organizationId: actor.organizationId,
+        isPrivate: true,
+        memberIds: [actor.id, targetUserId],
+        createdByUserId: actor.id,
+        createdByName: actor.name,
+        lastMessageAt: nowIso,
+      };
+      teamsConversations.push(dmConv);
+      broadcastToConversation(dmConv, 'conversation:created', { conversation: dmConv });
+    }
+
+    // Reuse active call in this DM if running, otherwise create a new live call
+    let meeting = teamsMeetings.find(
+      (m) => m.conversationId === dmConv!.id && m.status === 'EN_COURS',
+    );
+
+    if (!meeting) {
+      meeting = {
+        id: `tmtg-${Date.now()}`,
+        conversationId: dmConv.id,
+        conversationName: dmConv.name,
+        title: mode === 'AUDIO' ? `Appel audio · ${actor.name} ↔ ${targetPerson.name}` : `Appel vidéo · ${actor.name} ↔ ${targetPerson.name}`,
+        mode,
+        status: 'EN_COURS',
+        hostUserId: actor.id,
+        hostName: actor.name,
+        scheduledAt: nowIso,
+        startedAt: nowIso,
+        activeParticipantIds: [actor.id],
+        activeParticipantNames: [actor.name],
+        participantStates: {
+          [actor.id]: {
+            micEnabled: true,
+            camEnabled: mode !== 'AUDIO',
+            screenEnabled: false,
+            joinedAt: nowIso,
+          },
+        },
+        declinedUserIds: [],
+        isRecording: false,
+        recordings: [],
+      };
+      teamsMeetings.unshift(meeting);
+
+      const sysMsg: TeamsMessageRecord = {
+        id: `tmsg-mtg-${Date.now()}`,
+        conversationId: dmConv.id,
+        senderId: actor.id,
+        senderName: actor.name,
+        senderRole: actor.role,
+        content: `${mode === 'AUDIO' ? '📞 Appel audio direct lancé' : '📹 Appel vidéo direct lancé'} avec ${targetPerson.name}`,
+        reactions: [],
+        createdAt: nowIso,
+      };
+      teamsMessages.push(sysMsg);
+      dmConv.lastMessageAt = nowIso;
+      broadcastToConversation(dmConv, 'message:created', { message: sysMsg });
+    }
+
+    customPresence.set(actor.id, 'IN_MEETING');
+    broadcastToUsers('ALL', 'presence:update', { userId: actor.id, presence: 'IN_MEETING' });
+    broadcastToConversation(dmConv, 'meeting:updated', { meeting });
+
+    const callerProfile = dir.find((d) => d.userId === actor.id);
+    broadcastToUsers([targetUserId], 'call:incoming', {
+      meetingId: meeting.id,
+      conversationId: dmConv.id,
+      conversationName: dmConv.name,
+      title: meeting.title,
+      mode: meeting.mode,
+      callerUserId: actor.id,
+      callerName: actor.name,
+      callerAvatarUrl: callerProfile?.avatarUrl,
+      startedAt: nowIso,
+    });
+
+    return res.status(201).json({ conversation: dmConv, meeting, ...buildTeamsWorkspace(actor) });
   });
 
   app.patch('/api/teams/meetings/:id/state', (req: Request, res: Response) => {
@@ -1161,13 +1139,17 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       action:
         | 'JOIN'
         | 'LEAVE'
+        | 'DECLINE'
+        | 'UPDATE_MEDIA'
         | 'START_SCREEN'
         | 'STOP_SCREEN'
         | 'START_RECORDING'
         | 'STOP_RECORDING'
         | 'END';
+      mediaState?: Partial<TeamsParticipantCallMediaState>;
       recordingDurationSeconds?: number;
       recordingSizeBytes?: number;
+      recordingMimeType?: string;
       recordingDataUrl?: string;
       notesSummary?: string;
     };
@@ -1181,51 +1163,130 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
         meeting.activeParticipantIds.push(actor.id);
         meeting.activeParticipantNames.push(actor.name);
       }
+      if (meeting.declinedUserIds) {
+        meeting.declinedUserIds = meeting.declinedUserIds.filter((id) => id !== actor.id);
+      }
+      if (!meeting.participantStates) meeting.participantStates = {};
+      meeting.participantStates[actor.id] = {
+        micEnabled: body.mediaState?.micEnabled ?? true,
+        camEnabled: body.mediaState?.camEnabled ?? meeting.mode !== 'AUDIO',
+        screenEnabled: Boolean(body.mediaState?.screenEnabled),
+        audioOnly: Boolean(body.mediaState?.audioOnly),
+        joinedAt: meeting.participantStates[actor.id]?.joinedAt || nowIso,
+      };
       customPresence.set(actor.id, 'IN_MEETING');
       broadcastToUsers('ALL', 'presence:update', { userId: actor.id, presence: 'IN_MEETING' });
     } else if (body.action === 'LEAVE') {
       meeting.activeParticipantIds = meeting.activeParticipantIds.filter((id) => id !== actor.id);
       meeting.activeParticipantNames = meeting.activeParticipantNames.filter((n) => n !== actor.name);
+      if (meeting.participantStates) delete meeting.participantStates[actor.id];
       if (meeting.screenSharingUserId === actor.id) {
         meeting.screenSharingUserId = undefined;
         meeting.screenSharingUserName = undefined;
       }
       customPresence.set(actor.id, 'ONLINE');
       broadcastToUsers('ALL', 'presence:update', { userId: actor.id, presence: 'ONLINE' });
+    } else if (body.action === 'DECLINE') {
+      if (!meeting.declinedUserIds) meeting.declinedUserIds = [];
+      if (!meeting.declinedUserIds.includes(actor.id)) {
+        meeting.declinedUserIds.push(actor.id);
+      }
+      broadcastToConversation(
+        conv,
+        'call:declined',
+        {
+          meetingId: meeting.id,
+          conversationId: conv.id,
+          userId: actor.id,
+          userName: actor.name,
+        },
+        actor.id,
+      );
+    } else if (body.action === 'UPDATE_MEDIA' && body.mediaState) {
+      if (!meeting.participantStates) meeting.participantStates = {};
+      const prev = meeting.participantStates[actor.id] || {
+        micEnabled: true,
+        camEnabled: meeting.mode !== 'AUDIO',
+        screenEnabled: false,
+        joinedAt: nowIso,
+      };
+      meeting.participantStates[actor.id] = {
+        micEnabled:
+          typeof body.mediaState.micEnabled === 'boolean' ? body.mediaState.micEnabled : prev.micEnabled,
+        camEnabled:
+          typeof body.mediaState.camEnabled === 'boolean' ? body.mediaState.camEnabled : prev.camEnabled,
+        screenEnabled:
+          typeof body.mediaState.screenEnabled === 'boolean'
+            ? body.mediaState.screenEnabled
+            : prev.screenEnabled,
+        audioOnly:
+          typeof body.mediaState.audioOnly === 'boolean' ? body.mediaState.audioOnly : prev.audioOnly,
+        joinedAt: prev.joinedAt,
+      };
     } else if (body.action === 'START_SCREEN') {
       meeting.screenSharingUserId = actor.id;
       meeting.screenSharingUserName = actor.name;
+      if (!meeting.participantStates) meeting.participantStates = {};
+      if (meeting.participantStates[actor.id]) {
+        meeting.participantStates[actor.id].screenEnabled = true;
+      }
     } else if (body.action === 'STOP_SCREEN') {
-      meeting.screenSharingUserId = undefined;
-      meeting.screenSharingUserName = undefined;
+      if (!meeting.screenSharingUserId || meeting.screenSharingUserId === actor.id || meeting.hostUserId === actor.id) {
+        meeting.screenSharingUserId = undefined;
+        meeting.screenSharingUserName = undefined;
+      }
+      if (meeting.participantStates?.[actor.id]) {
+        meeting.participantStates[actor.id].screenEnabled = false;
+      }
     } else if (body.action === 'START_RECORDING') {
       meeting.isRecording = true;
       meeting.recordingStartedBy = actor.name;
     } else if (body.action === 'STOP_RECORDING') {
       meeting.isRecording = false;
       meeting.recordingStartedBy = undefined;
+      const mimeType =
+        typeof body.recordingMimeType === 'string' && /^(audio|video)\/[a-z0-9.+-]+/i.test(body.recordingMimeType.trim())
+          ? body.recordingMimeType.trim().slice(0, 64)
+          : meeting.mode === 'AUDIO'
+            ? 'audio/webm'
+            : 'video/webm';
+
+      let safeDataUrl: string | undefined;
+      if (typeof body.recordingDataUrl === 'string' && body.recordingDataUrl.trim().length > 0) {
+        const trimmedUrl = body.recordingDataUrl.trim();
+        if (
+          !/^data:(audio|video)\/[a-z0-9.+-]+(?:;[^,]*)?,/i.test(trimmedUrl) ||
+          trimmedUrl.length > 18_500_000
+        ) {
+          return res.status(400).json({ error: 'Format ou taille d’enregistrement invalide (max 12 Mo).' });
+        }
+        safeDataUrl = trimmedUrl;
+      }
+
       const rec = {
         id: `trec-${Date.now()}`,
         meetingId: meeting.id,
         conversationId: meeting.conversationId,
         title: `${meeting.title} — Enregistrement`,
-        durationSeconds: Math.max(1, Math.round(Number(body.recordingDurationSeconds) || 12)),
+        durationSeconds: Math.max(1, Math.round(Number(body.recordingDurationSeconds) || 1)),
         recordedByName: actor.name,
-        sizeBytes: Math.max(1024, Math.round(Number(body.recordingSizeBytes) || 64000)),
-        mimeType: 'video/webm',
-        dataUrl: body.recordingDataUrl,
+        sizeBytes: Math.max(256, Math.round(Number(body.recordingSizeBytes) || 1024)),
+        mimeType,
+        dataUrl: safeDataUrl,
         createdAt: nowIso,
       };
       meeting.recordings.unshift(rec);
 
-      if (body.recordingDataUrl) {
+      if (safeDataUrl) {
+        const lowerMime = mimeType.toLowerCase();
+        const ext = lowerMime.includes('mp4') ? 'mp4' : lowerMime.includes('ogg') ? 'ogg' : 'webm';
         const recFile: TeamsSharedFile = {
           id: `tfile-rec-${Date.now()}`,
           conversationId: meeting.conversationId,
-          filename: `${meeting.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.webm`,
-          mimeType: 'video/webm',
+          filename: `${meeting.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${ext}`,
+          mimeType,
           sizeBytes: rec.sizeBytes,
-          dataUrl: body.recordingDataUrl,
+          dataUrl: safeDataUrl,
           category: 'ENREGISTREMENT',
           uploadedByUserId: actor.id,
           uploadedByName: actor.name,
@@ -1246,6 +1307,7 @@ export function registerTeamsModule(app: Express, deps: RegisterTeamsDeps): { ws
       }
       meeting.activeParticipantIds = [];
       meeting.activeParticipantNames = [];
+      meeting.participantStates = {};
       if (body.notesSummary?.trim()) {
         meeting.notesSummary = body.notesSummary.trim();
       }
@@ -1527,6 +1589,10 @@ export function getTeamsCollections() {
   return {
     teamsConversations,
     teamsMessages,
+    teamsMeetings,
+    teamsCollabDocs,
+    teamsSharedFiles,
   };
 }
+
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import type {
   EmployeeCareerEvent,
@@ -193,545 +194,7 @@ function calcSeniorityYears(hireDate: string): number {
   return Math.max(0, Math.round(diffYears));
 }
 
-const employeesList: EmployeeRecord[] = [
-  {
-    userId: 'int-u-1',
-    matricule: 'TPD-001',
-    name: 'Cheikh Tidiane Fall',
-    email: 'direction@teranga-demo.sn',
-    phone: '+221 77 632 10 01',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    department: 'Direction Générale',
-    service: 'Présidence & Stratégie',
-    site: 'Dakar Plateau',
-    jobTitle: 'Directeur Général',
-    managerName: 'Conseil d’Administration',
-    contractType: 'CDI',
-    status: 'ACTIF',
-    hireDate: '2021-02-01',
-    medicalVisitDate: '2026-12-10',
-    idExpiryDate: '2029-05-14',
-    workCycle: 'FIXE_08_17',
-    seniorityYears: 5,
-    birthDate: '1981-04-18',
-    gender: 'M',
-    nationality: 'Sénégalaise',
-    cniNumber: '1 781 1981 00412',
-    address: 'Almadies Zone 12, Dakar',
-    city: 'Dakar',
-    maritalStatus: 'MARIE',
-    dependentsCount: 3,
-    fiscalParts: 3.0,
-    emergencyContactName: 'Aminata Fall (Épouse)',
-    emergencyContactPhone: '+221 77 632 99 10',
-    conventionCategory: 'Cadre Supérieur — Catégorie 11',
-    baseSalaryFcfa: 1850000,
-    extraSalaryFcfa: 450000,
-    transportAllowanceFcfa: 100000,
-    responsibilityAllowanceFcfa: 350000,
-    paymentMethod: 'VIREMENT',
-    bankOrWalletRef: 'SN012 01201 0045129871 42 (CBAO)',
-    ipresNumber: 'IPRES-SN-1981-04412',
-    cssNumber: 'CSS-DKR-88410',
-    ipmScheme: 'IPM Teranga Cadres (80%)',
-    skills: ['Stratégie B2B', 'Gouvernance', 'SYSCOHADA', 'Relations Institutionnelles'],
-    careerHistory: [
-      {
-        id: 'cev-1-1',
-        date: '2021-02-01',
-        kind: 'EMBAUCHE',
-        title: 'Nomination Directeur Général Fondateur',
-        details: 'Contrat CDI Cadre dirigeant — Immeuble Fayçal, Dakar Plateau.',
-        newRoleOrDept: 'Directeur Général · Direction Générale',
-        recordedBy: 'Conseil d’Administration',
-      },
-      {
-        id: 'cev-1-2',
-        date: '2025-01-15',
-        kind: 'AVENANT',
-        title: 'Revalorisation prime stratégique & gouvernance multi-filiales',
-        details: 'Extension du périmètre sur Teranga Événementiel et Institut Formation.',
-        salaryDeltaFcfa: 250000,
-        recordedBy: 'Comité Rémunération',
-      },
-    ],
-    checklist: defaultOnboardingChecklist('2021-02-01', true),
-    documents: defaultDocumentsChecklist(true, '2029-05-14'),
-    reviews: [
-      {
-        id: 'rev-1-1',
-        periodLabel: 'Exercice 2025',
-        reviewDate: '2026-01-20',
-        reviewerName: 'Conseil d’Administration',
-        overallScore: 4.8,
-        strengths: 'Croissance chiffre d’affaires +38% et structuration complète du Bureau Numérique.',
-        improvements: 'Délégation opérationnelle accrue sur les sommets Diamniadio.',
-        objectivesNext: 'Déploiement 25 organisations clientes UEMOA en 2026.',
-      },
-    ],
-    createdAt: '2021-02-01T08:00:00Z',
-    updatedAt: '2026-11-18T09:00:00Z',
-  },
-  {
-    userId: 'int-u-2',
-    matricule: 'TPD-014',
-    name: 'Fatou Binetou Sarr',
-    email: 'manager@teranga-demo.sn',
-    phone: '+221 77 540 22 18',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    department: 'Pôle Événementiel & Projets',
-    service: 'Production & Protocole',
-    site: 'Dakar Plateau',
-    jobTitle: 'Responsable Pôle Événementiel',
-    managerUserId: 'int-u-1',
-    managerName: 'Cheikh Tidiane Fall',
-    contractType: 'CDI',
-    status: 'ACTIF',
-    hireDate: '2022-06-15',
-    medicalVisitDate: '2026-11-28',
-    idExpiryDate: '2028-03-19',
-    workCycle: 'HYBRIDE',
-    seniorityYears: 4,
-    birthDate: '1990-09-12',
-    gender: 'F',
-    nationality: 'Sénégalaise',
-    cniNumber: '2 790 1990 01984',
-    address: 'Sacré-Cœur 3 VDN, Dakar',
-    city: 'Dakar',
-    maritalStatus: 'MARIE',
-    dependentsCount: 2,
-    fiscalParts: 2.5,
-    emergencyContactName: 'Oumar Sarr',
-    emergencyContactPhone: '+221 77 541 08 22',
-    conventionCategory: 'Cadre — Catégorie 9B',
-    baseSalaryFcfa: 920000,
-    extraSalaryFcfa: 180000,
-    transportAllowanceFcfa: 65000,
-    responsibilityAllowanceFcfa: 150000,
-    paymentMethod: 'VIREMENT',
-    bankOrWalletRef: 'SN048 01001 0088124019 11 (SGBS)',
-    ipresNumber: 'IPRES-SN-1990-11290',
-    cssNumber: 'CSS-DKR-90144',
-    ipmScheme: 'IPM Teranga Cadres (80%)',
-    skills: ['Direction de projet', 'Protocole Officiel', 'CRM B2B', 'Budgétisation'],
-    careerHistory: [
-      {
-        id: 'cev-2-1',
-        date: '2022-06-15',
-        kind: 'EMBAUCHE',
-        title: 'Embauche Cheffe de Projet Événementiel',
-        details: 'Recrutement en CDI pour le pôle Sommets & Conférences.',
-        newRoleOrDept: 'Cheffe de Projet · Événementiel',
-        recordedBy: 'Cheikh Tidiane Fall',
-      },
-      {
-        id: 'cev-2-2',
-        date: '2024-03-01',
-        kind: 'PROMOTION',
-        title: 'Promotion Responsable de Pôle',
-        details: 'Prise de responsabilité managériale sur 6 collaborateurs et prestataires.',
-        previousRoleOrDept: 'Cheffe de Projet',
-        newRoleOrDept: 'Responsable Pôle Événementiel',
-        salaryDeltaFcfa: 180000,
-        recordedBy: 'Cheikh Tidiane Fall',
-      },
-    ],
-    checklist: defaultOnboardingChecklist('2022-06-15', true),
-    documents: defaultDocumentsChecklist(true, '2028-03-19'),
-    reviews: [
-      {
-        id: 'rev-2-1',
-        periodLabel: 'Entretien Annuel 2025',
-        reviewDate: '2026-02-04',
-        reviewerName: 'Cheikh Tidiane Fall',
-        overallScore: 4.6,
-        strengths: 'Maîtrise remarquable des grands événements CICAD Diamniadio et coordination prestataires.',
-        improvements: 'Automatisation accrue des reportings budgétaires post-événement.',
-        objectivesNext: 'Réduire de 20% les délais de validation devis prestataires.',
-        recommendedTraining: 'Leadership & Pilotage Multi-Prestataires',
-      },
-    ],
-    createdAt: '2022-06-15T09:00:00Z',
-    updatedAt: '2026-11-18T10:15:00Z',
-  },
-  {
-    userId: 'int-u-3',
-    matricule: 'TPD-029',
-    name: 'Moussa Ndiaye',
-    email: 'employe@teranga-demo.sn',
-    phone: '+221 78 411 90 45',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    department: 'Pôle Événementiel & Projets',
-    service: 'Logistique Terrain',
-    site: 'Diamniadio',
-    jobTitle: 'Chargé de Logistique',
-    managerUserId: 'int-u-2',
-    managerName: 'Fatou Binetou Sarr',
-    contractType: 'CDD',
-    status: 'ACTIF',
-    hireDate: '2025-01-10',
-    contractEndDate: '2026-12-31',
-    probationEndDate: '2025-04-10',
-    medicalVisitDate: '2026-11-25',
-    idExpiryDate: '2027-01-18',
-    workCycle: 'ROTATION_EQUIPE',
-    seniorityYears: 1,
-    birthDate: '1995-11-03',
-    gender: 'M',
-    nationality: 'Sénégalaise',
-    cniNumber: '1 795 1995 04119',
-    address: 'Cité Mixta, Rufisque / Diamniadio',
-    city: 'Diamniadio',
-    maritalStatus: 'CELIBATAIRE',
-    dependentsCount: 0,
-    fiscalParts: 1.0,
-    emergencyContactName: 'Ibrahima Ndiaye (Père)',
-    emergencyContactPhone: '+221 77 220 34 11',
-    conventionCategory: 'Agent de Maîtrise — Catégorie 7A',
-    baseSalaryFcfa: 420000,
-    extraSalaryFcfa: 55000,
-    transportAllowanceFcfa: 35000,
-    responsibilityAllowanceFcfa: 40000,
-    paymentMethod: 'WAVE',
-    bankOrWalletRef: '+221 78 411 90 45 (Wave Business)',
-    ipresNumber: 'IPRES-SN-1995-44108',
-    cssNumber: 'CSS-RUF-22910',
-    ipmScheme: 'IPM Teranga Standard (70%)',
-    skills: ['Logistique terrain', 'Régie technique', 'Sécurité site', 'Gestion stock matériel'],
-    careerHistory: [
-      {
-        id: 'cev-3-1',
-        date: '2025-01-10',
-        kind: 'EMBAUCHE',
-        title: 'Recrutement CDD 12 mois — Chargé de Logistique',
-        details: 'Affectation principale au pôle événementiel Diamniadio.',
-        newRoleOrDept: 'Chargé de Logistique · Diamniadio',
-        recordedBy: 'Fatou Binetou Sarr',
-      },
-      {
-        id: 'cev-3-2',
-        date: '2025-12-20',
-        kind: 'RENOUVELLEMENT_CDD',
-        title: 'Renouvellement CDD 12 mois',
-        details: 'Prolongation jusqu’au 31/12/2026 avec revalorisation transport.',
-        salaryDeltaFcfa: 40000,
-        recordedBy: 'Cheikh Tidiane Fall',
-      },
-    ],
-    checklist: defaultOnboardingChecklist('2025-01-10', true),
-    documents: defaultDocumentsChecklist(true, '2027-01-18'),
-    reviews: [
-      {
-        id: 'rev-3-1',
-        periodLabel: 'Bilan Mi-Parcours 2026',
-        reviewDate: '2026-07-10',
-        reviewerName: 'Fatou Binetou Sarr',
-        overallScore: 4.3,
-        strengths: 'Très grande réactivité lors des montages de dernière minute et excellente relation prestataires.',
-        improvements: 'Digitaliser systématiquement les bons de sortie matériel le jour même.',
-        objectivesNext: 'Passage envisagé en CDI au T1 2027 si maintien du taux de ponctualité.',
-        recommendedTraining: 'Gestion Logistique Événementielle & Sécurité ERP',
-      },
-    ],
-    createdAt: '2025-01-10T08:00:00Z',
-    updatedAt: '2026-11-18T11:00:00Z',
-  },
-  {
-    userId: 'acc-u-1',
-    matricule: 'TPD-008',
-    name: 'Amadou Konté',
-    email: 'comptabilite@teranga-demo.sn',
-    phone: '+221 77 312 45 80',
-    organizationId: 'tpd-demo-accounting',
-    organizationName: 'Teranga Prestige Digital',
-    department: 'Finance & SYSCOHADA',
-    service: 'Comptabilité Générale & Paie',
-    site: 'Dakar Plateau',
-    jobTitle: 'Directeur Administratif & Financier',
-    managerUserId: 'int-u-1',
-    managerName: 'Cheikh Tidiane Fall',
-    contractType: 'CDI',
-    status: 'ACTIF',
-    hireDate: '2021-09-01',
-    medicalVisitDate: '2027-02-15',
-    idExpiryDate: '2028-11-30',
-    workCycle: 'FIXE_08_17',
-    seniorityYears: 5,
-    birthDate: '1984-06-22',
-    gender: 'M',
-    nationality: 'Sénégalaise',
-    cniNumber: '1 784 1984 00871',
-    address: 'Mermoz Pyrotechnie, Dakar',
-    city: 'Dakar',
-    maritalStatus: 'MARIE',
-    dependentsCount: 4,
-    fiscalParts: 3.5,
-    emergencyContactName: 'Marième Konté',
-    emergencyContactPhone: '+221 77 312 90 01',
-    conventionCategory: 'Cadre Supérieur — Catégorie 10B',
-    baseSalaryFcfa: 1350000,
-    extraSalaryFcfa: 250000,
-    transportAllowanceFcfa: 80000,
-    responsibilityAllowanceFcfa: 220000,
-    paymentMethod: 'VIREMENT',
-    bankOrWalletRef: 'SN010 01100 0019283746 09 (BICIS)',
-    ipresNumber: 'IPRES-SN-1984-09112',
-    cssNumber: 'CSS-DKR-77210',
-    ipmScheme: 'IPM Teranga Cadres (80%)',
-    skills: ['SYSCOHADA Révisé', 'Fiscalité DGID', 'Paie & Déclarations IPRES/CSS', 'Audit Interne'],
-    careerHistory: [
-      {
-        id: 'cev-4-1',
-        date: '2021-09-01',
-        kind: 'EMBAUCHE',
-        title: 'Chef Comptable Principal',
-        details: 'Mise en place de la comptabilité générale SYSCOHADA.',
-        newRoleOrDept: 'Chef Comptable · Finance',
-        recordedBy: 'Cheikh Tidiane Fall',
-      },
-      {
-        id: 'cev-4-2',
-        date: '2023-10-01',
-        kind: 'PROMOTION',
-        title: 'Directeur Administratif & Financier',
-        details: 'Supervision de la comptabilité, de la paie et du contrôle budgétaire.',
-        previousRoleOrDept: 'Chef Comptable',
-        newRoleOrDept: 'DAF · Finance & SYSCOHADA',
-        salaryDeltaFcfa: 300000,
-        recordedBy: 'Cheikh Tidiane Fall',
-      },
-    ],
-    checklist: defaultOnboardingChecklist('2021-09-01', true),
-    documents: defaultDocumentsChecklist(true, '2028-11-30'),
-    reviews: [
-      {
-        id: 'rev-4-1',
-        periodLabel: 'Exercice 2025',
-        reviewDate: '2026-01-25',
-        reviewerName: 'Cheikh Tidiane Fall',
-        overallScore: 4.9,
-        strengths: 'Clôture comptable sans réserve et zéro pénalité fiscale DGID/IPRES sur l’exercice.',
-        improvements: 'Accélérer la dématérialisation des états de paie collaborateurs.',
-        objectivesNext: 'Intégration automatisée des variables paie avec les pointages SIRH.',
-      },
-    ],
-    createdAt: '2021-09-01T08:00:00Z',
-    updatedAt: '2026-11-18T08:30:00Z',
-  },
-  {
-    userId: 'emp-awa-diagne',
-    matricule: 'TPD-034',
-    name: 'Awa Diagne',
-    email: 'awa.diagne@teranga-demo.sn',
-    phone: '+221 77 812 34 56',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    department: 'Transformation Digitale & SIRH',
-    service: 'Déploiement Clients B2B',
-    site: 'Dakar Plateau',
-    jobTitle: 'Cheffe de Projet Transformation Digitale',
-    managerUserId: 'int-u-1',
-    managerName: 'Cheikh Tidiane Fall',
-    contractType: 'CDI',
-    status: 'ACTIF',
-    hireDate: '2024-03-01',
-    medicalVisitDate: '2027-03-01',
-    idExpiryDate: '2029-08-22',
-    workCycle: 'HYBRIDE',
-    seniorityYears: 2,
-    birthDate: '1992-07-14',
-    gender: 'F',
-    nationality: 'Sénégalaise',
-    cniNumber: '2 792 1992 03318',
-    address: 'Point E, Rue de Kaolack, Dakar',
-    city: 'Dakar',
-    maritalStatus: 'CELIBATAIRE',
-    dependentsCount: 0,
-    fiscalParts: 1.0,
-    emergencyContactName: 'Mamadou Diagne',
-    emergencyContactPhone: '+221 77 610 11 44',
-    conventionCategory: 'Cadre — Catégorie 9A',
-    baseSalaryFcfa: 820000,
-    extraSalaryFcfa: 130000,
-    transportAllowanceFcfa: 60000,
-    responsibilityAllowanceFcfa: 90000,
-    paymentMethod: 'VIREMENT',
-    bankOrWalletRef: 'SN094 01001 0041209811 88 (Ecobank)',
-    ipresNumber: 'IPRES-SN-1992-31094',
-    cssNumber: 'CSS-DKR-93412',
-    ipmScheme: 'IPM Teranga Cadres (80%)',
-    skills: ['Cloud Souverain', 'IA B2B', 'Conduite du changement', 'Formation Entreprise'],
-    careerHistory: [
-      {
-        id: 'cev-5-1',
-        date: '2024-03-01',
-        kind: 'EMBAUCHE',
-        title: 'Embauche CDI — Consultante SIRH & Digital',
-        details: 'Déploiement Bureau Numérique auprès des grands comptes.',
-        newRoleOrDept: 'Consultante SIRH · Transformation Digitale',
-        recordedBy: 'Cheikh Tidiane Fall',
-      },
-      {
-        id: 'cev-5-2',
-        date: '2026-01-01',
-        kind: 'PROMOTION',
-        title: 'Cheffe de Projet Transformation Digitale',
-        details: 'Pilotage des ateliers IA B2B et Cloud Souverain.',
-        previousRoleOrDept: 'Consultante SIRH',
-        newRoleOrDept: 'Cheffe de Projet Transformation Digitale',
-        salaryDeltaFcfa: 120000,
-        recordedBy: 'Cheikh Tidiane Fall',
-      },
-    ],
-    checklist: defaultOnboardingChecklist('2024-03-01', true),
-    documents: defaultDocumentsChecklist(true, '2029-08-22'),
-    reviews: [
-      {
-        id: 'rev-5-1',
-        periodLabel: 'Exercice 2025',
-        reviewDate: '2026-01-30',
-        reviewerName: 'Cheikh Tidiane Fall',
-        overallScore: 4.7,
-        strengths: 'Taux de satisfaction client à 96% sur les déploiements B2B et certification IA obtenue.',
-        improvements: 'Structurer davantage les guides vidéo d’autonomie utilisateur.',
-        objectivesNext: 'Accompagner 8 nouvelles PME/administrations sur le Bureau Numérique.',
-      },
-    ],
-    createdAt: '2024-03-01T08:30:00Z',
-    updatedAt: '2026-11-18T12:00:00Z',
-  },
-  {
-    userId: 'emp-mariama-sow',
-    matricule: 'TPD-041',
-    name: 'Mariama Sow',
-    email: 'mariama.sow@teranga-demo.sn',
-    phone: '+221 77 920 15 33',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    department: 'Pôle Événementiel & Projets',
-    service: 'Accueil & Relations VIP',
-    site: 'Dakar Plateau',
-    jobTitle: 'Chargée de Protocole & Accueil Corporate',
-    managerUserId: 'int-u-2',
-    managerName: 'Fatou Binetou Sarr',
-    contractType: 'CDD',
-    status: 'PERIODE_ESSAI',
-    hireDate: '2026-10-15',
-    contractEndDate: '2027-10-14',
-    probationEndDate: '2026-12-15',
-    medicalVisitDate: '2026-11-30',
-    idExpiryDate: '2030-02-10',
-    workCycle: 'FIXE_08_17',
-    seniorityYears: 0,
-    birthDate: '1997-03-27',
-    gender: 'F',
-    nationality: 'Sénégalaise',
-    cniNumber: '2 797 1997 01842',
-    address: 'Liberté 6 Extension, Dakar',
-    city: 'Dakar',
-    maritalStatus: 'CELIBATAIRE',
-    dependentsCount: 0,
-    fiscalParts: 1.0,
-    emergencyContactName: 'Aïssatou Sow',
-    emergencyContactPhone: '+221 77 450 88 19',
-    conventionCategory: 'Employée Qualifiée — Catégorie 6B',
-    baseSalaryFcfa: 380000,
-    extraSalaryFcfa: 40000,
-    transportAllowanceFcfa: 35000,
-    responsibilityAllowanceFcfa: 25000,
-    paymentMethod: 'ORANGE_MONEY',
-    bankOrWalletRef: '+221 77 920 15 33 (Orange Money)',
-    ipresNumber: 'IPRES-SN-1997-55012',
-    cssNumber: 'En cours d’immatriculation',
-    ipmScheme: 'IPM Teranga Standard (70%)',
-    skills: ['Protocole diplomatique', 'Anglais & Français', 'Gestion des invitations VIP'],
-    careerHistory: [
-      {
-        id: 'cev-6-1',
-        date: '2026-10-15',
-        kind: 'EMBAUCHE',
-        title: 'Entrée en CDD 12 mois (Période d’essai 2 mois)',
-        details: 'Intégration équipe Protocole & Accueil VIP Dakar Plateau.',
-        newRoleOrDept: 'Chargée de Protocole · Pôle Événementiel',
-        recordedBy: 'Fatou Binetou Sarr',
-      },
-    ],
-    checklist: defaultOnboardingChecklist('2026-10-15', false).map((item, idx) =>
-      idx < 4 ? { ...item, completed: true, completedAt: '2026-10-18', completedBy: 'RH / IT' } : item,
-    ),
-    documents: defaultDocumentsChecklist(false, '2030-02-10'),
-    reviews: [],
-    createdAt: '2026-10-15T08:00:00Z',
-    updatedAt: '2026-11-18T14:00:00Z',
-  },
-  {
-    userId: 'emp-ousmane-ba',
-    matricule: 'TPD-044',
-    name: 'Ousmane Ba',
-    email: 'ousmane.ba@teranga-demo.sn',
-    phone: '+221 76 334 78 90',
-    organizationId: 'tpd-demo-intranet',
-    organizationName: 'Teranga Prestige Digital',
-    department: 'Transformation Digitale & SIRH',
-    service: 'Support & Intégration',
-    site: 'Thiès',
-    jobTitle: 'Stagiaire Analyste SIRH & Support Clients',
-    managerUserId: 'emp-awa-diagne',
-    managerName: 'Awa Diagne',
-    contractType: 'STAGE',
-    status: 'PERIODE_ESSAI',
-    hireDate: '2026-11-02',
-    contractEndDate: '2027-04-30',
-    probationEndDate: '2026-12-02',
-    medicalVisitDate: '2026-12-05',
-    idExpiryDate: '2028-07-01',
-    workCycle: 'HYBRIDE',
-    seniorityYears: 0,
-    birthDate: '2001-01-19',
-    gender: 'M',
-    nationality: 'Sénégalaise',
-    cniNumber: '1 801 2001 07452',
-    address: 'Quartier 10e, Thiès',
-    city: 'Thiès',
-    maritalStatus: 'CELIBATAIRE',
-    dependentsCount: 0,
-    fiscalParts: 1.0,
-    emergencyContactName: 'Moussa Ba',
-    emergencyContactPhone: '+221 77 512 09 87',
-    conventionCategory: 'Stagiaire Conventionné',
-    baseSalaryFcfa: 150000,
-    extraSalaryFcfa: 0,
-    transportAllowanceFcfa: 25000,
-    responsibilityAllowanceFcfa: 0,
-    paymentMethod: 'WAVE',
-    bankOrWalletRef: '+221 76 334 78 90 (Wave)',
-    ipresNumber: 'Exonéré (Convention stage)',
-    cssNumber: 'Couverture Accident Stage CSS',
-    ipmScheme: 'Non applicable (Stage)',
-    skills: ['Support N1', 'Excel & Reporting', 'React / TypeScript', 'Formation utilisateurs'],
-    careerHistory: [
-      {
-        id: 'cev-7-1',
-        date: '2026-11-02',
-        kind: 'EMBAUCHE',
-        title: 'Début stage pré-embauche 6 mois',
-        details: 'Campus Régional Thiès — binôme support client avec Awa Diagne.',
-        newRoleOrDept: 'Stagiaire SIRH · Campus Thiès',
-        recordedBy: 'Awa Diagne',
-      },
-    ],
-    checklist: defaultOnboardingChecklist('2026-11-02', false).map((item, idx) =>
-      idx < 2 ? { ...item, completed: true, completedAt: '2026-11-04', completedBy: 'IT / RH' } : item,
-    ),
-    documents: defaultDocumentsChecklist(false, '2028-07-01'),
-    reviews: [],
-    createdAt: '2026-11-02T09:00:00Z',
-    updatedAt: '2026-11-18T14:20:00Z',
-  },
-];
+const employeesList: EmployeeRecord[] = [];
 
 function sanitizeEmployeeAvatar(val: unknown): { valid: boolean; clear?: boolean; value?: string } {
   if (val === '' || val === null) {
@@ -1088,7 +551,6 @@ function buildEmployeesOverview(actor: ActiveActorContext): EmployeesOverviewPay
       : employeesList.filter(
           (e) =>
             e.organizationId === actor.organizationId ||
-            e.organizationId === 'tpd-demo-accounting' ||
             e.userId === actor.id,
         );
 
@@ -1288,8 +750,11 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     const seqNum = employeesList.length + 45;
     const matricule = body.matricule?.trim() || `TPD-${String(seqNum).padStart(3, '0')}`;
     const newUserId = `emp-${Date.now()}`;
-    const orgId = actor.organizationId || 'tpd-demo-intranet';
-    const orgName = actor.organizationName || 'Teranga Prestige Digital';
+    const orgId = actor.organizationId || store.intranetUsers[0]?.organizationId || '';
+    const orgName = actor.organizationName || 'Organisation active';
+    if (!orgId) {
+      return res.status(400).json({ error: 'Aucune organisation active associée à ce compte.' });
+    }
 
     const contractType = body.contractType || 'CDI';
     const status: EmployeeStatus = body.status || (body.probationEndDate ? 'PERIODE_ESSAI' : 'ACTIF');
@@ -1409,7 +874,11 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
         role: body.intranetRole || 'EMPLOYEE',
         title: created.jobTitle,
         avatarUrl: created.avatarUrl,
-        passwordHash: simpleHash(body.initialPassword && body.initialPassword.length >= 6 ? body.initialPassword : 'Teranga2026!'),
+        passwordHash: simpleHash(
+          body.initialPassword && body.initialPassword.length >= 6
+            ? body.initialPassword
+            : crypto.randomBytes(12).toString('base64url'),
+        ),
         status: 'ACTIVE',
         createdAt: nowIso,
       });
@@ -1569,8 +1038,7 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     const isAdminOrHr = canManageEmployees(actor) || canViewCompensation(actor);
     const sameOrg =
       actor.space === 'accounting' ||
-      emp.organizationId === actor.organizationId ||
-      emp.organizationId === 'tpd-demo-accounting';
+      emp.organizationId === actor.organizationId;
     if (!isSelf && (!isAdminOrHr || !sameOrg)) {
       return res.status(403).json({ error: 'Accès refusé pour modifier la photo de cet employé.' });
     }
@@ -1616,8 +1084,7 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     const isAdminOrHr = canManageEmployees(actor) || canViewCompensation(actor);
     const sameOrg =
       actor.space === 'accounting' ||
-      emp.organizationId === actor.organizationId ||
-      emp.organizationId === 'tpd-demo-accounting';
+      emp.organizationId === actor.organizationId;
     if (!isSelf && (!isAdminOrHr || !sameOrg)) {
       return res.status(403).json({ error: 'Accès refusé pour téléverser le CV de cet employé.' });
     }
@@ -1662,8 +1129,7 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     const isAdminOrHr = canManageEmployees(actor) || canViewCompensation(actor);
     const sameOrg =
       actor.space === 'accounting' ||
-      emp.organizationId === actor.organizationId ||
-      emp.organizationId === 'tpd-demo-accounting';
+      emp.organizationId === actor.organizationId;
     if (!isSelf && (!isAdminOrHr || !sameOrg)) {
       return res.status(403).json({ error: 'Accès refusé pour consulter le CV de cet employé.' });
     }
@@ -1695,8 +1161,7 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     const isAdminOrHr = canManageEmployees(actor) || canViewCompensation(actor);
     const sameOrg =
       actor.space === 'accounting' ||
-      emp.organizationId === actor.organizationId ||
-      emp.organizationId === 'tpd-demo-accounting';
+      emp.organizationId === actor.organizationId;
     if (!isSelf && (!isAdminOrHr || !sameOrg)) {
       return res.status(403).json({ error: 'Accès refusé pour supprimer le CV de cet employé.' });
     }
@@ -1981,8 +1446,8 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     if (!(actor.space === 'intranet' && ['OWNER', 'DIRECTION'].includes(actor.role))) {
       return res.status(403).json({ error: 'Seule la Direction peut archiver ou supprimer un dossier.' });
     }
-    if (req.params.userId === actor.id || req.params.userId === 'int-u-1') {
-      return res.status(400).json({ error: 'Impossible de supprimer le compte Direction principal.' });
+    if (req.params.userId === actor.id) {
+      return res.status(400).json({ error: 'Impossible de supprimer votre propre compte actif.' });
     }
 
     const idx = employeesList.findIndex((e) => e.userId === req.params.userId);
@@ -2050,3 +1515,8 @@ export function registerEmployeesModule(app: Express, deps: RegisterEmployeesDep
     },
   });
 }
+
+export function getEmployeesList() {
+  return employeesList;
+}
+

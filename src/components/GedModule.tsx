@@ -4,6 +4,7 @@ import {
   Download,
   Eye,
   FileCheck,
+  FileSignature,
   FileSpreadsheet,
   FileText,
   FolderOpen,
@@ -20,6 +21,8 @@ import {
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import { SignatureApiModal } from './SignatureApiModal';
+import { SignatureEnvelopesPanel } from './SignatureEnvelopesPanel';
 import type {
   AuthSessionSummary,
   DocumentClassification,
@@ -94,10 +97,12 @@ export const GedModule: React.FC<Props> = ({ session }) => {
   const [notice, setNotice] = useState('');
   const [uploading, setUploading] = useState(false);
 
+  const [activeView, setActiveView] = useState<'ged' | 'signatureapi'>('ged');
   const [activeFolderId, setActiveFolderId] = useState<string>('ALL');
   const [classifFilter, setClassifFilter] = useState<'ALL' | DocumentClassification>('ALL');
   const [search, setSearch] = useState('');
   const [selectedDoc, setSelectedDoc] = useState<GedDocumentRecord | null>(null);
+  const [signatureTargetDoc, setSignatureTargetDoc] = useState<GedDocumentRecord | null>(null);
 
   // Upload modal
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -417,6 +422,41 @@ export const GedModule: React.FC<Props> = ({ session }) => {
         </div>
       )}
 
+      {/* View Switcher: Coffre-fort GED vs Parapheur SignatureAPI */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 dark:border-gray-800 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveView('ged')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+            activeView === 'ged'
+              ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+              : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+          }`}
+        >
+          <FolderOpen className="w-3.5 h-3.5" />
+          <span>Documents GED ({stats.totalDocs})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('signatureapi')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+            activeView === 'signatureapi'
+              ? 'bg-blue-600 text-white'
+              : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+          }`}
+        >
+          <FileSignature className="w-3.5 h-3.5" />
+          <span>Parapheur SignatureAPI</span>
+        </button>
+      </div>
+
+      {activeView === 'signatureapi' ? (
+        <SignatureEnvelopesPanel
+          space={session.space}
+          onSyncCompleted={() => void loadGed(true)}
+        />
+      ) : (
+        <>
       {/* KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
@@ -686,6 +726,13 @@ export const GedModule: React.FC<Props> = ({ session }) => {
                   className="min-h-[36px] px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" /> Signer (horodatage)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSignatureTargetDoc(selectedDoc)}
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <FileSignature className="w-3.5 h-3.5" /> SignatureAPI
                 </button>
                 <button
                   type="button"
@@ -1012,6 +1059,22 @@ export const GedModule: React.FC<Props> = ({ session }) => {
           </div>
         </div>
       )}
+        </>
+      )}
+
+      <SignatureApiModal
+        open={Boolean(signatureTargetDoc)}
+        space={session.space}
+        onClose={() => setSignatureTargetDoc(null)}
+        sourceType="GED"
+        sourceId={signatureTargetDoc?.id}
+        sourceRef={signatureTargetDoc?.reference}
+        gedDocumentId={signatureTargetDoc?.id}
+        defaultTitle={signatureTargetDoc?.title || ''}
+        onCreated={(env) => {
+          setNotice(`Enveloppe SignatureAPI « ${env.title} » créée et suivie dans le Parapheur.`);
+        }}
+      />
     </div>
   );
 };

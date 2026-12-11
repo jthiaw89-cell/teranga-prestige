@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { NotificationItem } from "../../types";
 import { resolveMediaUrl } from "../../lib/mediaAssets";
+import { applyRuntimeBrandingAndPrefs } from "../../lib/brandingTheme";
 import { CompanyLogo, CompactImageUploader, ProfileAvatar } from "./MediaAvatar";
 import { OfflineIndicator, PWAInstallButton } from "./PwaControls";
 
@@ -56,7 +57,13 @@ interface PlatformShellProps {
   onOpenNotifications?: () => void;
   onMarkAllNotificationsRead?: () => void;
   onOpenVitrine?: () => void;
+  onOpenSettings?: () => void;
   accentColor?: string;
+  defaultSidebarCollapsed?: boolean;
+  hidePlatformWatermark?: boolean;
+  legalEntityName?: string;
+  supportEmail?: string;
+  supportPhone?: string;
   children: React.ReactNode;
 }
 
@@ -81,7 +88,13 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
   onOpenNotifications,
   onMarkAllNotificationsRead,
   onOpenVitrine,
+  onOpenSettings,
   accentColor,
+  defaultSidebarCollapsed = false,
+  hidePlatformWatermark = false,
+  legalEntityName,
+  supportEmail,
+  supportPhone,
   children,
 }) => {
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -91,13 +104,17 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
       return false;
     }
   });
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(!defaultSidebarCollapsed);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [mobileOrgMenuOpen, setMobileOrgMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     "Projets & Bailleurs": true,
+    "Quotidien & Équipes": true,
+    "Activités & Portails": true,
+    "RH & Documents": false,
+    "Administration": false,
   });
   const [avatarModalOpen, setAvatarModalOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -105,6 +122,10 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
 
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setOpen(!defaultSidebarCollapsed);
+  }, [defaultSidebarCollapsed]);
 
   useEffect(() => {
     if (isDark) {
@@ -122,7 +143,19 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
         // ignore
       }
     }
+    applyRuntimeBrandingAndPrefs({});
   }, [isDark]);
+
+  useEffect(() => {
+    const onThemeSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ isDark?: boolean }>).detail;
+      if (typeof detail?.isDark === "boolean") {
+        setIsDark(detail.isDark);
+      }
+    };
+    window.addEventListener("tpd-theme-sync", onThemeSync);
+    return () => window.removeEventListener("tpd-theme-sync", onThemeSync);
+  }, []);
 
   // Close mobile drawer on Escape & prevent background scroll while open
   useEffect(() => {
@@ -146,6 +179,15 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
   const currentOrg = organizations.find((o) => o.id === selectedOrganizationId) || organizations[0];
   const canSwitchOrganizations = organizations.length > 1;
   const activeNavItem = navItems.find((item) => item.id === activeId);
+  const useGroupedNav = navItems.length > 8;
+
+  useEffect(() => {
+    const grp = navItems.find((item) => item.id === activeId)?.group;
+    if (grp) {
+      setOpenGroups((prev) => (prev[grp] ? prev : { ...prev, [grp]: true }));
+    }
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, [activeId, navItems]);
 
   function handleSelectNavAndClose(id: string) {
     onSelectNav(id);
@@ -173,8 +215,8 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
   }
 
   return (
-    <div className={`flex min-h-screen w-full ${isDark ? "dark" : ""}`}>
-      <div className="flex flex-col lg:flex-row w-full min-w-0 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 overflow-x-hidden">
+    <div className={`tp-platform-shell flex min-h-screen w-full ${isDark ? "dark" : ""}`}>
+      <div className="flex flex-col lg:flex-row w-full min-w-0 bg-[var(--bjork-bg)] text-[color:var(--bjork-text)] overflow-x-clip antialiased selection:bg-[var(--bjork-accent-soft)]">
         {/* Mobile Off-Canvas Backdrop */}
         <div
           aria-hidden="true"
@@ -191,18 +233,18 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
           aria-label="Menu de navigation"
           onTouchStart={handleDrawerTouchStart}
           onTouchEnd={handleDrawerTouchEnd}
-          className={`fixed inset-y-0 left-0 z-50 w-[85vw] max-w-[300px] border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-2xl flex flex-col transform transition-transform duration-300 ease-out will-change-transform lg:hidden no-print ${
+          className={`fixed inset-y-0 left-0 z-50 w-[85vw] max-w-[300px] border-r border-[color:var(--bjork-border)] bg-[var(--bjork-panel)] shadow-2xl flex flex-col transform transition-transform duration-300 ease-out will-change-transform lg:hidden no-print ${
             mobileMenuOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"
           }`}
         >
           {/* Drawer Brand Header & Close Button */}
-          <div className="flex items-center justify-between gap-2 p-3 border-b border-gray-200 dark:border-gray-800">
+          <div className="flex items-center justify-between gap-2 p-3 border-b border-[color:var(--bjork-border)]">
             <button
               type="button"
               onClick={() => canSwitchOrganizations && setMobileOrgMenuOpen((v) => !v)}
               className={`flex-1 min-w-0 min-h-[44px] flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-left transition-colors ${
                 canSwitchOrganizations
-                  ? "hover:bg-gray-50 dark:hover:bg-gray-800 active:scale-[0.99] touch-manipulation"
+                  ? "hover:bg-[var(--bjork-surface-hover)] active:scale-[0.99] touch-manipulation"
                   : "cursor-default"
               }`}
             >
@@ -271,10 +313,8 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
           )}
 
           {/* Drawer Navigation Items */}
-          <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-1.5">
+          <div className="sidebar-thin-scrollbar flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-1.5">
             {(() => {
-              const ungrouped = navItems.filter((i) => !i.group);
-              const groupNames = Array.from(new Set(navItems.map((i) => i.group).filter(Boolean))) as string[];
               const renderMobileBtn = (item: SidebarNavItem) => {
                 const Icon = item.icon;
                 const isSelected = activeId === item.id;
@@ -283,24 +323,43 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectNavAndClose(item.id)}
-                    className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all active:scale-[0.98] touch-manipulation ${
+                    className={`group relative w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 rounded-[11px] text-sm border transition-all duration-200 active:scale-[0.98] touch-manipulation ${
                       isSelected
-                        ? "bg-blue-50 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 font-semibold"
-                        : "text-gray-700 dark:text-gray-300 hover:bg-gray-100/80 dark:hover:bg-gray-800/80"
+                        ? "bg-gradient-to-r from-[var(--bjork-surface)] via-[var(--bjork-surface)] to-[var(--bjork-accent-soft)] border-[color:var(--bjork-accent-muted)] font-semibold text-[color:var(--bjork-text)] shadow-[var(--bjork-shadow-soft)]"
+                        : "bg-[var(--bjork-surface)]/60 border-[color:var(--bjork-border-muted)]/80 text-[color:var(--bjork-text-medium)] hover:bg-gradient-to-r hover:from-[var(--bjork-surface)] hover:to-[var(--bjork-accent-soft)]/70 hover:border-[color:var(--bjork-accent-muted)] hover:text-[color:var(--bjork-text)] hover:translate-x-0.5 hover:shadow-[var(--bjork-shadow-soft)]"
                     }`}
                   >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon className="h-5 w-5 shrink-0" />
+                    {isSelected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[var(--bjork-accent)]"
+                      />
+                    )}
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] transition-colors duration-200 ${
+                          isSelected
+                            ? "bg-[var(--bjork-accent-soft)] text-[color:var(--blk-accent-ink)]"
+                            : "bg-[var(--bjork-field-inset)] text-[color:var(--bjork-text-muted)] group-hover:bg-[var(--bjork-accent-soft)] group-hover:text-[color:var(--blk-accent-ink)]"
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </span>
                       <span className="truncate">{item.title}</span>
                     </span>
                     {item.notifs ? (
-                      <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs tabular-nums shrink-0">
+                      <span className="px-2 py-0.5 rounded-[6px] bg-[var(--bjork-accent-soft)] text-[color:var(--blk-accent-ink)] text-xs font-mono tabular-nums shrink-0">
                         {item.notifs}
                       </span>
                     ) : null}
                   </button>
                 );
               };
+              if (!useGroupedNav) {
+                return <>{navItems.map(renderMobileBtn)}</>;
+              }
+              const ungrouped = navItems.filter((i) => !i.group);
+              const groupNames = Array.from(new Set(navItems.map((i) => i.group).filter(Boolean))) as string[];
               return (
                 <>
                   {ungrouped.map(renderMobileBtn)}
@@ -366,7 +425,25 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                   className="w-full min-h-[46px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 active:scale-[0.98] transition-all touch-manipulation"
                 >
                   <Globe className="h-5 w-5 shrink-0" />
-                  <span>Site vitrine Teranex</span>
+                  <span>{hidePlatformWatermark ? "Portail public" : "Site vitrine Teranex"}</span>
+                </button>
+              )}
+
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenSettings();
+                  }}
+                  className={`w-full min-h-[46px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium active:scale-[0.98] transition-all touch-manipulation ${
+                    activeId === "settings"
+                      ? "bg-[var(--bjork-accent-soft)] text-[color:var(--blk-accent-ink)] font-semibold"
+                      : "text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  }`}
+                >
+                  <Settings className="h-5 w-5 shrink-0" />
+                  <span>Paramètres &amp; Accès</span>
                 </button>
               )}
 
@@ -397,9 +474,9 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
         {/* Desktop Collapsible Sidebar */}
         <nav
           aria-label="Navigation principale"
-          className={`hidden lg:flex sticky top-0 h-screen shrink-0 border-r transition-all duration-300 ease-in-out no-print flex-col ${
-            open ? "w-64" : "w-16"
-          } border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-2 shadow-sm`}
+          className={`hidden lg:flex sticky top-0 z-20 h-screen shrink-0 border-r transition-[width] duration-[260ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none no-print flex-col ${
+            open ? "w-[252px]" : "w-[64px]"
+          } border-[color:var(--bjork-border)] bg-[var(--bjork-panel)] p-2 shadow-[var(--bjork-shadow-panel)]`}
         >
           <TitleSection
             open={open}
@@ -418,9 +495,22 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
             accentColor={accentColor}
           />
 
-          <div className="flex-1 overflow-y-auto min-h-0 pr-0.5">
-            <div className="space-y-1 mb-4">
+          <div className="sidebar-thin-scrollbar flex-1 overflow-y-auto min-h-0 pr-1.5 pb-3">
+            <div className="space-y-1.5 mb-4">
               {(() => {
+                if (!useGroupedNav) {
+                  return navItems.map((item) => (
+                    <Option
+                      key={item.id}
+                      Icon={item.icon}
+                      title={item.title}
+                      isSelected={activeId === item.id}
+                      onClick={() => onSelectNav(item.id)}
+                      open={open}
+                      notifs={item.notifs}
+                    />
+                  ));
+                }
                 const ungrouped = navItems.filter((i) => !i.group);
                 const groupNames = Array.from(new Set(navItems.map((i) => i.group).filter(Boolean))) as string[];
                 return (
@@ -472,18 +562,18 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
             </div>
 
             {open && (
-              <div className="border-t border-gray-200 dark:border-gray-800 pt-3 space-y-1">
-                <div className="px-3 py-1.5 text-xs font-medium text-gray-500 dark:text-gray-400">
+              <div className="border-t border-[color:var(--bjork-border)] pt-3 space-y-1">
+                <div className="px-2.5 py-1 font-mono text-[10.5px] uppercase tracking-[0.1em] text-[color:var(--bjork-text-soft)]">
                   Compte &amp; Session
                 </div>
-                <div className="px-2.5 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/60 mx-1 mb-1 flex items-center justify-between gap-2">
+                <div className="px-2.5 py-2 rounded-[10px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] shadow-[var(--bjork-shadow-soft)] mx-1 mb-1 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <ProfileAvatar src={userAvatarUrl} name={userName} size="sm" />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate">
+                      <div className="text-xs font-semibold text-[color:var(--bjork-text)] truncate">
                         {userName}
                       </div>
-                      <div className="text-[11px] font-medium text-blue-600 dark:text-blue-400 truncate">
+                      <div className="text-[11px] font-medium text-[color:var(--blk-accent-ink)] truncate">
                         {userRole}
                       </div>
                     </div>
@@ -505,14 +595,23 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                 {onOpenVitrine && (
                   <Option
                     Icon={Globe}
-                    title="Site vitrine Teranex"
+                    title={hidePlatformWatermark ? "Portail public" : "Site vitrine Teranex"}
                     isSelected={false}
                     onClick={onOpenVitrine}
                     open={open}
                   />
                 )}
+                {onOpenSettings && (
+                  <Option
+                    Icon={Settings}
+                    title="Paramètres & Accès"
+                    isSelected={activeId === "settings"}
+                    onClick={onOpenSettings}
+                    open={open}
+                  />
+                )}
                 <Option
-                  Icon={Settings}
+                  Icon={isDark ? Sun : Moon}
                   title={isDark ? "Mode Clair" : "Mode Sombre"}
                   isSelected={false}
                   onClick={() => setIsDark(!isDark)}
@@ -533,22 +632,22 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
         </nav>
 
         {/* Mobile / Tablet Sticky Top App Bar (<= lg, touch targets >= 44x44px) */}
-        <div className="lg:hidden sticky top-0 z-30 h-14 px-2.5 sm:px-4 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border-b border-gray-200 dark:border-gray-800 flex items-center justify-between gap-2 no-print">
+        <div className="lg:hidden sticky top-0 z-30 h-14 px-2.5 sm:px-4 bg-[var(--bjork-panel)]/95 backdrop-blur-md border-b border-[color:var(--bjork-border)] flex items-center justify-between gap-2 no-print">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Ouvrir le menu de navigation"
               aria-expanded={mobileMenuOpen}
-              className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all touch-manipulation"
+              className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl text-[color:var(--bjork-text)] hover:bg-[var(--bjork-surface-hover)] active:scale-95 transition-all touch-manipulation"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="min-w-0">
-              <div className="font-display text-sm font-bold text-gray-900 dark:text-gray-100 truncate">
+              <div className="font-bjork-display italic text-sm font-bold text-[color:var(--bjork-text)] truncate">
                 {activeNavItem?.title || pageTitle}
               </div>
-              <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+              <div className="text-[11px] text-[color:var(--bjork-text-muted)] truncate">
                 {currentOrg?.name || brandTitle}
               </div>
             </div>
@@ -563,14 +662,14 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                   setAvatarModalOpen(true);
                 }
               }}
-              className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs whitespace-nowrap hover:border-blue-300 transition-colors"
+              className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] text-xs whitespace-nowrap hover:bg-[var(--bjork-surface-hover)] transition-colors"
             >
               <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
-              <span className="font-semibold text-gray-900 dark:text-gray-100 max-w-[140px] truncate">
+              <span className="font-semibold text-[color:var(--bjork-text)] max-w-[140px] truncate">
                 {userName}
               </span>
-              <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
-              <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+              <span className="text-[color:var(--bjork-text-faint)]" aria-hidden="true">·</span>
+              <span className="text-[11px] font-medium text-[color:var(--blk-accent-ink)]">
                 {userRole}
               </span>
             </button>
@@ -580,11 +679,11 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
-                className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all touch-manipulation"
+                className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] text-[color:var(--bjork-text-medium)] hover:bg-[var(--bjork-surface-hover)] active:scale-95 transition-all touch-manipulation"
               >
                 <Bell className="h-4 w-4 sm:h-5 sm:w-5" />
                 {unreadNotificationsCount > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] tabular-nums font-bold flex items-center justify-center">
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--bjork-accent)] text-white text-[10px] tabular-nums font-bold flex items-center justify-center">
                     {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
                   </span>
                 )}
@@ -594,7 +693,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
               type="button"
               onClick={() => setIsDark(!isDark)}
               aria-label="Changer le thème"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all touch-manipulation"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] text-[color:var(--bjork-text-medium)] hover:bg-[var(--bjork-surface-hover)] active:scale-95 transition-all touch-manipulation"
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -603,7 +702,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
               onClick={onSignOut}
               aria-label="Déconnexion"
               title="Se déconnecter ou changer d'utilisateur"
-              className="min-h-[40px] px-2.5 sm:px-3 py-1.5 flex items-center justify-center gap-1.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:text-rose-700 dark:hover:text-rose-300 hover:border-rose-200 dark:hover:border-rose-800 active:scale-95 transition-all touch-manipulation text-xs font-semibold whitespace-nowrap"
+              className="min-h-[40px] px-2.5 sm:px-3 py-1.5 flex items-center justify-center gap-1.5 rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] text-[color:var(--bjork-text-medium)] hover:bg-[var(--blk-error-soft)] hover:text-[color:var(--blk-error)] active:scale-95 transition-all touch-manipulation text-xs font-semibold whitespace-nowrap"
             >
               <LogOut className="h-4 w-4 shrink-0" />
               <span className="hidden sm:inline">Déconnexion</span>
@@ -612,60 +711,31 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
         </div>
 
         {/* Main Content Area */}
-        <main className="flex-1 min-w-0 bg-gray-50 dark:bg-gray-950 px-3.5 py-4 sm:p-6 overflow-x-hidden">
-          {/* Mobile Vertical Page Title Block (<= lg) */}
-          <div className="lg:hidden mb-4 no-print space-y-2">
-            <div className="sm:hidden flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (onUpdateUserAvatar) {
-                    setAvatarError("");
-                    setAvatarModalOpen(true);
-                  }
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-[11px] max-w-full"
-              >
-                <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
-                <span className="font-semibold text-gray-900 dark:text-gray-100 truncate">
-                  {userName}
-                </span>
-                <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
-                <span className="text-blue-700 dark:text-blue-300 font-medium shrink-0">
-                  {userRole}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-700 dark:text-gray-200 text-[11px] font-semibold shrink-0"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Déconnexion</span>
-              </button>
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100 text-balance">
-                {pageTitle}
-              </h1>
-            </div>
-          </div>
-
-          {/* Desktop Header (pinned top-right widget) */}
-          <header className="hidden lg:flex items-center justify-between gap-4 mb-5 no-print">
+        <main className="flex-1 min-w-0 bg-[var(--bjork-bg)] overflow-x-clip flex flex-col">
+          {/* Sticky Desktop Header */}
+          <header className="hidden lg:flex sticky top-0 z-30 items-center justify-between gap-4 px-6 py-3.5 bg-[var(--bjork-panel)]/95 backdrop-blur-md border-b border-[color:var(--bjork-border)] no-print">
             <div className="min-w-0 flex-1">
-              <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-gray-100">
+              <nav aria-label="Breadcrumb" className="mb-1">
+                <ol className="flex items-center gap-1.5 text-[12px] text-[color:var(--bjork-text-muted)]">
+                  <li className="truncate">{currentOrg?.name || brandTitle}</li>
+                  <li aria-hidden="true" className="text-[color:var(--bjork-text-faint)]">/</li>
+                  <li className="truncate text-[color:var(--bjork-text-strong)] font-medium">
+                    {activeNavItem?.title || pageTitle}
+                  </li>
+                </ol>
+              </nav>
+              <h1 className="font-bjork-display italic text-[24px] font-bold leading-tight tracking-[-0.02em] text-[color:var(--bjork-text)] truncate">
                 {pageTitle}
               </h1>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0 ml-auto pt-0.5 relative whitespace-nowrap">
+            <div className="flex items-center gap-2 shrink-0 ml-auto pt-0.5 relative whitespace-nowrap">
               <PWAInstallButton />
               {onOpenVitrine && (
                 <button
                   type="button"
                   onClick={onOpenVitrine}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100 text-xs font-semibold transition-colors"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-accent-soft)] text-[color:var(--blk-accent-ink)] hover:opacity-90 text-xs font-semibold transition-colors"
                 >
                   <Globe className="h-3.5 w-3.5" />
                   <span>Site vitrine</span>
@@ -681,12 +751,12 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                   }
                 }}
                 title={onUpdateUserAvatar ? "Cliquez pour modifier votre photo de profil" : undefined}
-                className="flex items-center gap-2 px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs hover:border-blue-300 transition-colors"
+                className="flex items-center gap-2 px-2.5 py-1 rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] shadow-[var(--bjork-shadow-soft)] text-xs hover:bg-[var(--bjork-surface-hover)] transition-colors"
               >
                 <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
-                <span className="font-semibold text-gray-900 dark:text-gray-100">{userName}</span>
-                <span className="text-gray-300 dark:text-gray-700" aria-hidden="true">·</span>
-                <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                <span className="font-semibold text-[color:var(--bjork-text)]">{userName}</span>
+                <span className="text-[color:var(--bjork-text-faint)]" aria-hidden="true">·</span>
+                <span className="text-[11px] font-medium text-[color:var(--blk-accent-ink)]">
                   {userRole}
                 </span>
               </button>
@@ -696,11 +766,11 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                   type="button"
                   onClick={() => setNotifOpen((v) => !v)}
                   aria-label="Notifications"
-                  className="relative p-2.5 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+                  className="relative p-2 rounded-[9px] bg-[var(--bjork-surface)] border border-[color:var(--bjork-border)] shadow-[var(--bjork-shadow-soft)] text-[color:var(--bjork-text-medium)] hover:text-[color:var(--bjork-text)] hover:bg-[var(--bjork-surface-hover)] transition-colors"
                 >
-                  <Bell className="h-5 w-5" />
+                  <Bell className="h-4 w-4" />
                   {unreadNotificationsCount > 0 && (
-                    <span className="absolute -top-1.5 -right-1.5 min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white text-[10px] tabular-nums font-bold flex items-center justify-center">
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--bjork-accent)] text-white text-[10px] tabular-nums font-bold flex items-center justify-center">
                       {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
                     </span>
                   )}
@@ -711,7 +781,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                 type="button"
                 onClick={() => setIsDark(!isDark)}
                 aria-label="Changer le thème"
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+                className="flex h-8 w-8 items-center justify-center rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] shadow-[var(--bjork-shadow-soft)] text-[color:var(--bjork-text-medium)] hover:bg-[var(--bjork-surface-hover)] hover:text-[color:var(--bjork-text)] transition-colors"
               >
                 {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
@@ -720,13 +790,52 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
                 type="button"
                 onClick={onSignOut}
                 title="Se déconnecter ou changer d'utilisateur"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-700 dark:text-gray-200 hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:text-rose-700 dark:hover:text-rose-300 hover:border-rose-200 dark:hover:border-rose-800 transition-colors text-xs font-semibold"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] bg-[var(--bjork-surface)] border border-[color:var(--bjork-border)] shadow-[var(--bjork-shadow-soft)] text-[color:var(--bjork-text-medium)] hover:bg-[var(--blk-error-soft)] hover:text-[color:var(--blk-error)] transition-colors text-xs font-semibold"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-3.5 w-3.5" />
                 <span>Déconnexion</span>
               </button>
             </div>
           </header>
+
+          <div className="flex-1 min-w-0 px-3.5 py-4 sm:px-6 sm:py-5">
+            {/* Mobile Vertical Page Title Block (<= lg) */}
+            <div className="lg:hidden mb-4 no-print space-y-2">
+              <div className="sm:hidden flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onUpdateUserAvatar) {
+                      setAvatarError("");
+                      setAvatarModalOpen(true);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] border border-[color:var(--bjork-border)] bg-[var(--bjork-surface)] text-[11px] max-w-full"
+                >
+                  <ProfileAvatar src={userAvatarUrl} name={userName} size="xs" />
+                  <span className="font-semibold text-[color:var(--bjork-text)] truncate">
+                    {userName}
+                  </span>
+                  <span className="text-[color:var(--bjork-text-faint)]" aria-hidden="true">·</span>
+                  <span className="text-[color:var(--blk-accent-ink)] font-medium shrink-0">
+                    {userRole}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-[9px] bg-[var(--bjork-surface)] border border-[color:var(--bjork-border)] text-[color:var(--bjork-text)] text-[11px] font-semibold shrink-0"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Déconnexion</span>
+                </button>
+              </div>
+              <div>
+                <h1 className="font-bjork-display italic text-[22px] font-bold tracking-[-0.02em] text-[color:var(--bjork-text)] text-balance">
+                  {pageTitle}
+                </h1>
+              </div>
+            </div>
 
           {/* Responsive Session & Notifications Popover */}
           {notifOpen && onOpenNotifications && (
@@ -832,6 +941,38 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
 
           {children}
 
+          {(supportEmail || supportPhone || legalEntityName || !hidePlatformWatermark) && (
+            <footer className="mt-8 pt-4 border-t border-[color:var(--bjork-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[color:var(--bjork-text-muted)] no-print">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="font-semibold text-[color:var(--bjork-text-medium)] truncate">
+                  {legalEntityName?.trim() || currentOrg?.name || brandTitle}
+                </span>
+                {supportEmail && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <a
+                      href={`mailto:${supportEmail}`}
+                      className="hover:underline text-[color:var(--blk-accent-ink)]"
+                    >
+                      {supportEmail}
+                    </a>
+                  </>
+                )}
+                {supportPhone && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{supportPhone}</span>
+                  </>
+                )}
+              </div>
+              {!hidePlatformWatermark && (
+                <span className="text-[11px] text-[color:var(--bjork-text-soft)]">
+                  Propulsé par Teranex
+                </span>
+              )}
+            </footer>
+          )}
+
           {avatarModalOpen && onUpdateUserAvatar && (
             <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 no-print">
               <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
@@ -912,6 +1053,7 @@ export const PlatformShell: React.FC<PlatformShellProps> = ({
               </div>
             </div>
           )}
+          </div>
         </main>
       </div>
     </div>
@@ -933,26 +1075,47 @@ const Option: React.FC<OptionProps> = ({ Icon, title, isSelected, onClick, open,
       type="button"
       onClick={onClick}
       title={!open ? title : undefined}
-      className={`relative flex h-11 w-full items-center rounded-md transition-all duration-200 ${
+      className={`group relative flex h-9.5 w-full items-center rounded-[10px] border text-[13px] transition-all duration-200 ${
+        open ? "px-2 gap-2.5" : "justify-center px-0"
+      } ${
         isSelected
-          ? "bg-blue-50 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 shadow-sm"
-          : "text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-200"
+          ? "bg-gradient-to-r from-[var(--bjork-surface)] via-[var(--bjork-surface)] to-[var(--bjork-accent-soft)] border-[color:var(--bjork-accent-muted)] font-semibold text-[color:var(--bjork-text)] shadow-[var(--bjork-shadow-soft)]"
+          : "bg-[var(--bjork-surface)]/55 border-[color:var(--bjork-border-muted)]/80 text-[color:var(--bjork-text-medium)] hover:bg-gradient-to-r hover:from-[var(--bjork-surface)] hover:to-[var(--bjork-accent-soft)]/70 hover:border-[color:var(--bjork-accent-muted)] hover:text-[color:var(--bjork-text)] hover:translate-x-0.5 hover:shadow-[var(--bjork-shadow-soft)]"
       }`}
     >
-      <div className="grid h-full w-12 shrink-0 place-content-center">
-        <Icon className="h-4 w-4" />
-      </div>
+      {isSelected && (
+        <span
+          aria-hidden="true"
+          className="absolute -left-2 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--bjork-accent)]"
+        />
+      )}
+      <span
+        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] transition-colors duration-200 ${
+          isSelected
+            ? "bg-[var(--bjork-accent-soft)] text-[color:var(--blk-accent-ink)]"
+            : "bg-[var(--bjork-field-inset)] text-[color:var(--bjork-text-muted)] group-hover:bg-[var(--bjork-accent-soft)] group-hover:text-[color:var(--blk-accent-ink)]"
+        }`}
+      >
+        <Icon className="h-[15px] w-[15px]" />
+      </span>
 
       {open && (
-        <span className="text-sm font-medium truncate pr-8 transition-opacity duration-200">
+        <span className="min-w-0 flex-1 text-left truncate">
           {title}
         </span>
       )}
 
       {notifs && open ? (
-        <span className="absolute right-3 flex h-5 w-5 items-center justify-center rounded-full bg-blue-500 dark:bg-blue-600 text-xs text-white font-medium">
+        <span className="rounded-[6px] px-1.5 py-px font-mono text-[11px] tabular-nums bg-[var(--bjork-accent-soft)] text-[color:var(--blk-accent-ink)] shrink-0">
           {notifs}
         </span>
+      ) : null}
+
+      {notifs && !open ? (
+        <span
+          aria-hidden="true"
+          className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-[var(--bjork-accent)]"
+        />
       ) : null}
     </button>
   );
@@ -986,34 +1149,34 @@ const TitleSection: React.FC<TitleSectionProps> = ({
   accentColor,
 }) => {
   return (
-    <div className="relative mb-3 border-b border-gray-200 dark:border-gray-800 pb-3">
+    <div className="relative shrink-0 z-20 mb-3 border-b border-[color:var(--bjork-border)] pb-3">
       <button
         type="button"
         onClick={() => open && canSwitchOrganizations && setOrgMenuOpen((v) => !v)}
-        className={`w-full flex items-center justify-between rounded-md p-2 text-left transition-colors ${
-          canSwitchOrganizations ? "cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800" : "cursor-default"
+        className={`w-full flex items-center justify-between rounded-[10px] p-1.5 text-left transition-colors ${
+          canSwitchOrganizations ? "cursor-pointer hover:bg-[var(--bjork-surface-hover)]" : "cursor-default"
         }`}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <Logo accentColor={accentColor} logoUrl={brandLogoUrl} brandName={brandTitle} />
           {open && (
             <div className="min-w-0">
-              <span className="font-display block text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
+              <span className="block text-[13.5px] font-semibold leading-tight text-[color:var(--bjork-text)] truncate">
                 {brandTitle}
               </span>
-              <span className="block text-xs text-gray-500 dark:text-gray-400 truncate">
+              <span className="block text-[11.5px] leading-tight text-[color:var(--bjork-text-muted)] truncate">
                 {brandSubtitle}
               </span>
             </div>
           )}
         </div>
         {open && canSwitchOrganizations && (
-          <ChevronDown className="h-4 w-4 shrink-0 text-gray-400 dark:text-gray-500" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[color:var(--bjork-text-soft)]" />
         )}
       </button>
 
       {open && canSwitchOrganizations && orgMenuOpen && (
-        <div className="absolute left-0 right-0 top-16 z-50 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-1.5 shadow-lg space-y-1">
+        <div className="absolute left-0 right-0 top-16 z-50 rounded-[12px] border border-[color:var(--bjork-border)] bg-[var(--bjork-menu)] p-1.5 shadow-[var(--bjork-shadow-menu)] space-y-1">
           {organizations.map((org) => (
             <button
               key={org.id}
@@ -1096,18 +1259,18 @@ const ToggleClose: React.FC<ToggleCloseProps> = ({ open, setOpen }) => {
     <button
       type="button"
       onClick={() => setOpen(!open)}
-      className="w-full border-t border-gray-200 dark:border-gray-800 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800 rounded-b-md"
+      className="w-full border-t border-[color:var(--bjork-border)] transition-colors hover:bg-[var(--bjork-surface-hover)] rounded-b-md"
     >
       <div className="flex items-center p-2">
-        <div className="grid size-10 place-content-center">
+        <div className="grid size-9 place-content-center">
           <ChevronsRight
-            className={`h-4 w-4 transition-transform duration-300 text-gray-500 dark:text-gray-400 ${
+            className={`h-4 w-4 transition-transform duration-300 text-[color:var(--bjork-text-muted)] ${
               open ? "rotate-180" : ""
             }`}
           />
         </div>
         {open && (
-          <span className="text-sm font-medium text-gray-600 dark:text-gray-300 transition-opacity duration-200">
+          <span className="text-[13px] font-medium text-[color:var(--bjork-text-medium)] transition-opacity duration-200">
             Réduire
           </span>
         )}

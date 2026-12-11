@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import { SupabaseSyncBanner } from './SupabaseSyncBanner';
 import { SuperadminTenantsTab } from './SuperadminTenantsTab';
 import { CompanyLogo, CompactImageUploader, ProfileAvatar } from './ui/MediaAvatar';
 import type {
@@ -63,6 +64,10 @@ const SPACE_META: Record<
     label: 'Prestataire',
     badgeClass: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800',
   },
+  client: {
+    label: 'Client B2B',
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800',
+  },
   superadmin: {
     label: 'Superadmin',
     badgeClass: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800',
@@ -84,6 +89,7 @@ const ROLE_OPTIONS_BY_SPACE: Record<AuthSpace, Array<{ value: string; label: str
   learner: [{ value: 'LEARNER', label: 'LEARNER — Apprenant B2B' }],
   instructor: [{ value: 'INSTRUCTOR', label: 'INSTRUCTOR — Formateur Pro' }],
   provider: [{ value: 'PROVIDER', label: 'PROVIDER — Prestataire Événementiel' }],
+  client: [{ value: 'CLIENT', label: 'CLIENT — Client Entreprise / Portail Client' }],
   superadmin: [
     { value: 'SUPERADMIN', label: 'SUPERADMIN — Administrateur Plateforme' },
     { value: 'SECURITY_ADMIN', label: 'SECURITY_ADMIN — Audit & Sécurité' },
@@ -143,6 +149,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
   const [formAvatarUrl, setFormAvatarUrl] = useState('');
   const [formCompanyLogoUrl, setFormCompanyLogoUrl] = useState('');
   const [formSubmitting, setFormSubmitting] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   const fetchOverview = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
@@ -166,6 +173,34 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
       setRefreshing(false);
     }
   }, []);
+
+  async function handleSeedDemoData() {
+    setSeedingDemo(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await fetch('/api/demo/seed', {
+        method: 'POST',
+        headers: buildAuthHeaders('superadmin', true),
+        credentials: 'include',
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        setError(payload.error || 'Échec du chargement des données de démonstration.');
+        return;
+      }
+      await fetchOverview(true);
+      setNotice(
+        payload.addedTotal > 0
+          ? `Données de démonstration complétées sur toute la plateforme (+${payload.addedTotal} éléments ajoutés).`
+          : 'Toutes les données de démonstration sont déjà présentes et synchronisées sur la plateforme.',
+      );
+    } catch {
+      setError('Erreur réseau lors de l’initialisation des données de démonstration.');
+    } finally {
+      setSeedingDemo(false);
+    }
+  }
 
   useEffect(() => {
     void fetchOverview(false);
@@ -428,59 +463,53 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
   };
 
   return (
-    <div className="space-y-6">
-      {/* KPI Overview Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-        <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+    <div className="space-y-5">
+      {/* Clean 4-Column Metric Summary Strip */}
+      <div className="rounded-2xl border border-white bg-white dark:bg-gray-900 grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 overflow-hidden">
+        <div className="p-4 sm:p-5">
           <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-            <span>Utilisateurs</span>
-            <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-          </div>
-          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
-            {kpis.totalUsers}
-          </p>
-        </div>
-
-        <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
-          <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-            <span>Comptes actifs</span>
+            <span>Utilisateurs actifs</span>
             <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-            {kpis.activeUsers}
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+            {kpis.activeUsers}{' '}
+            <span className="text-sm font-normal text-gray-400">/ {kpis.totalUsers}</span>
           </p>
         </div>
 
-        <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
-          <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-            <span>Suspendus</span>
-            <Ban className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-          </div>
-          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400">
-            {kpis.suspendedUsers}
-          </p>
-        </div>
-
-        <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+        <div className="p-4 sm:p-5">
           <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
             <span>Sessions actives</span>
             <Activity className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.activeSessionsTotal}
           </p>
         </div>
 
-        <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+        <div className="p-4 sm:p-5">
+          <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+            <span>Comptes suspendus</span>
+            <Ban className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+          </div>
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400">
+            {kpis.suspendedUsers}
+          </p>
+        </div>
+
+        <div className="p-4 sm:p-5">
           <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
             <span>Organisations</span>
             <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="mt-2 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="mt-1.5 font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {kpis.organizationsCount}
           </p>
         </div>
       </div>
+
+      {/* Supabase / PostgreSQL persistence diagnostics */}
+      <SupabaseSyncBanner />
 
       {/* Feedback banners */}
       {error && (
@@ -550,7 +579,16 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSeedDemoData()}
+            disabled={seedingDemo}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 inline-flex items-center gap-1.5 transition touch-manipulation disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${seedingDemo ? 'animate-spin' : ''}`} />
+            {seedingDemo ? 'Chargement démo...' : 'Données démo'}
+          </button>
           <button
             type="button"
             onClick={() => void fetchOverview(true)}
@@ -669,27 +707,23 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                                 <div className="font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
                                   <span className="truncate">{u.name}</span>
                                   {isSelf && (
-                                    <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-[10px] font-mono shrink-0">
-                                      Vous
+                                    <span className="text-[10px] font-mono text-blue-600 dark:text-blue-400 shrink-0">
+                                      · Vous
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[11px] font-mono text-gray-500 dark:text-gray-400 truncate">
-                                  {u.email}
-                                </div>
-                                <div className="text-[10px] text-gray-400 dark:text-gray-500 mt-0.5 truncate">
-                                  {u.subtitle}
+                                <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                                  <span className="font-mono">{u.email}</span>
+                                  {u.subtitle ? ` · ${u.subtitle}` : ''}
                                 </div>
                               </div>
                             </div>
                           </td>
                           <td className="py-3.5 px-3">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${spaceInfo.badgeClass}`}
-                            >
+                            <div className="font-semibold text-gray-800 dark:text-gray-200 text-xs">
                               {spaceInfo.label}
-                            </span>
-                            <div className="font-mono text-[11px] text-gray-600 dark:text-gray-300 mt-1">
+                            </div>
+                            <div className="font-mono text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
                               {u.role}
                             </div>
                           </td>
@@ -702,7 +736,6 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                                 <div className="font-medium max-w-[175px] truncate" title={u.organizationName}>
                                   {u.organizationName}
                                 </div>
-                                <div className="text-[10px] font-mono text-gray-400">{u.userId}</div>
                               </div>
                             </div>
                           </td>
@@ -1282,7 +1315,7 @@ export const SuperadminPortalModule: React.FC<Props> = ({ session, initialTab })
                     required
                     value={formEmail}
                     onChange={(e) => setFormEmail(e.target.value)}
-                    placeholder="utilisateur@teranga-demo.sn"
+                    placeholder="utilisateur@entreprise.com"
                     className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100"
                   />
                 </div>

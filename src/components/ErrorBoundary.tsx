@@ -15,11 +15,9 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): State {
     let message = error.message || 'Une erreur inattendue est survenue.';
     try {
-      const parsed = JSON.parse(message) as { error?: string; operationType?: string; path?: string };
+      const parsed = JSON.parse(message) as { error?: string; path?: string };
       if (parsed && typeof parsed === 'object' && parsed.error) {
-        message = parsed.error.includes('Quota exceeded')
-          ? 'Quota journalier Firestore atteint. Il sera réinitialisé demain.'
-          : `${parsed.error}${parsed.path ? ` (${parsed.path})` : ''}`;
+        message = `${parsed.error}${parsed.path ? ` (${parsed.path})` : ''}`;
       }
     } catch {
       // plain error string

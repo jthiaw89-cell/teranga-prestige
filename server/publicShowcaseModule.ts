@@ -12,7 +12,7 @@ import type {
   TrainingRequestRecord,
 } from '../src/types.js';
 import { pushPlatformNotification } from './cahierModules.js';
-import { store } from './db.js';
+import { findOrgManagerUserId, resolveActiveOrgAndManager, store } from './db.js';
 import { registerModulePersistence } from './persistence.js';
 
 export interface PublicShowcaseActor {
@@ -42,38 +42,7 @@ export interface RegisterPublicShowcaseDeps {
   }) => void;
 }
 
-const publicDemoRequests: PublicDemoRequest[] = [
-  {
-    id: 'demo-seed-1',
-    reference: 'DEMO-TRX-2026-014',
-    fullName: 'Mariama Diop Ndiaye',
-    organization: 'Banque Atlantique Sénégal',
-    roleTitle: 'Directrice des Ressources Humaines',
-    email: 'm.ndiaye@banque-atlantique.sn',
-    phone: '+221 77 645 22 10',
-    offer: 'SUITE_COMPLETE',
-    organizationSize: '201 - 500 collaborateurs',
-    message:
-      'Souhaitons unifier les circuits de congés, notes de service Direction et le suivi des habilitations bancaires.',
-    status: 'DEMO_PLANIFIEE',
-    createdAt: '2026-11-19T10:15:00Z',
-  },
-  {
-    id: 'demo-seed-2',
-    reference: 'DEMO-TRX-2026-015',
-    fullName: 'Oumar Sy',
-    organization: 'Agence Sénégalaise de Promotion',
-    roleTitle: 'Secrétaire Général',
-    email: 'o.sy@institution.gouv.sn',
-    phone: '+221 77 312 88 40',
-    offer: 'EVENEMENTIEL',
-    organizationSize: '51 - 200 collaborateurs',
-    message:
-      'Pilotage du Forum Économique annuel (invitations VIP, check-in QR code et suivi prestataires).',
-    status: 'NOUVELLE',
-    createdAt: '2026-11-21T14:40:00Z',
-  },
-];
+const publicDemoRequests: PublicDemoRequest[] = [];
 
 const OFFER_LABELS: Record<PublicDemoOfferChoice, string> = {
   SUITE_COMPLETE: 'Suite complète Teranex',
@@ -127,12 +96,10 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
         };
       });
 
-    const totalEventSeats = store.platformEvents.reduce((sum, ev) => sum + (ev.capacity || 0), 0);
+    const activePlatformEvents = store.platformEvents.filter((e) => e.status !== 'ARCHIVE');
+    const totalEventSeats = activePlatformEvents.reduce((sum, ev) => sum + (ev.capacity || 0), 0);
     const orgIds = new Set<string>([
-      'tpd-demo-intranet',
-      'teranga-events',
-      'teranga-academy',
-      ...store.intranetUsers.map((u) => u.organizationId),
+      ...store.intranetUsers.filter((u) => u.status === 'ACTIVE').map((u) => u.organizationId),
       ...store.platformEvents.map((e) => e.organizationId),
     ]);
 
@@ -157,7 +124,7 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       stats: {
         activeOrganizationsCount: orgIds.size,
         publishedCoursesCount: activeCourses.length,
-        activeEventsCount: store.platformEvents.length,
+        activeEventsCount: activePlatformEvents.length,
         publishedOffersCount: activeProviderOffers.length,
         certifiedInstructorsCount: store.instructorUsers.length,
         totalEventSeats,
@@ -177,7 +144,7 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       trainingCourses: activeCourses,
       featuredInstructors,
       courseCategories,
-      featuredEvents: store.platformEvents.slice(0, 4).map((e) => ({
+      featuredEvents: activePlatformEvents.slice(0, 4).map((e) => ({
         id: e.id,
         title: e.title,
         date: e.date,
@@ -242,6 +209,9 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       });
     }
 
+    const resolvedOrg = resolveActiveOrgAndManager();
+    const targetOrgId = resolvedOrg?.organizationId || '';
+    const targetManagerId = resolvedOrg?.managerUserId || '';
     const now = new Date().toISOString();
     const requestId = `req-${Date.now()}`;
     const seq = store.providerRequests.length + 22;
@@ -251,8 +221,8 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       requestReference,
       source: 'VITRINE_CLIENT',
       providerId: offer.providerId,
-      requesterUserId: 'int-u-2',
-      requesterOrgId: 'tpd-demo-intranet',
+      requesterUserId: targetManagerId,
+      requesterOrgId: targetOrgId,
       offerId: offer.id,
       offerTitle: offer.title,
       category: offer.category,
@@ -276,16 +246,18 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
 
     // Notify ONLY the Event Organizer Manager (Responsable Événementiel) first;
     // the provider will be notified once the organizer forwards the request.
-    pushPlatformNotification({
-      userId: 'int-u-2',
-      organizationId: 'tpd-demo-intranet',
-      title: `Nouvelle demande de devis client (${requestReference})`,
-      message: `${clientName} (${clientCompany}) demande un devis pour « ${offer.title} » (${eventDate} · ${guestCount} convives à ${eventLocation}). Transmettez cette demande au prestataire ${offer.companyName} depuis le Portail Événementiel.`,
-      category: 'SYSTEME',
-      priority: 'HAUTE',
-      channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
-      targetSection: 'events',
-    });
+    if (targetManagerId && targetOrgId) {
+      pushPlatformNotification({
+        userId: targetManagerId,
+        organizationId: targetOrgId,
+        title: `Nouvelle demande de devis client (${requestReference})`,
+        message: `${clientName} (${clientCompany}) demande un devis pour « ${offer.title} » (${eventDate} · ${guestCount} convives à ${eventLocation}). Transmettez cette demande au prestataire ${offer.companyName} depuis le Portail Événementiel.`,
+        category: 'SYSTEME',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
+        targetSection: 'events',
+      });
+    }
 
     addAuditLog({
       actorId: 'vitrine-event-client',
@@ -389,6 +361,11 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       }
     }
 
+    const depositRequiredFcfa =
+      match.depositRequiredFcfa ?? (finalClientTotalFcfa ? Math.round(finalClientTotalFcfa * 0.5) : 0);
+    const depositPaidFcfa = match.depositPaidFcfa || 0;
+    const isDepositPaid = depositRequiredFcfa > 0 ? depositPaidFcfa >= depositRequiredFcfa : false;
+
     return res.json({
       tracking: {
         requestReference: match.requestReference || match.id,
@@ -408,6 +385,9 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
         finalQuoteSentAt: isFinalQuoteReady ? match.finalQuoteSentAt || match.updatedAt : null,
         finalQuoteNotes: isFinalQuoteReady ? match.finalQuoteNotes || null : null,
         finalClientTotalFcfa,
+        depositRequiredFcfa,
+        depositPaidFcfa,
+        isDepositPaid,
         clientQuoteItems,
       },
     });
@@ -423,6 +403,8 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       organizationName?: string;
       requesterEmail?: string;
       requesterPhone?: string;
+      supportType?: string;
+      functionRole?: string;
       modality?: TrainingModality;
       participantsCount?: number;
       desiredStartDate?: string;
@@ -432,10 +414,15 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
 
     const audienceType = body.audienceType === 'PARTICULIER' ? 'PARTICULIER' : 'ENTREPRISE';
     const requesterName = body.requesterName?.trim().slice(0, 120) || '';
+    const supportType = body.supportType?.trim().slice(0, 140) || undefined;
+    const functionRole = body.functionRole?.trim().slice(0, 80) || undefined;
     const organizationName =
-      audienceType === 'PARTICULIER'
-        ? 'Particulier — Inscription individuelle'
-        : body.organizationName?.trim().slice(0, 140) || 'Entreprise / Organisation';
+      body.organizationName?.trim().slice(0, 140) ||
+      (functionRole
+        ? `${functionRole}${supportType ? ` — ${supportType}` : ''}`
+        : audienceType === 'PARTICULIER'
+          ? 'Particulier — Inscription individuelle'
+          : 'Entreprise / Organisation');
     const requesterEmail = body.requesterEmail?.trim().slice(0, 160) || '';
     const requesterPhone = body.requesterPhone?.trim().slice(0, 40) || '';
     const desiredStartDate =
@@ -490,6 +477,13 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       ? `${audienceType === 'PARTICULIER' ? 'Inscription' : 'Cohorte'} · ${course.title}`
       : `Parcours sur mesure (${audienceType === 'PARTICULIER' ? 'Particulier' : organizationName})`;
 
+    const diplomateDetails = [
+      functionRole ? `Fonction : ${functionRole}` : '',
+      supportType ? `Type d’accompagnement : ${supportType}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     const created: TrainingRequestRecord = {
       id: `tr-req-${Date.now()}`,
       reference,
@@ -505,6 +499,8 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       requesterName,
       requesterEmail,
       requesterPhone,
+      supportType,
+      functionRole,
       requesterSpace: 'intranet',
       organizationName,
       modality,
@@ -512,7 +508,7 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       desiredStartDate,
       durationHours: 14,
       locationOrCity,
-      objectives: `${objectives} (Contact : ${requesterPhone})`,
+      objectives: `${diplomateDetails ? `${diplomateDetails} — ` : ''}${objectives} (Contact : ${requesterPhone})`,
       budgetEstimatedFcfa: estimatedBudget,
       priority: audienceType === 'ENTREPRISE' ? 'HAUTE' : 'NORMALE',
       stage: 'RECUE_RESPONSABLE_FORMATION',
@@ -523,9 +519,9 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
           senderName: requesterName,
           senderRole:
             audienceType === 'PARTICULIER'
-              ? 'Particulier · Site Vitrine'
+              ? `${functionRole || 'Particulier'} · Site Vitrine`
               : `${organizationName} · Site Vitrine`,
-          content: `${objectives} — Tél/WhatsApp : ${requesterPhone} · ${participantsCount} participant(s) en ${modality} souhaité le ${desiredStartDate} (${locationOrCity}).`,
+          content: `${diplomateDetails ? `[${diplomateDetails}] ` : ''}${objectives} — Tél/WhatsApp : ${requesterPhone} · ${participantsCount} participant(s) en ${modality} souhaité le ${desiredStartDate} (${locationOrCity}).`,
           createdAt: now,
         },
       ],
@@ -545,16 +541,22 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
     store.trainingRequests.unshift(created);
 
     // Le Responsable de Formation reçoit la demande en premier avant transmission au formateur
-    pushPlatformNotification({
-      userId: 'int-u-2',
-      organizationId: 'tpd-demo-intranet',
-      title: `Nouvelle demande de devis Formation (${created.reference})`,
-      message: `${requesterName} (${organizationName}) demande un devis pour « ${course?.title || requestTitle} » (${participantsCount} participant(s) · ${modality}). Transmettez cette demande au formateur ${instructor?.name || 'concerné'} depuis le Portail Formation.`,
-      category: 'SYSTEME',
-      priority: 'HAUTE',
-      channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
-      targetSection: 'training',
-    });
+    const trainingOrg = resolveActiveOrgAndManager();
+    const trainingManagerId = trainingOrg
+      ? findOrgManagerUserId(trainingOrg.organizationId) || trainingOrg.managerUserId
+      : null;
+    if (trainingOrg && trainingManagerId) {
+      pushPlatformNotification({
+        userId: trainingManagerId,
+        organizationId: trainingOrg.organizationId,
+        title: `Nouvelle demande de devis Formation (${created.reference})`,
+        message: `${requesterName} (${organizationName}) demande un devis pour « ${course?.title || requestTitle} » (${participantsCount} participant(s) · ${modality}). Transmettez cette demande au formateur ${instructor?.name || 'concerné'} depuis le Portail Formation.`,
+        category: 'SYSTEME',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP', 'EMAIL', 'PUSH_WEB'],
+        targetSection: 'training',
+      });
+    }
 
     broadcastTrainingEvent?.({
       eventType: 'training_request:created',
@@ -664,6 +666,11 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
       }
     }
 
+    const depositRequiredFcfa =
+      match.depositRequiredFcfa ?? (finalClientTotalFcfa ? Math.round(finalClientTotalFcfa * 0.5) : 0);
+    const depositPaidFcfa = match.depositPaidFcfa || 0;
+    const isDepositPaid = depositRequiredFcfa > 0 ? depositPaidFcfa >= depositRequiredFcfa : false;
+
     return res.json({
       tracking: {
         reference: match.reference,
@@ -683,6 +690,9 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
         finalQuoteSentAt: isFinalQuoteReady ? match.finalQuoteSentAt || match.updatedAt : null,
         finalQuoteNotes: isFinalQuoteReady ? match.finalQuoteNotes || null : null,
         finalClientTotalFcfa,
+        depositRequiredFcfa,
+        depositPaidFcfa,
+        isDepositPaid,
         clientQuoteItems,
       },
     });
@@ -746,10 +756,13 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
     publicDemoRequests.unshift(created);
 
     // Notify Direction & Managers inside the live platform
-    for (const recipientId of ['int-u-1', 'int-u-2']) {
+    const activeManagers = store.intranetUsers.filter(
+      (u) => u.status === 'ACTIVE' && ['OWNER', 'DIRECTION', 'MANAGER'].includes(u.role),
+    );
+    for (const recipient of activeManagers) {
       pushPlatformNotification({
-        userId: recipientId,
-        organizationId: 'tpd-demo-intranet',
+        userId: recipient.id,
+        organizationId: recipient.organizationId,
         title: `Nouvelle demande de démo (${created.reference})`,
         message: `${created.fullName} (${created.roleTitle}, ${created.organization}) souhaite découvrir « ${OFFER_LABELS[created.offer]} ».`,
         category: 'SYSTEME',
@@ -823,3 +836,10 @@ export function registerPublicShowcaseModule(app: Express, deps: RegisterPublicS
     },
   });
 }
+
+export function getPublicShowcaseCollections() {
+  return {
+    publicDemoRequests,
+  };
+}
+

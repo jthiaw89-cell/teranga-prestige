@@ -18,7 +18,6 @@ import {
 import { buildAuthHeaders, clearAllSpaceTokens, setSpaceToken } from '../lib/authHeaders';
 import { ProfileAvatar } from './ui/MediaAvatar';
 import type {
-  AccountDirectoryEntry,
   AttendanceEntry,
   AttendanceQrPortalResolvePayload,
   AuthSessionSummary,
@@ -76,7 +75,6 @@ export const QrAttendancePortalPage: React.FC<Props> = ({
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [switchAccountOpen, setSwitchAccountOpen] = useState(false);
-  const [directoryAccounts, setDirectoryAccounts] = useState<AccountDirectoryEntry[]>([]);
 
   // Clocking form state
   const [clockStatus, setClockStatus] = useState<'PRESENT' | 'RETARD' | 'TELETRAVAIL'>('PRESENT');
@@ -159,19 +157,6 @@ export const QrAttendancePortalPage: React.FC<Props> = ({
       setResolveData(null);
     }
   }, [tokenParam, resolveToken]);
-
-  useEffect(() => {
-    fetch('/api/auth/directory')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { accounts?: AccountDirectoryEntry[] } | null) => {
-        if (data?.accounts) {
-          setDirectoryAccounts(data.accounts);
-        }
-      })
-      .catch(() => {
-        // optional helper list
-      });
-  }, []);
 
   const applyScannedValue = useCallback(
     (rawVal: string) => {
@@ -258,21 +243,19 @@ export const QrAttendancePortalPage: React.FC<Props> = ({
 
   async function loginEmployee(opts: {
     space: AuthSpace;
-    demoUserId?: string;
-    email?: string;
-    password?: string;
+    email: string;
+    password: string;
   }) {
     setAuthError('');
     setAuthLoading(true);
     try {
       clearAllSpaceTokens();
-      const orgId = resolveData?.checkpoint?.organizationId || 'tpd-demo-intranet';
+      const orgId = resolveData?.checkpoint?.organizationId || '';
       const trySpace = async (targetSpace: AuthSpace) => {
         const endpoint = `/api/${targetSpace}/auth/login`;
-        const payload = opts.demoUserId
-          ? { demoUserId: opts.demoUserId }
-          : targetSpace === 'intranet'
-            ? { organizationId: orgId, email: opts.email, password: opts.password }
+        const payload =
+          targetSpace === 'intranet'
+            ? { organizationId: orgId || undefined, email: opts.email, password: opts.password }
             : { email: opts.email, password: opts.password };
 
         const res = await fetch(endpoint, {
@@ -286,7 +269,7 @@ export const QrAttendancePortalPage: React.FC<Props> = ({
 
       let activeSpace: AuthSpace = opts.space;
       let result = await trySpace(activeSpace);
-      if (!result.res.ok && !opts.demoUserId && activeSpace === 'intranet') {
+      if (!result.res.ok && activeSpace === 'intranet') {
         const accAttempt = await trySpace('accounting');
         if (accAttempt.res.ok) {
           result = accAttempt;
@@ -308,7 +291,7 @@ export const QrAttendancePortalPage: React.FC<Props> = ({
         email: u.email,
         role: u.role,
         organizationId: u.organizationId || orgId,
-        organizationName: u.organizationName || resolveData?.checkpoint?.organizationName || 'Teranga Prestige Digital',
+        organizationName: u.organizationName || resolveData?.checkpoint?.organizationName || 'Organisation',
         subtitle: u.title || u.jobTitle,
         avatarUrl: u.avatarUrl,
       };
@@ -386,16 +369,6 @@ export const QrAttendancePortalPage: React.FC<Props> = ({
       setClocking(false);
     }
   }
-
-  const companyDemoAccounts = directoryAccounts.filter((acc) => {
-    const cpOrg = resolveData?.checkpoint?.organizationId;
-    if (!cpOrg) return acc.space === 'intranet';
-    const normalizedAccOrg = acc.organizationId === 'tpd-demo-accounting' ? 'tpd-demo-intranet' : acc.organizationId;
-    return (
-      normalizedAccOrg === cpOrg &&
-      (acc.space === 'intranet' || (acc.space === 'accounting' && acc.role !== 'READ_ONLY'))
-    );
-  });
 
   const cp = resolveData?.checkpoint;
   const emp = resolveData?.employee;
@@ -677,42 +650,6 @@ export const QrAttendancePortalPage: React.FC<Props> = ({
                     {authLoading ? 'Connexion...' : 'Accéder au pointage'}
                   </button>
                 </form>
-
-                {companyDemoAccounts.length > 0 && (
-                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                    <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Accès rapide collaborateurs ({cp.organizationName}) :
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {companyDemoAccounts.map((acc) => (
-                        <button
-                          key={acc.userId}
-                          type="button"
-                          disabled={authLoading}
-                          onClick={() =>
-                            void loginEmployee({ space: acc.space, demoUserId: acc.userId })
-                          }
-                          className="text-left p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition flex items-center justify-between gap-2.5"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <ProfileAvatar src={acc.avatarUrl} name={acc.name} size="sm" />
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                                {acc.name}
-                              </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                {acc.subtitle}
-                              </div>
-                            </div>
-                          </div>
-                          <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
-                            Pointer →
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </section>
             )}
 

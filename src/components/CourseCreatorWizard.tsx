@@ -23,6 +23,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { readApiJson } from '../lib/apiBase';
 import { buildAuthHeaders } from '../lib/authHeaders';
 import courseCloudImg from '../assets/images/course_cloud_cyber_1794940322970.jpg';
 import courseFinanceImg from '../assets/images/course_syscohada_finance_1794940307275.jpg';
@@ -56,7 +57,7 @@ const PRICING_MODELS: { value: CoursePricingModel; label: string }[] = [
   { value: 'ONE_TIME', label: 'Paiement unique' },
   { value: 'B2B_LICENSE', label: 'Licence Entreprise B2B' },
   { value: 'SUBSCRIPTION', label: 'Abonnement mensuel' },
-  { value: 'FREE', label: 'Gratuit / Intra-entreprise' },
+  { value: 'FREE', label: 'Sur devis / Intra-entreprise' },
 ];
 
 const LEVELS: { value: CourseLevel; label: string }[] = [
@@ -365,12 +366,17 @@ export const CourseCreatorWizard: React.FC<Props> = ({
           audience: aiAudience.trim(),
         }),
       });
-      const data = (await res.json()) as {
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
         draft?: CourseWizardDraft & { coverKey?: string };
         error?: string;
-      };
-      if (!res.ok || !data.draft) {
-        setAiError(data.error || 'Génération IA impossible pour le moment.');
+      }>(res);
+      if (!res.ok || !data?.draft) {
+        setAiError(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Génération IA impossible pour le moment (HTTP ${rawStatus}).`),
+        );
         return;
       }
       const generated = data.draft;
@@ -424,12 +430,17 @@ export const CourseCreatorWizard: React.FC<Props> = ({
           instruction: aiRefineText.trim(),
         }),
       });
-      const data = (await res.json()) as {
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
         draft?: CourseWizardDraft & { coverKey?: string };
         error?: string;
-      };
-      if (!res.ok || !data.draft) {
-        setAiError(data.error || 'Affinage IA impossible.');
+      }>(res);
+      if (!res.ok || !data?.draft) {
+        setAiError(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Affinage IA impossible (HTTP ${rawStatus}).`),
+        );
         return;
       }
       const refined = data.draft;
@@ -701,43 +712,8 @@ export const CourseCreatorWizard: React.FC<Props> = ({
               </select>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-800 dark:text-gray-200 mb-1.5">
-                  Prix (FCFA) <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={draft.pricingModel === 'FREE' ? 0 : draft.priceFcfa}
-                  disabled={draft.pricingModel === 'FREE'}
-                  onChange={(e) => setDraft((p) => ({ ...p, priceFcfa: Number(e.target.value) }))}
-                  placeholder="45000"
-                  className="w-full px-4 py-2.5 text-sm font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-xl focus:outline-none focus:border-orange-500 disabled:opacity-50"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-800 dark:text-gray-200 mb-1.5">
-                  Prix promotionnel barré (FCFA){' '}
-                  <span className="font-normal text-gray-400">Optionnel</span>
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={draft.promoPriceFcfa ?? ''}
-                  onChange={(e) =>
-                    setDraft((p) => ({
-                      ...p,
-                      promoPriceFcfa: e.target.value ? Number(e.target.value) : undefined,
-                    }))
-                  }
-                  placeholder="Ex. 65000"
-                  className="w-full px-4 py-2.5 text-sm font-mono border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-xl focus:outline-none focus:border-orange-500"
-                />
-              </div>
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+              <span className="font-bold">Tarification publique : Sur devis</span> — Aucun prix fixe n’est affiché aux clients. Les tarifs sont chiffrés sur devis personnalisé après réception de la demande client.
             </div>
 
             <div>
@@ -1266,15 +1242,8 @@ export const CourseCreatorWizard: React.FC<Props> = ({
                       {totalLessons} leçons
                     </div>
                     <div className="text-right">
-                      {draft.promoPriceFcfa && draft.promoPriceFcfa > draft.priceFcfa && (
-                        <div className="text-[11px] font-mono line-through text-gray-400">
-                          {new Intl.NumberFormat('fr-FR').format(draft.promoPriceFcfa)} FCFA
-                        </div>
-                      )}
-                      <div className="text-sm font-bold font-mono text-orange-600 dark:text-orange-400">
-                        {draft.pricingModel === 'FREE'
-                          ? 'Gratuit'
-                          : `${new Intl.NumberFormat('fr-FR').format(draft.priceFcfa)} FCFA`}
+                      <div className="text-sm font-bold text-orange-600 dark:text-orange-400">
+                        Sur devis
                       </div>
                     </div>
                   </div>

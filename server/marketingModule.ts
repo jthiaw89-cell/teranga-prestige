@@ -59,403 +59,13 @@ interface StoredAudienceConfig {
   updatedAt: string;
 }
 
-const smartAudienceConfigs: StoredAudienceConfig[] = [
-  {
-    id: 'aud-devis-relance',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Devis B2B ouverts >= 500k FCFA',
-    sourceScope: 'OPEN_QUOTES',
-    matchMode: 'ALL',
-    rules: [
-      { id: 'r-1', field: 'MIN_AMOUNT_FCFA', operator: 'GTE', value: '500000' },
-      { id: 'r-2', field: 'WHATSAPP_OPTIN', operator: 'IS_TRUE', value: 'true' },
-    ],
-    preferredChannels: ['WHATSAPP', 'EMAIL', 'SMS'],
-    autoRefresh: true,
-    createdAt: '2026-11-10',
-    updatedAt: '2026-11-19',
-  },
-  {
-    id: 'aud-impayes',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Factures partielles & recouvrement',
-    sourceScope: 'UNPAID_INVOICES',
-    matchMode: 'ALL',
-    rules: [
-      { id: 'r-3', field: 'MIN_AMOUNT_FCFA', operator: 'GTE', value: '100000' },
-      { id: 'r-4', field: 'HAS_PHONE', operator: 'IS_TRUE', value: 'true' },
-    ],
-    preferredChannels: ['WHATSAPP', 'SMS', 'EMAIL'],
-    autoRefresh: true,
-    createdAt: '2026-11-11',
-    updatedAt: '2026-11-19',
-  },
-  {
-    id: 'aud-formation-leads',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Apprenants & demandes de formation',
-    sourceScope: 'TRAINING_REQUESTS',
-    matchMode: 'ALL',
-    rules: [{ id: 'r-5', field: 'HAS_EMAIL', operator: 'IS_TRUE', value: 'true' }],
-    preferredChannels: ['EMAIL', 'PUSH', 'WHATSAPP'],
-    autoRefresh: true,
-    createdAt: '2026-11-13',
-    updatedAt: '2026-11-19',
-  },
-  {
-    id: 'aud-prospects-all',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Décideurs Multi-sources & Événements',
-    sourceScope: 'MULTI_SOURCE',
-    matchMode: 'ANY',
-    rules: [
-      { id: 'r-6', field: 'WHATSAPP_OPTIN', operator: 'IS_TRUE', value: 'true' },
-      { id: 'r-7', field: 'PIPELINE_STAGE', operator: 'EQUALS', value: 'QUALIFIE' },
-    ],
-    preferredChannels: ['WHATSAPP', 'SMS', 'EMAIL', 'PUSH'],
-    autoRefresh: true,
-    createdAt: '2026-11-14',
-    updatedAt: '2026-11-19',
-  },
-];
+const smartAudienceConfigs: StoredAudienceConfig[] = [];
 
-const marketingCampaigns: MarketingCampaignRecord[] = [
-  {
-    id: 'mkt-camp-1',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Relance Devis Pro & Offre Q4 2026',
-    objective: 'RETARGETING_DEVIS',
-    audienceId: 'aud-devis-relance',
-    audienceName: 'Devis B2B ouverts >= 500k FCFA',
-    channels: ['WHATSAPP', 'EMAIL', 'SMS', 'PUSH'],
-    channelMessages: {
-      WHATSAPP: {
-        body: 'Bonjour {nom}, votre devis de {montant} FCFA reste prioritaire pour la cohorte Q4. Souhaitez-vous confirmer la date de démarrage ?',
-      },
-      EMAIL: {
-        subject: 'Suivi de votre proposition commerciale — {organisation}',
-        body: 'Bonjour {nom},\n\nNous revenons vers vous concernant votre dossier ({montant} FCFA). Nos équipes restent disponibles pour finaliser la planification.',
-        ctaLabel: 'Valider le devis',
-      },
-      SMS: {
-        body: '{organisation}: Votre devis ({montant} FCFA) est en attente de validation. Repondez OUI pour recevoir un appel.',
-      },
-      PUSH: {
-        title: 'Devis en attente de signature',
-        body: '{nom} — Rappel planification dossier ({montant} FCFA).',
-      },
-    },
-    status: 'ACTIVE',
-    targetCount: 3,
-    dispatchedCount: 6,
-    deliveredCount: 6,
-    openedOrClickedCount: 4,
-    convertedCount: 1,
-    revenueRecoveredFcfa: 1500000,
-    createdAt: '2026-11-14',
-    lastDispatchedAt: '2026-11-19 10:15',
-  },
-  {
-    id: 'mkt-camp-2',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Recouvrement Amiable Factures Partielles',
-    objective: 'RECOUVREMENT_FACTURE',
-    audienceId: 'aud-impayes',
-    audienceName: 'Factures partielles & recouvrement',
-    channels: ['WHATSAPP', 'SMS', 'EMAIL'],
-    channelMessages: {
-      WHATSAPP: {
-        body: 'Bonjour {nom}, un solde de {montant} FCFA reste ouvert sur votre compte {organisation}. Merci de nous transmettre votre avis de virement.',
-      },
-      EMAIL: {
-        subject: 'Relevé d’échéance — Solde {montant} FCFA',
-        body: 'Bonjour {nom},\n\nUn reliquat de {montant} FCFA demeure en attente de règlement sur votre dossier.',
-      },
-      SMS: {
-        body: '{organisation}: Rappel echeance solde {montant} FCFA. Merci pour votre retour.',
-      },
-    },
-    status: 'ACTIVE',
-    targetCount: 2,
-    dispatchedCount: 3,
-    deliveredCount: 3,
-    openedOrClickedCount: 2,
-    convertedCount: 1,
-    revenueRecoveredFcfa: 1450000,
-    createdAt: '2026-11-15',
-    lastDispatchedAt: '2026-11-18 15:40',
-  },
-  {
-    id: 'mkt-camp-3',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Activation Cohortes Gouvernance & Cloud',
-    objective: 'PROMOTION_FORMATION',
-    audienceId: 'aud-formation-leads',
-    audienceName: 'Apprenants & demandes de formation',
-    channels: ['EMAIL', 'PUSH', 'WHATSAPP'],
-    channelMessages: {
-      EMAIL: {
-        subject: 'Places limitées — Prochaines sessions certifiantes',
-        body: 'Bonjour {nom}, confirmez votre inscription à la session de décembre avec prise en charge 3FPT possible.',
-      },
-      PUSH: {
-        title: 'Nouvelle cohorte certifiante ouverte',
-        body: 'Finalisez votre dossier de formation avant la clôture des inscriptions.',
-      },
-      WHATSAPP: {
-        body: 'Bonjour {nom}, nos formateurs certifiés ouvrent 8 places supplémentaires pour la session de décembre.',
-      },
-    },
-    status: 'PLANIFIEE',
-    scheduledAt: '2026-11-24T09:00',
-    targetCount: 3,
-    dispatchedCount: 2,
-    deliveredCount: 2,
-    openedOrClickedCount: 1,
-    convertedCount: 0,
-    revenueRecoveredFcfa: 0,
-    createdAt: '2026-11-18',
-  },
-];
+const marketingCampaigns: MarketingCampaignRecord[] = [];
 
-const marketingAutomations: MarketingAutomationWorkflow[] = [
-  {
-    id: 'auto-devis-j2',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Séquence Retargeting Devis Sans Réponse',
-    triggerEvent: 'DEVIS_SANS_REPONSE',
-    triggerDelayDays: 2,
-    audienceId: 'aud-devis-relance',
-    audienceName: 'Devis B2B ouverts >= 500k FCFA',
-    status: 'ACTIVE',
-    steps: [
-      {
-        id: 'st-1',
-        stepOrder: 1,
-        delayDays: 2,
-        channel: 'WHATSAPP',
-        condition: 'ALWAYS',
-        messageTemplate:
-          'Bonjour {nom}, avez-vous pu consulter notre devis ({montant} FCFA) ? Notre équipe reste disponible pour ajuster le périmètre.',
-        sentCount: 4,
-      },
-      {
-        id: 'st-2',
-        stepOrder: 2,
-        delayDays: 5,
-        channel: 'EMAIL',
-        condition: 'IF_NO_REPLY',
-        subject: 'Récapitulatif & créneaux disponibles — {organisation}',
-        messageTemplate:
-          'Bonjour {nom}, nous vous proposons un point de 15 minutes pour valider votre proposition commerciale.',
-        sentCount: 2,
-      },
-      {
-        id: 'st-3',
-        stepOrder: 3,
-        delayDays: 10,
-        channel: 'SMS',
-        condition: 'IF_NO_REPLY',
-        messageTemplate:
-          '{organisation}: Dernier rappel avant expiration de la validite de votre devis ({montant} FCFA).',
-        sentCount: 1,
-      },
-    ],
-    enrolledCount: 4,
-    completedCount: 2,
-    conversionsCount: 1,
-    recoveredFcfa: 1500000,
-    lastTriggeredAt: '2026-11-19 09:00',
-    createdAt: '2026-11-10',
-  },
-  {
-    id: 'auto-facture-impayee',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Relance Automatique Factures Échues',
-    triggerEvent: 'FACTURE_IMPAYEE',
-    triggerDelayDays: 3,
-    audienceId: 'aud-impayes',
-    audienceName: 'Factures partielles & recouvrement',
-    status: 'ACTIVE',
-    steps: [
-      {
-        id: 'st-4',
-        stepOrder: 1,
-        delayDays: 3,
-        channel: 'EMAIL',
-        condition: 'ALWAYS',
-        subject: 'Rappel échéance facture — {organisation}',
-        messageTemplate:
-          'Bonjour {nom}, sauf erreur de notre part, un solde de {montant} FCFA demeure ouvert sur votre facture.',
-        sentCount: 3,
-      },
-      {
-        id: 'st-5',
-        stepOrder: 2,
-        delayDays: 7,
-        channel: 'WHATSAPP',
-        condition: 'IF_NO_PAYMENT',
-        messageTemplate:
-          'Bonjour {nom}, relance amiable concernant le règlement de {montant} FCFA. Merci de nous confirmer la date de virement.',
-        sentCount: 2,
-      },
-      {
-        id: 'st-6',
-        stepOrder: 3,
-        delayDays: 12,
-        channel: 'PUSH',
-        condition: 'IF_NO_PAYMENT',
-        messageTemplate: 'Relance recouvrement critique — {nom} ({montant} FCFA)',
-        sentCount: 1,
-      },
-    ],
-    enrolledCount: 3,
-    completedCount: 1,
-    conversionsCount: 1,
-    recoveredFcfa: 1450000,
-    lastTriggeredAt: '2026-11-18 16:30',
-    createdAt: '2026-11-12',
-  },
-  {
-    id: 'auto-formation-abandon',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    name: 'Retargeting Demandes de Formation en Attente',
-    triggerEvent: 'INSCRIPTION_FORMATION_INCOMPLETE',
-    triggerDelayDays: 1,
-    audienceId: 'aud-formation-leads',
-    audienceName: 'Apprenants & demandes de formation',
-    status: 'EN_PAUSE',
-    steps: [
-      {
-        id: 'st-7',
-        stepOrder: 1,
-        delayDays: 1,
-        channel: 'PUSH',
-        condition: 'ALWAYS',
-        messageTemplate: 'Dossier formation à finaliser — {nom}',
-        sentCount: 2,
-      },
-      {
-        id: 'st-8',
-        stepOrder: 2,
-        delayDays: 4,
-        channel: 'WHATSAPP',
-        condition: 'IF_NO_REPLY',
-        messageTemplate:
-          'Bonjour {nom}, souhaitez-vous que notre conseiller pédagogique vous aide à finaliser la convention de formation ?',
-        sentCount: 1,
-      },
-    ],
-    enrolledCount: 2,
-    completedCount: 0,
-    conversionsCount: 0,
-    recoveredFcfa: 0,
-    createdAt: '2026-11-16',
-  },
-];
+const marketingAutomations: MarketingAutomationWorkflow[] = [];
 
-const marketingDispatches: MarketingDispatchLog[] = [
-  {
-    id: 'disp-1',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    campaignId: 'mkt-camp-1',
-    campaignName: 'Relance Devis Pro & Offre Q4 2026',
-    recipientId: 'c-dir-2',
-    recipientName: 'CBAO Groupe Attijariwafa Bank',
-    recipientEmail: 'evenements@cbao.sn',
-    recipientPhone: '+221 78 410 33 21',
-    channel: 'WHATSAPP',
-    messageBody:
-      'Bonjour CBAO Groupe Attijariwafa Bank, votre devis de 3 776 000 FCFA reste prioritaire pour la cohorte Q4. Souhaitez-vous confirmer la date de démarrage ?',
-    status: 'OUVERT',
-    amountRelatedFcfa: 3776000,
-    createdAt: '2026-11-19 10:15',
-    updatedAt: '2026-11-19 11:02',
-  },
-  {
-    id: 'disp-2',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    campaignId: 'mkt-camp-1',
-    campaignName: 'Relance Devis Pro & Offre Q4 2026',
-    recipientId: 'c-dir-2',
-    recipientName: 'CBAO Groupe Attijariwafa Bank',
-    recipientEmail: 'evenements@cbao.sn',
-    recipientPhone: '+221 78 410 33 21',
-    channel: 'EMAIL',
-    subject: 'Suivi de votre proposition commerciale — Teranga Prestige Digital',
-    messageBody:
-      'Bonjour CBAO Groupe Attijariwafa Bank, nous revenons vers vous concernant votre dossier (3 776 000 FCFA).',
-    status: 'CLIQUE',
-    amountRelatedFcfa: 3776000,
-    createdAt: '2026-11-19 10:15',
-    updatedAt: '2026-11-19 11:45',
-  },
-  {
-    id: 'disp-3',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    campaignId: 'mkt-camp-2',
-    campaignName: 'Recouvrement Amiable Factures Partielles',
-    recipientId: 'c-dir-1',
-    recipientName: 'Sonatel Business SA',
-    recipientEmail: 'achats@sonatel.sn',
-    recipientPhone: '+221 77 839 10 00',
-    channel: 'WHATSAPP',
-    messageBody:
-      'Bonjour Sonatel Business SA, un solde de 1 450 000 FCFA reste ouvert sur votre compte Teranga Prestige Digital.',
-    status: 'CONVERTI',
-    amountRelatedFcfa: 1450000,
-    createdAt: '2026-11-18 15:40',
-    updatedAt: '2026-11-19 08:50',
-  },
-  {
-    id: 'disp-4',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    automationId: 'auto-facture-impayee',
-    automationName: 'Relance Automatique Factures Échues',
-    recipientId: 'c-dir-1',
-    recipientName: 'Sonatel Business SA',
-    recipientEmail: 'achats@sonatel.sn',
-    recipientPhone: '+221 77 839 10 00',
-    channel: 'SMS',
-    messageBody: 'Teranga Prestige Digital: Rappel echeance solde 1 450 000 FCFA. Merci pour votre retour.',
-    status: 'DELIVRE',
-    amountRelatedFcfa: 1450000,
-    createdAt: '2026-11-18 16:30',
-    updatedAt: '2026-11-18 16:31',
-  },
-  {
-    id: 'disp-5',
-    ownerUserId: 'int-u-1',
-    organizationId: 'tpd-demo-intranet',
-    automationId: 'auto-formation-abandon',
-    automationName: 'Retargeting Demandes de Formation en Attente',
-    recipientId: 'lrn-1',
-    recipientName: 'Awa Mbaye',
-    recipientEmail: 'apprenant@teranga-demo.sn',
-    recipientPhone: '+221 77 402 18 90',
-    channel: 'PUSH',
-    subject: 'Dossier formation à finaliser',
-    messageBody: 'Finalisez votre convention de formation pour confirmer votre place.',
-    status: 'OUVERT',
-    amountRelatedFcfa: 450000,
-    createdAt: '2026-11-17 14:20',
-    updatedAt: '2026-11-17 15:10',
-  },
-];
+const marketingDispatches: MarketingDispatchLog[] = [];
 
 function computeDocRemaining(doc: (typeof store.crmDocuments)[number]): number {
   const ttc = doc.lines.reduce((s, l) => s + l.quantity * l.unitPrice * (1 + l.vatRate / 100), 0);
@@ -620,8 +230,8 @@ function collectCandidatePool(actor: MarketingActor, sourceScope: MarketingAudie
         id: `ev-${ev.id}`,
         name: ev.client,
         organizationName: ev.client,
-        email: 'protocole@teranga-demo.sn',
-        phone: '+221 77 512 09 44',
+        email: '',
+        phone: '',
         sourceLabel: `Événement · ${ev.title}`,
         pipelineStage: ev.status,
         sector: 'Événementiel',
@@ -719,7 +329,7 @@ function isOwnedOrAdmin<T extends { organizationId: string; ownerUserId: string 
   item: T,
 ): boolean {
   if (actor.space === 'intranet' && (actor.role === 'OWNER' || actor.role === 'DIRECTION')) {
-    return item.organizationId === actor.organizationId || item.ownerUserId === 'int-u-1';
+    return item.organizationId === actor.organizationId || item.ownerUserId === actor.id;
   }
   return item.organizationId === actor.organizationId || item.ownerUserId === actor.id;
 }
@@ -1342,4 +952,14 @@ export function registerMarketingModule(app: Express, deps: RegisterMarketingDep
 export function getMarketingCampaignsList() {
   return marketingCampaigns;
 }
+
+export function getMarketingCollections() {
+  return {
+    smartAudienceConfigs,
+    marketingCampaigns,
+    marketingAutomations,
+    marketingDispatches,
+  };
+}
+
 

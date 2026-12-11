@@ -117,7 +117,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       durationHours: Math.min(4, Math.max(2, Math.round(prog.durationHours / 8))),
       subtitle: prog.instructor,
       location: MODALITY_LABELS[prog.modality || 'HYBRIDE'],
-      metaLabel: `${prog.enrolled}/${prog.maxSeats} places · ${formatFcfa(prog.feeFcfa)}`,
+      metaLabel: `${prog.enrolled}/${prog.maxSeats} places · Sur devis`,
       canDrag: canRescheduleTraining,
       rawProgram: prog,
     }));

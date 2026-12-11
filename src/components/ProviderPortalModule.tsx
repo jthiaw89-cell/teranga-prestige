@@ -20,6 +20,8 @@ import {
   LogOut,
   MapPin,
   MessageSquare,
+  MoreHorizontal,
+  Play,
   Plus,
   Printer,
   RefreshCw,
@@ -29,13 +31,17 @@ import {
   Trash2,
   TrendingUp,
   Users,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
+import { readApiJson } from '../lib/apiBase';
 import serviceTraiteurImg from '../assets/images/service_traiteur_gala_1794941483603.jpg';
 import serviceDjImg from '../assets/images/service_dj_sonorisation_1794941483737.jpg';
 import serviceDecorImg from '../assets/images/service_decor_scenographie_1794941483444.jpg';
 import type {
+  ProviderBudgetEnvelope,
+  ProviderBudgetExpense,
   ProviderIncludedService,
   ProviderOfferStatus,
   ProviderProfile,
@@ -58,7 +64,11 @@ import {
   ProviderChatPanel,
   type ProviderChatInitialTarget,
 } from './ProviderChatPanel';
+import { TriPartyChannelPanel } from './TriPartyChannelPanel';
+import { ProviderBudgetPanel } from './ProviderBudgetPanel';
+import { CommercialDocumentSheet } from './ui/CommercialDocumentSheet';
 import { CompanyLogo, CompactImageUploader } from './ui/MediaAvatar';
+import type { CommercialDocType, CommercialDocumentPdfInput } from '../lib/commercialDocumentPdf';
 
 const BUNDLED_COVER_MAP: Record<string, string> = {
   '/src/assets/images/service_traiteur_gala_1794941483603.jpg': serviceTraiteurImg,
@@ -71,26 +81,44 @@ function resolveCover(url?: string): string {
   return BUNDLED_COVER_MAP[url] || url;
 }
 
-const OFFER_STATUS_META: Record<ProviderOfferStatus, { label: string; className: string }> = {
+const OFFER_STATUS_META: Record<
+  ProviderOfferStatus,
+  { label: string; shortLabel: string; className: string; dotClass: string; textClass: string }
+> = {
   PUBLISHED: {
     label: 'Publiée sur Vitrine',
+    shortLabel: 'Publiée',
     className: 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300',
+    dotClass: 'bg-emerald-500',
+    textClass: 'text-emerald-700 dark:text-emerald-400',
   },
   PENDING_VALIDATION: {
     label: 'En attente de validation',
+    shortLabel: 'En validation',
     className: 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300',
+    dotClass: 'bg-blue-500',
+    textClass: 'text-blue-700 dark:text-blue-400',
   },
   DRAFT: {
     label: 'Brouillon',
+    shortLabel: 'Brouillon',
     className: 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
+    dotClass: 'bg-amber-500',
+    textClass: 'text-amber-700 dark:text-amber-400',
   },
   REJECTED: {
     label: 'À corriger / Refusée',
+    shortLabel: 'À corriger',
     className: 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300',
+    dotClass: 'bg-rose-500',
+    textClass: 'text-rose-700 dark:text-rose-400',
   },
   ARCHIVED: {
     label: 'Archivée',
+    shortLabel: 'Archivée',
     className: 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400',
+    dotClass: 'bg-gray-400',
+    textClass: 'text-gray-500 dark:text-gray-400',
   },
 };
 
@@ -119,6 +147,10 @@ const REQUEST_STAGE_META: Record<ProviderRequestStage, { label: string; classNam
     label: 'Commande confirmée',
     className: 'bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300',
   },
+  EN_COURS: {
+    label: 'Prestation en cours',
+    className: 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300',
+  },
   FACTURE_EMISE: {
     label: 'Facture émise',
     className: 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300',
@@ -134,7 +166,10 @@ const REQUEST_STAGE_META: Record<ProviderRequestStage, { label: string; classNam
 };
 
 function formatFcfa(n: number): string {
-  return `${new Intl.NumberFormat('fr-FR').format(n)} FCFA`;
+  const num = Math.round(Number(n) || 0);
+  const sign = num < 0 ? '-' : '';
+  const digits = String(Math.abs(num)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return `${sign}${digits} FCFA`;
 }
 
 export const ProviderPortalModule: React.FC = () => {
@@ -144,6 +179,9 @@ export const ProviderPortalModule: React.FC = () => {
   const [provider, setProvider] = useState<ProviderProfile | null>(null);
   const [offers, setOffers] = useState<ProviderServiceOffer[]>([]);
   const [requests, setRequests] = useState<ProviderServiceRequest[]>([]);
+  const [budgetEnvelopes, setBudgetEnvelopes] = useState<ProviderBudgetEnvelope[]>([]);
+  const [budgetExpenses, setBudgetExpenses] = useState<ProviderBudgetExpense[]>([]);
+  const [budgetRequestFilterId, setBudgetRequestFilterId] = useState<string | null>(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -152,10 +190,11 @@ export const ProviderPortalModule: React.FC = () => {
 
   // Dashboard tabs & filters
   const [activeTab, setActiveTab] = useState<
-    'offers' | 'requests' | 'missions' | 'wizard' | 'ai_copilot' | 'chat'
+    'offers' | 'requests' | 'missions' | 'budget' | 'wizard' | 'ai_copilot' | 'chat' | 'triparty'
   >('offers');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [chatTarget, setChatTarget] = useState<ProviderChatInitialTarget | null>(null);
+  const [triPartyModalChannelId, setTriPartyModalChannelId] = useState<string | null>(null);
   const [aiCopilotMode, setAiCopilotMode] = useState<ProviderAiCopilotMode>('quote');
   const [aiCopilotOfferId, setAiCopilotOfferId] = useState<string | undefined>(undefined);
   const [aiCopilotRequestId, setAiCopilotRequestId] = useState<string | undefined>(undefined);
@@ -171,7 +210,27 @@ export const ProviderPortalModule: React.FC = () => {
   const [savingOffer, setSavingOffer] = useState(false);
   const [previewOffer, setPreviewOffer] = useState<ProviderServiceOffer | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [actionErrorBanner, setActionErrorBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openActionMenuId) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-offer-action-menu]')) return;
+      setOpenActionMenuId(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenActionMenuId(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openActionMenuId]);
 
   // Quote modal & commercial document modal
   const [quoteDraftReq, setQuoteDraftReq] = useState<ProviderServiceRequest | null>(null);
@@ -183,6 +242,7 @@ export const ProviderPortalModule: React.FC = () => {
   const [quoteAiError, setQuoteAiError] = useState<string>('');
   const [documentPreviewReq, setDocumentPreviewReq] = useState<ProviderServiceRequest | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [showMediaPanel, setShowMediaPanel] = useState(false);
 
   const authHeaders = useMemo<Record<string, string>>(() => {
     const headers: Record<string, string> = {
@@ -205,10 +265,14 @@ export const ProviderPortalModule: React.FC = () => {
         provider: ProviderProfile;
         offers: ProviderServiceOffer[];
         requests: ProviderServiceRequest[];
+        budgetEnvelopes?: ProviderBudgetEnvelope[];
+        budgetExpenses?: ProviderBudgetExpense[];
       };
       setProvider(data.provider);
       setOffers(data.offers || []);
       setRequests(data.requests || []);
+      setBudgetEnvelopes(data.budgetEnvelopes || []);
+      setBudgetExpenses(data.budgetExpenses || []);
     }
     if (chatRes.ok) {
       const chatData = (await chatRes.json()) as { unreadTotal?: number };
@@ -219,7 +283,7 @@ export const ProviderPortalModule: React.FC = () => {
   const openOrganizerChat = useCallback((reqItem?: ProviderServiceRequest) => {
     if (reqItem) {
       setChatTarget({
-        targetUserId: reqItem.requesterUserId || 'int-u-2',
+        targetUserId: reqItem.requesterUserId || '',
         requestId: reqItem.id,
         offerId: reqItem.offerId,
         eventTitle: `${reqItem.eventType} — ${reqItem.clientCompany}`,
@@ -229,6 +293,11 @@ export const ProviderPortalModule: React.FC = () => {
       setChatTarget(null);
     }
     setActiveTab('chat');
+  }, []);
+
+  const openBudgetForRequest = useCallback((reqId?: string) => {
+    setBudgetRequestFilterId(reqId || null);
+    setActiveTab('budget');
   }, []);
 
   useEffect(() => {
@@ -251,7 +320,7 @@ export const ProviderPortalModule: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [provider, token, loadDashboard]);
 
-  async function handleLogin(demoQuickAccess: boolean) {
+  async function handleLogin() {
     setError('');
     setLoading(true);
     try {
@@ -259,7 +328,7 @@ export const ProviderPortalModule: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(demoQuickAccess ? { demoQuickAccess: true } : { email, password }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -287,6 +356,9 @@ export const ProviderPortalModule: React.FC = () => {
     setProvider(null);
     setOffers([]);
     setRequests([]);
+    setBudgetEnvelopes([]);
+    setBudgetExpenses([]);
+    setBudgetRequestFilterId(null);
   }
 
   async function handleUpdateProfileMedia(patch: {
@@ -428,6 +500,7 @@ export const ProviderPortalModule: React.FC = () => {
     customQuoteItems?: ProviderQuoteLineItem[],
     customSchedulePlan?: ProviderScheduleStep[],
   ) {
+    setActionErrorBanner(null);
     const res = await fetch(`/api/provider/requests/${requestId}/stage`, {
       method: 'PATCH',
       headers: authHeaders,
@@ -442,7 +515,7 @@ export const ProviderPortalModule: React.FC = () => {
     });
     const data = (await res.json()) as { request?: ProviderServiceRequest; error?: string };
     if (!res.ok || !data.request) {
-      setFeedbackBanner(data.error || 'Impossible de mettre à jour le dossier.');
+      setActionErrorBanner(data.error || 'Impossible de mettre à jour le dossier.');
       return;
     }
     const updatedReq = data.request;
@@ -537,18 +610,26 @@ export const ProviderPortalModule: React.FC = () => {
           extraInstructions: quoteAiInstruction,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setQuoteAiError(data.error || 'Impossible de formuler le devis avec l’IA.');
+      const { data, isHtmlOrInvalid, rawStatus } = await readApiJson<{
+        quote?: {
+          lineItems: ProviderQuoteLineItem[];
+          recommendedTotalFcfa: number;
+          paymentTerms: string;
+          logisticsConditions: string;
+          quoteNotes: string;
+        };
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.quote) {
+        setQuoteAiError(
+          data?.error ||
+            (isHtmlOrInvalid
+              ? `Service IA temporairement indisponible (HTTP ${rawStatus}).`
+              : `Impossible de formuler le devis avec l’IA (HTTP ${rawStatus}).`),
+        );
         return;
       }
-      const q = data.quote as {
-        lineItems: ProviderQuoteLineItem[];
-        recommendedTotalFcfa: number;
-        paymentTerms: string;
-        logisticsConditions: string;
-        quoteNotes: string;
-      };
+      const q = data.quote;
       setQuoteItems(q.lineItems);
       setQuoteAmount(q.recommendedTotalFcfa);
       setQuoteNotes(
@@ -696,7 +777,7 @@ export const ProviderPortalModule: React.FC = () => {
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="E-mail prestataire (ex. prestataire@teranga-demo.sn)"
+            placeholder="E-mail prestataire (ex. prestataire@entreprise.com)"
             className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
           />
           <input
@@ -709,22 +790,11 @@ export const ProviderPortalModule: React.FC = () => {
           <button
             type="button"
             disabled={loading}
-            onClick={() => void handleLogin(false)}
+            onClick={() => void handleLogin()}
             className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-gray-950 text-sm font-bold rounded-lg transition flex items-center justify-center gap-2"
           >
             <Lock className="w-4 h-4" />
             Accéder à mon espace prestataire
-          </button>
-        </div>
-
-        <div className="pt-4 border-t border-gray-100 dark:border-gray-800">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void handleLogin(true)}
-            className="w-full py-2.5 bg-amber-50 dark:bg-amber-900/30 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-sm font-semibold rounded-lg transition"
-          >
-            Accès Démonstration Prestataire (Serigne Ba — Teranex Connect)
           </button>
         </div>
       </div>
@@ -739,8 +809,10 @@ export const ProviderPortalModule: React.FC = () => {
     (r) =>
       r.stage === 'DEVIS_ENVOYE' ||
       r.stage === 'DEVIS_FINAL_CLIENT' ||
-      r.stage === 'COMMANDE_CONFIRMEE',
+      r.stage === 'COMMANDE_CONFIRMEE' ||
+      r.stage === 'EN_COURS',
   ).length;
+  const triPartyChannelsCount = requests.filter((r) => Boolean(r.triPartyChannelId)).length;
   const invoicedAndPaidTotal = requests
     .filter((r) => r.stage === 'FACTURE_EMISE' || r.stage === 'PAYEE')
     .reduce((sum, r) => sum + (r.providerTotalFcfa || r.amountFcfa), 0);
@@ -772,28 +844,28 @@ export const ProviderPortalModule: React.FC = () => {
   const upcomingMissions = requests.filter(
     (r) =>
       r.stage === 'COMMANDE_CONFIRMEE' ||
+      r.stage === 'EN_COURS' ||
       r.stage === 'FACTURE_EMISE' ||
       r.stage === 'DEVIS_ENVOYE' ||
       r.stage === 'DEVIS_FINAL_CLIENT',
   );
 
+  const isMissionsBudgetGroup = activeTab === 'missions' || activeTab === 'budget';
+  const isMessagesGroup = activeTab === 'chat' || activeTab === 'triparty';
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Provider Header */}
-      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 flex flex-col gap-4 shadow-sm no-print">
+      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-5 flex flex-col gap-4 shadow-xs no-print">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
+          <div className="flex items-center gap-3.5 min-w-0">
             <CompanyLogo src={provider.companyLogoUrl} name={provider.companyName} size="lg" />
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                  Bienvenue, {provider.name}
-                </h2>
-                <span className="text-xs text-gray-500 dark:text-gray-400">· {provider.city}</span>
-              </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                {provider.companyName} — {provider.roleTitle} ·{' '}
-                <span className="font-mono">{provider.email}</span>
+            <div className="min-w-0">
+              <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100 truncate">
+                Espace Prestataire — {provider.name}
+              </h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
+                {provider.companyName} · {provider.roleTitle} · {provider.city}
               </p>
             </div>
           </div>
@@ -801,33 +873,40 @@ export const ProviderPortalModule: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setShowMediaPanel((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200 whitespace-nowrap"
+            >
+              {showMediaPanel ? 'Masquer identité' : 'Logo & Photo'}
+            </button>
+            <button
+              type="button"
               onClick={() => void loadDashboard(token)}
-              title="Actualiser en temps réel"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-300"
+              title="Actualiser"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200 whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Temps réel
+              Actualiser
             </button>
             <button
               type="button"
               onClick={openCreateAiWizard}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-xs font-bold shadow-sm transition whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 text-xs font-semibold transition whitespace-nowrap"
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              <SlidersHorizontal className="w-3.5 h-3.5 text-amber-600" />
               Créer avec l’IA
             </button>
             <button
               type="button"
               onClick={openCreateWizard}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold shadow-sm transition whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-gray-950 text-xs font-bold shadow-xs transition whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
-              Créer une prestation
+              Nouvelle prestation
             </button>
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-900/20 hover:bg-rose-100 border border-rose-200 dark:border-rose-800"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-900/20 hover:bg-rose-100 border border-rose-200 dark:border-rose-800 whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
               Déconnexion
@@ -835,29 +914,47 @@ export const ProviderPortalModule: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex flex-wrap items-center gap-6">
-          <CompactImageUploader
-            label="Photo de profil"
-            variant="avatar"
-            name={provider.name}
-            currentUrl={provider.avatarUrl}
-            uploading={uploadingMedia}
-            onUpload={(dataUrl) => handleUpdateProfileMedia({ avatarUrl: dataUrl })}
-            onRemove={() => handleUpdateProfileMedia({ avatarUrl: null })}
-            onError={(msg) => setFeedbackBanner(msg)}
-          />
-          <CompactImageUploader
-            label="Logo entreprise"
-            variant="logo"
-            name={provider.companyName}
-            currentUrl={provider.companyLogoUrl}
-            uploading={uploadingMedia}
-            onUpload={(dataUrl) => handleUpdateProfileMedia({ companyLogoUrl: dataUrl })}
-            onRemove={() => handleUpdateProfileMedia({ companyLogoUrl: null })}
-            onError={(msg) => setFeedbackBanner(msg)}
-          />
-        </div>
+        {showMediaPanel && (
+          <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex flex-wrap items-center gap-6">
+            <CompactImageUploader
+              label="Photo de profil"
+              variant="avatar"
+              name={provider.name}
+              currentUrl={provider.avatarUrl}
+              uploading={uploadingMedia}
+              onUpload={(dataUrl) => handleUpdateProfileMedia({ avatarUrl: dataUrl })}
+              onRemove={() => handleUpdateProfileMedia({ avatarUrl: null })}
+              onError={(msg) => setFeedbackBanner(msg)}
+            />
+            <CompactImageUploader
+              label="Logo entreprise"
+              variant="logo"
+              name={provider.companyName}
+              currentUrl={provider.companyLogoUrl}
+              uploading={uploadingMedia}
+              onUpload={(dataUrl) => handleUpdateProfileMedia({ companyLogoUrl: dataUrl })}
+              onRemove={() => handleUpdateProfileMedia({ companyLogoUrl: null })}
+              onError={(msg) => setFeedbackBanner(msg)}
+            />
+          </div>
+        )}
       </div>
+
+      {actionErrorBanner && (
+        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2 text-xs font-semibold text-rose-800 dark:text-rose-200">
+            <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            {actionErrorBanner}
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionErrorBanner(null)}
+            className="text-xs font-semibold text-rose-700 dark:text-rose-300 hover:underline"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
 
       {feedbackBanner && (
         <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-3 no-print">
@@ -875,174 +972,249 @@ export const ProviderPortalModule: React.FC = () => {
         </div>
       )}
 
-      {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 no-print">
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
-              <Briefcase className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-            </div>
-            <TrendingUp className="h-4 w-4 text-green-500" />
+      {/* Clean 4-Metric Summary Strip */}
+      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 overflow-hidden no-print">
+        <button
+          type="button"
+          onClick={() => setActiveTab('offers')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Mes prestations</span>
+            <Briefcase className="h-4 w-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Mes prestations</h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
             {offers.length}
           </p>
-          <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1">
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {publishedOffers} publiées au catalogue
           </p>
-        </div>
+        </button>
 
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-              <ClipboardList className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-            </div>
-            <span className="text-xs tabular-nums font-semibold text-blue-600">
-              {requests.length} total
-            </span>
+        <button
+          type="button"
+          onClick={() => setActiveTab('requests')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Demandes à traiter</span>
+            <ClipboardList className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Demandes à traiter</h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
             {activeRequestsCount}
           </p>
-        </div>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
+            Sur {requests.length} demande(s) reçue(s)
+          </p>
+        </button>
 
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-              <FileCheck2 className="h-5 w-5 text-purple-600 dark:text-purple-400" />
-            </div>
-            <TrendingUp className="h-4 w-4 text-green-500" />
+        <button
+          type="button"
+          onClick={() => setActiveTab('requests')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Devis &amp; Commandes</span>
+            <FileCheck2 className="h-4 w-4 text-purple-600 dark:text-purple-400" />
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">
-            Devis & Commandes
-          </h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
             {quotesAndOrdersCount}
           </p>
-          <p className="text-xs text-purple-600 dark:text-purple-400 mt-1">
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 tabular-nums">
             Pipeline : {formatFcfa(pipelineTotal)}
           </p>
-        </div>
+        </button>
 
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg">
-              <CreditCard className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-            </div>
-            <span className="text-xs font-semibold text-emerald-600">FCFA</span>
+        <button
+          type="button"
+          onClick={() => setActiveTab('missions')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Factures &amp; Revenus</span>
+            <CreditCard className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Factures & Revenus</h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
-            {new Intl.NumberFormat('fr-FR').format(invoicedAndPaidTotal)}
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5 whitespace-nowrap">
+            {formatFcfa(invoicedAndPaidTotal).replace(' FCFA', '')}
           </p>
-        </div>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            FCFA · {upcomingMissions.length} mission(s) active(s)
+          </p>
+        </button>
       </div>
 
-      {/* Sub-navigation tabs matching Teranex Connect flow */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 dark:border-gray-800 pb-3 no-print">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('offers')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'offers'
-                ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            Mes événements & prestations ({offers.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('requests')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'requests'
-                ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            Demandes, Devis, Commandes & Factures ({requests.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('missions')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'missions'
-                ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            Missions à venir & Revenus ({upcomingMissions.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('wizard')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'wizard'
-                ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            {editingOffer ? `Éditer : ${editingOffer.title}` : '+ Créer une offre (4 étapes)'}
-          </button>
-          <button
-            type="button"
-            onClick={() => openAiCopilot('quote')}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'ai_copilot'
-                ? 'bg-amber-400 text-gray-950 font-bold border border-amber-500 shadow-sm'
-                : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/40'
-            }`}
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Assistant IA Devis & Planning
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('chat')}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'chat'
-                ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950 font-bold border border-gray-900 dark:border-amber-400 shadow-sm'
-                : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            Messagerie organisateurs
-            {chatUnreadCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-gray-950 font-mono tabular-nums text-[10px] font-bold">
-                {chatUnreadCount}
-              </span>
-            )}
-          </button>
-        </div>
-
-        {activeTab === 'offers' && (
-          <div className="flex items-center gap-1 p-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+      {/* Simplified 5-Tab Navigation + Contextual Sub-switchers */}
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-3 space-y-2.5 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setViewLayout('table')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
-                viewLayout === 'table'
-                  ? 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-                  : 'text-gray-500'
+              onClick={() => setActiveTab('offers')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                activeTab === 'offers' || activeTab === 'wizard'
+                  ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
               }`}
             >
-              <List className="w-3.5 h-3.5" />
-              Tableau
+              {editingOffer
+                ? `Édition : ${editingOffer.title}`
+                : activeTab === 'wizard'
+                ? 'Studio création d’offre'
+                : `Prestations (${offers.length})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('requests')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                activeTab === 'requests'
+                  ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              <span>Demandes &amp; Devis ({requests.length})</span>
+              {activeRequestsCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full font-mono tabular-nums text-[10px] font-bold ${
+                    activeTab === 'requests'
+                      ? 'bg-amber-400 dark:bg-gray-950 text-gray-950 dark:text-amber-300'
+                      : 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {activeRequestsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isMissionsBudgetGroup) setActiveTab('missions');
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                isMissionsBudgetGroup
+                  ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Missions &amp; Budget ({upcomingMissions.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isMessagesGroup) setActiveTab('chat');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                isMessagesGroup
+                  ? 'bg-gray-900 dark:bg-amber-400 text-white dark:text-gray-950'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Messages &amp; Tripartites</span>
+              {chatUnreadCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-gray-950 font-mono tabular-nums text-[10px] font-bold">
+                  {chatUnreadCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openAiCopilot('quote')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                activeTab === 'ai_copilot'
+                  ? 'bg-amber-400 text-gray-950 font-bold'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600" />
+              Assistant Devis IA
+            </button>
+          </div>
+
+          {activeTab === 'offers' && (
+            <div className="flex items-center gap-1 p-1 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
+              <button
+                type="button"
+                onClick={() => setViewLayout('table')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                  viewLayout === 'table'
+                    ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-xs'
+                    : 'text-gray-500'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                Tableau
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewLayout('cards')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                  viewLayout === 'cards'
+                    ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-xs'
+                    : 'text-gray-500'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Cartes
+              </button>
+            </div>
+          )}
+        </div>
+
+        {isMissionsBudgetGroup && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('missions')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'missions'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Missions à venir &amp; Revenus ({upcomingMissions.length})
             </button>
             <button
               type="button"
-              onClick={() => setViewLayout('cards')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
-                viewLayout === 'cards'
-                  ? 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-                  : 'text-gray-500'
+              onClick={() => setActiveTab('budget')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 ${
+                activeTab === 'budget'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
               }`}
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              Cartes
+              <Wallet className="w-3.5 h-3.5" />
+              Suivi budgétaire &amp; Achats ({budgetExpenses.length})
+            </button>
+          </div>
+        )}
+
+        {isMessagesGroup && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'chat'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Messagerie organisateurs{chatUnreadCount > 0 ? ` (${chatUnreadCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('triparty')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'triparty'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Canaux tripartites ({triPartyChannelsCount})
             </button>
           </div>
         )}
@@ -1051,24 +1223,24 @@ export const ProviderPortalModule: React.FC = () => {
       {/* TAB 1: MES PRESTATIONS (CATALOGUE + TOUTES ACTIONS) */}
       {activeTab === 'offers' && (
         <div className="space-y-4 no-print">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[220px] max-w-md">
-              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-2.5">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Rechercher une prestation, zone..."
-                className="w-full pl-9 pr-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 rounded-lg"
+                className="w-full h-9 pl-9 pr-3 text-xs border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 text-gray-900 dark:text-gray-100 placeholder:text-gray-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400 transition-colors"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
                 aria-label="Filtrer par catégorie"
-                className="px-3 py-1.5 text-xs font-semibold border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 rounded-lg"
+                className="h-9 px-3 text-xs font-semibold border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-700 dark:text-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400"
               >
                 <option value="ALL">Toutes catégories</option>
                 {PROVIDER_CATEGORIES.map((cat) => (
@@ -1082,7 +1254,7 @@ export const ProviderPortalModule: React.FC = () => {
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as ProviderOfferStatus | 'ALL')}
                 aria-label="Filtrer par statut"
-                className="px-3 py-1.5 text-xs font-semibold border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 rounded-lg"
+                className="h-9 px-3 text-xs font-semibold border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-700 dark:text-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400"
               >
                 <option value="ALL">Tous statuts</option>
                 <option value="PUBLISHED">Publiées sur Vitrine</option>
@@ -1091,6 +1263,20 @@ export const ProviderPortalModule: React.FC = () => {
                 <option value="REJECTED">À corriger</option>
                 <option value="ARCHIVED">Archivées</option>
               </select>
+
+              {(searchQuery || categoryFilter !== 'ALL' || statusFilter !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setCategoryFilter('ALL');
+                    setStatusFilter('ALL');
+                  }}
+                  className="h-9 px-2.5 text-xs font-medium text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 whitespace-nowrap"
+                >
+                  Réinitialiser
+                </button>
+              )}
             </div>
           </div>
 
@@ -1110,177 +1296,236 @@ export const ProviderPortalModule: React.FC = () => {
               </button>
             </div>
           ) : viewLayout === 'table' ? (
-            <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl overflow-hidden shadow-sm">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-gray-50 dark:bg-gray-800/60 border-b border-gray-200 dark:border-gray-800 text-left text-xs uppercase text-gray-500 dark:text-gray-400">
+            <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl shadow-xs overflow-hidden">
+              <div
+                className={`overflow-x-auto ${
+                  openActionMenuId && filteredOffers.length <= 2 ? 'pb-44' : ''
+                }`}
+              >
+                <table className="w-full text-sm border-collapse">
+                  <thead className="bg-gray-50/90 dark:bg-gray-800/60 border-b border-gray-200 dark:border-gray-800 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                     <tr>
-                      <th className="py-3 px-4">Prestation & Catégorie</th>
-                      <th className="py-3 px-4">Zone & Capacité</th>
-                      <th className="py-3 px-4">Tarif de départ</th>
-                      <th className="py-3 px-4">Demandes</th>
-                      <th className="py-3 px-4">Statut</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
+                      <th className="py-3 px-3.5">Prestation &amp; Catégorie</th>
+                      <th className="py-3 px-3">Zone &amp; Capacité</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Tarification</th>
+                      <th className="py-3 px-2.5 text-center whitespace-nowrap">Demandes</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Statut</th>
+                      <th className="py-3 px-3.5 text-right whitespace-nowrap">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                    {filteredOffers.map((offer) => {
+                    {filteredOffers.map((offer, offerIdx) => {
                       const st = OFFER_STATUS_META[offer.status];
+                      const servicesCount = offer.includedServices.length;
+                      const isMenuOpen = openActionMenuId === offer.id;
+                      const openUpward =
+                        filteredOffers.length > 1 && offerIdx >= filteredOffers.length - 1;
                       return (
                         <tr
                           key={offer.id}
-                          className="hover:bg-gray-50/70 dark:hover:bg-gray-800/30 transition-colors"
+                          className="hover:bg-gray-50/75 dark:hover:bg-gray-800/30 transition-colors"
                         >
-                          <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-3">
+                          <td className="py-3.5 px-3.5 align-middle">
+                            <div className="flex items-center gap-2.5">
                               <img
                                 src={resolveCover(offer.images[0])}
                                 alt={offer.title}
                                 referrerPolicy="no-referrer"
-                                className="w-14 h-10 rounded-lg object-cover border border-gray-200 dark:border-gray-700 shrink-0"
+                                className="w-12 h-9 rounded-lg object-cover border border-gray-200 dark:border-gray-700 shrink-0"
                               />
                               <div className="min-w-0">
-                                <div className="font-semibold text-gray-900 dark:text-gray-100 truncate max-w-xs">
+                                <div
+                                  title={offer.title}
+                                  className="font-semibold text-[13px] leading-snug text-gray-900 dark:text-gray-100 truncate max-w-[180px] xl:max-w-[230px]"
+                                >
                                   {offer.title}
                                 </div>
-                                <div className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-                                  {offer.category} · {offer.includedServices.length} services inclus
+                                <div className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 truncate max-w-[180px] xl:max-w-[230px]">
+                                  {offer.category} · {servicesCount} service{servicesCount > 1 ? 's' : ''} inclus
                                 </div>
                               </div>
                             </div>
                           </td>
 
-                          <td className="py-3.5 px-4 text-xs text-gray-600 dark:text-gray-300">
-                            <div className="inline-flex items-center gap-1">
+                          <td className="py-3.5 px-3 text-xs text-gray-600 dark:text-gray-300 align-middle">
+                            <div className="flex items-center gap-1.5">
                               <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                              <span className="truncate max-w-[160px]">{offer.locationZone}</span>
+                              <span
+                                title={offer.locationZone}
+                                className="truncate max-w-[125px] xl:max-w-[155px]"
+                              >
+                                {offer.locationZone}
+                              </span>
                             </div>
-                            <div className="text-[11px] font-mono text-gray-400 mt-0.5">
-                              Capacité : {offer.capacityGuests} pers.
+                            <div className="text-[11px] font-mono tabular-nums text-gray-400 dark:text-gray-500 mt-0.5 pl-5 whitespace-nowrap">
+                              Cap. {offer.capacityGuests} pers.
                             </div>
                           </td>
 
-                          <td className="py-3.5 px-4 font-mono text-xs font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                            À partir de {formatFcfa(offer.priceFcfa)}
-                            {offer.referencePriceFcfa && offer.referencePriceFcfa > offer.priceFcfa && (
-                              <div className="text-[10px] font-normal line-through text-gray-400">
-                                {formatFcfa(offer.referencePriceFcfa)}
-                              </div>
-                            )}
+                          <td className="py-3.5 px-3 text-xs font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap align-middle">
+                            Sur devis
                           </td>
 
-                          <td className="py-3.5 px-4 font-mono text-xs text-gray-700 dark:text-gray-300">
+                          <td className="py-3.5 px-2.5 text-center font-mono tabular-nums text-xs font-semibold text-gray-800 dark:text-gray-200 whitespace-nowrap align-middle">
                             {offer.requestsCount}
                           </td>
 
-                          <td className="py-3.5 px-4">
-                            <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${st.className}`}>
-                              {st.label}
+                          <td className="py-3.5 px-3 align-middle whitespace-nowrap">
+                            <span
+                              title={st.label}
+                              className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${st.textClass}`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${st.dotClass}`} />
+                              {st.shortLabel}
                             </span>
                             {offer.status === 'REJECTED' && offer.rejectionReason && (
-                              <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 max-w-[180px]">
+                              <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 max-w-[160px] whitespace-normal leading-tight">
                                 {offer.rejectionReason}
                               </div>
                             )}
                           </td>
 
-                          <td className="py-3.5 px-4">
+                          <td className="py-3.5 px-3.5 align-middle">
                             {confirmDeleteId === offer.id ? (
-                              <div className="flex items-center justify-end gap-1.5">
+                              <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                                 <span className="text-[11px] text-rose-600 font-semibold">Supprimer ?</span>
                                 <button
                                   type="button"
                                   onClick={() => void handleDeleteOffer(offer.id)}
-                                  className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold"
+                                  className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold"
                                 >
                                   Oui
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(null)}
-                                  className="px-2 py-1 rounded border border-gray-300 dark:border-gray-700 text-[11px]"
+                                  className="px-2.5 py-1 rounded-md border border-gray-300 dark:border-gray-700 text-[11px] font-medium text-gray-700 dark:text-gray-300"
                                 >
                                   Non
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => openAiCopilot('describe', { offerId: offer.id })}
                                   title="Améliorer la description avec l’IA"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 text-xs font-semibold text-amber-800 dark:text-amber-300"
+                                  className="h-8 inline-flex items-center gap-1 px-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 text-xs font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap shrink-0 transition-colors"
                                 >
-                                  <FileText className="w-3.5 h-3.5" />
-                                  Description IA
+                                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                                  IA
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => openEditWizard(offer)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200"
+                                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-gray-700 dark:text-gray-200 whitespace-nowrap shrink-0 transition-colors"
                                 >
-                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <Edit3 className="w-3.5 h-3.5 shrink-0" />
                                   Modifier
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setPreviewOffer(offer)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-semibold text-blue-700 dark:text-blue-300"
+                                  title="Aperçu de la prestation"
+                                  aria-label="Aperçu de la prestation"
+                                  className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-blue-50/70 dark:hover:bg-blue-950/30 hover:border-blue-200 dark:hover:border-blue-800 text-blue-700 dark:text-blue-300 shrink-0 transition-colors"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
-                                  Aperçu
                                 </button>
-                                {offer.status === 'PUBLISHED' ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleChangeOfferStatus(offer, 'DRAFT')}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-900/20 text-xs font-semibold"
-                                  >
-                                    <Globe className="w-3.5 h-3.5" />
-                                    Retirer (brouillon)
-                                  </button>
-                                ) : offer.status === 'PENDING_VALIDATION' ? (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 bg-blue-50/50 dark:bg-blue-900/20 text-xs font-semibold">
-                                    Validation organisateur…
-                                  </span>
-                                ) : (
+
+                                <div className="relative" data-offer-action-menu>
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      void handleChangeOfferStatus(offer, 'PENDING_VALIDATION')
+                                      setOpenActionMenuId((prev) => (prev === offer.id ? null : offer.id))
                                     }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-900/20 text-xs font-semibold"
+                                    aria-label="Plus d'actions"
+                                    aria-expanded={isMenuOpen}
+                                    title="Statut et actions"
+                                    className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300 shrink-0 transition-colors"
                                   >
-                                    <Globe className="w-3.5 h-3.5" />
-                                    Soumettre pour validation
+                                    <MoreHorizontal className="w-4 h-4" />
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDuplicateOffer(offer)}
-                                  title="Dupliquer"
-                                  className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
-                                >
-                                  <Copy className="w-3.5 h-3.5" />
-                                </button>
-                                {offer.status !== 'ARCHIVED' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleChangeOfferStatus(offer, 'ARCHIVED')}
-                                    title="Archiver"
-                                    className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
-                                  >
-                                    <Archive className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(offer.id)}
-                                  title="Supprimer"
-                                  className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+
+                                  {isMenuOpen && (
+                                    <div
+                                      className={`absolute right-0 z-30 w-56 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg py-1.5 text-left ${
+                                        openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                                      }`}
+                                    >
+                                      {offer.status === 'PUBLISHED' ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenActionMenuId(null);
+                                            void handleChangeOfferStatus(offer, 'DRAFT');
+                                          }}
+                                          className="w-full px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50/70 dark:hover:bg-amber-950/30 flex items-center gap-2"
+                                        >
+                                          <Globe className="w-3.5 h-3.5 shrink-0" />
+                                          Retirer (passer en brouillon)
+                                        </button>
+                                      ) : offer.status === 'PENDING_VALIDATION' ? (
+                                        <div className="px-3 py-2 text-[11px] text-blue-700 dark:text-blue-300 bg-blue-50/50 dark:bg-blue-950/20 flex items-center gap-2">
+                                          <Globe className="w-3.5 h-3.5 shrink-0" />
+                                          Validation organisateur en cours
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenActionMenuId(null);
+                                            void handleChangeOfferStatus(offer, 'PENDING_VALIDATION');
+                                          }}
+                                          className="w-full px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 flex items-center gap-2"
+                                        >
+                                          <Globe className="w-3.5 h-3.5 shrink-0" />
+                                          Soumettre pour validation
+                                        </button>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenActionMenuId(null);
+                                          void handleDuplicateOffer(offer);
+                                        }}
+                                        className="w-full px-3 py-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center gap-2"
+                                      >
+                                        <Copy className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                                        Dupliquer la prestation
+                                      </button>
+
+                                      {offer.status !== 'ARCHIVED' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenActionMenuId(null);
+                                            void handleChangeOfferStatus(offer, 'ARCHIVED');
+                                          }}
+                                          className="w-full px-3 py-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center gap-2"
+                                        >
+                                          <Archive className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                                          Archiver
+                                        </button>
+                                      )}
+
+                                      <div className="my-1 border-t border-gray-100 dark:border-gray-800" />
+
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenActionMenuId(null);
+                                          setConfirmDeleteId(offer.id);
+                                        }}
+                                        className="w-full px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                        Supprimer
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
                             )}
                           </td>
@@ -1295,6 +1540,7 @@ export const ProviderPortalModule: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
               {filteredOffers.map((offer) => {
                 const st = OFFER_STATUS_META[offer.status];
+                const servicesCount = offer.includedServices.length;
                 return (
                   <div
                     key={offer.id}
@@ -1319,13 +1565,13 @@ export const ProviderPortalModule: React.FC = () => {
                           <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
                             {offer.category}
                           </span>
-                          <span className="font-mono text-xs font-bold text-orange-600 dark:text-orange-400">
-                            À partir de {formatFcfa(offer.priceFcfa)}
+                          <span className="text-xs font-bold text-orange-600 dark:text-orange-400">
+                            Sur devis
                           </span>
                         </div>
                         <h4 className="font-bold text-gray-900 dark:text-gray-100">{offer.title}</h4>
-                        <div className="text-[11px] font-mono text-gray-500 dark:text-gray-400">
-                          {offer.locationZone} · {offer.capacityGuests} pers. · {offer.includedServices.length} services
+                        <div className="text-[11px] font-mono tabular-nums text-gray-500 dark:text-gray-400">
+                          {offer.locationZone} · {offer.capacityGuests} pers. · {servicesCount} service{servicesCount > 1 ? 's' : ''}
                         </div>
                       </div>
                       <div className="pt-3 border-t border-gray-100 dark:border-gray-800 flex flex-wrap gap-1.5">
@@ -1395,6 +1641,7 @@ export const ProviderPortalModule: React.FC = () => {
                   { id: 'DEVIS_ENVOYE', label: 'Devis transmis' },
                   { id: 'DEVIS_FINAL_CLIENT', label: 'Devis finals clients' },
                   { id: 'COMMANDE_CONFIRMEE', label: 'Commandes' },
+                  { id: 'EN_COURS', label: 'En cours' },
                   { id: 'FACTURE_EMISE', label: 'Factures' },
                   { id: 'PAYEE', label: 'Payées' },
                 ] as const
@@ -1427,6 +1674,10 @@ export const ProviderPortalModule: React.FC = () => {
           <div className="space-y-3">
             {filteredRequests.map((reqItem) => {
               const stageMeta = REQUEST_STAGE_META[reqItem.stage];
+              const isDepositPaid =
+                Boolean(reqItem.depositPaidAt) ||
+                ((reqItem.depositRequiredFcfa || 0) > 0 &&
+                  (reqItem.depositPaidFcfa || 0) >= (reqItem.depositRequiredFcfa || 0));
               return (
                 <div
                   key={reqItem.id}
@@ -1482,6 +1733,38 @@ export const ProviderPortalModule: React.FC = () => {
                       <p className="text-xs text-gray-600 dark:text-gray-300 pt-1">
                         Prestation demandée : <span className="font-semibold">{reqItem.offerTitle}</span> — {reqItem.notes}
                       </p>
+                      {(isDepositPaid ||
+                        (reqItem.depositRequiredFcfa || 0) > 0 ||
+                        reqItem.stage === 'DEVIS_FINAL_CLIENT' ||
+                        reqItem.stage === 'COMMANDE_CONFIRMEE' ||
+                        reqItem.stage === 'EN_COURS') && (
+                        <div className="pt-1 flex flex-wrap items-center gap-2">
+                          {isDepositPaid ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                              <CheckCircle2 className="w-3 h-3" />
+                              Acompte 50% réglé ✓ (
+                              {formatFcfa(
+                                reqItem.depositPaidFcfa || reqItem.depositRequiredFcfa || 0,
+                              )}
+                              )
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                              <Lock className="w-3 h-3" />
+                              Acompte 50% client en attente (
+                              {formatFcfa(
+                                reqItem.depositRequiredFcfa ||
+                                  Math.round(
+                                    (reqItem.finalClientTotalFcfa ||
+                                      reqItem.providerTotalFcfa ||
+                                      reqItem.amountFcfa) * 0.5,
+                                  ),
+                              )}{' '}
+                              requis avant démarrage)
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="text-right shrink-0">
@@ -1552,6 +1835,31 @@ export const ProviderPortalModule: React.FC = () => {
                       {reqItem.stage === 'COMMANDE_CONFIRMEE' && (
                         <button
                           type="button"
+                          disabled={!isDepositPaid}
+                          title={
+                            isDepositPaid
+                              ? 'Démarrer la prestation'
+                              : "L'acompte client de 50% doit être réglé avant le démarrage"
+                          }
+                          onClick={() => void handleAdvanceRequestStage(reqItem.id, 'EN_COURS')}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                            isDepositPaid
+                              ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                              : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 border border-gray-200 dark:border-gray-700 cursor-not-allowed'
+                          }`}
+                        >
+                          {isDepositPaid ? (
+                            <Play className="w-3.5 h-3.5" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5" />
+                          )}
+                          Démarrer la prestation
+                        </button>
+                      )}
+
+                      {(reqItem.stage === 'COMMANDE_CONFIRMEE' || reqItem.stage === 'EN_COURS') && (
+                        <button
+                          type="button"
                           onClick={() => void handleAdvanceRequestStage(reqItem.id, 'FACTURE_EMISE')}
                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold"
                         >
@@ -1571,6 +1879,17 @@ export const ProviderPortalModule: React.FC = () => {
                         </button>
                       )}
 
+                      {reqItem.triPartyChannelId && (
+                        <button
+                          type="button"
+                          onClick={() => setTriPartyModalChannelId(reqItem.triPartyChannelId || null)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 text-xs font-semibold"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          Canal tripartite ✓
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => openAiCopilot('schedule', { requestId: reqItem.id })}
@@ -1580,6 +1899,14 @@ export const ProviderPortalModule: React.FC = () => {
                         {reqItem.schedulePlan?.length
                           ? `Planning IA (${reqItem.schedulePlan.length})`
                           : 'Planning IA'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openBudgetForRequest(reqItem.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100 text-amber-800 dark:text-amber-300 text-xs font-semibold"
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        Suivi budget
                       </button>
                       <button
                         type="button"
@@ -1646,6 +1973,14 @@ export const ProviderPortalModule: React.FC = () => {
                       >
                         <Calendar className="w-3.5 h-3.5" />
                         {m.schedulePlan?.length ? `${m.schedulePlan.length} phases` : 'Planning IA'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openBudgetForRequest(m.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 text-amber-800 dark:text-amber-300 text-xs font-semibold"
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        Budget
                       </button>
                       <button
                         type="button"
@@ -1779,6 +2114,39 @@ export const ProviderPortalModule: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 7: CANAUX TRIPARTITES (CLIENT · RESPONSABLE · PRESTATAIRE) */}
+      {activeTab === 'triparty' && (
+        <div className="no-print">
+          <TriPartyChannelPanel authSpace="provider" />
+        </div>
+      )}
+
+      {/* TAB 8: SUIVI BUDGÉTAIRE, ACHATS & DÉPENSES EN TEMPS RÉEL */}
+      {activeTab === 'budget' && (
+        <ProviderBudgetPanel
+          authHeaders={authHeaders}
+          requests={requests}
+          envelopes={budgetEnvelopes}
+          expenses={budgetExpenses}
+          initialRequestFilterId={budgetRequestFilterId}
+          onClearInitialFilter={() => setBudgetRequestFilterId(null)}
+          onBudgetUpdated={(envs, exps) => {
+            setBudgetEnvelopes(envs);
+            setBudgetExpenses(exps);
+          }}
+          onRefreshDashboard={() => loadDashboard(token)}
+          onNotify={(msg, isErr) => {
+            if (isErr) {
+              setActionErrorBanner(msg);
+              setFeedbackBanner(null);
+            } else {
+              setFeedbackBanner(msg);
+              setActionErrorBanner(null);
+            }
+          }}
+        />
+      )}
+
       {/* Modal Aperçu d'une prestation */}
       {previewOffer && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
@@ -1803,8 +2171,8 @@ export const ProviderPortalModule: React.FC = () => {
                 <span className="px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-xs font-semibold">
                   {previewOffer.category}
                 </span>
-                <span className="font-mono text-base font-bold text-orange-600 dark:text-orange-400">
-                  À partir de {formatFcfa(previewOffer.priceFcfa)}
+                <span className="text-base font-bold text-orange-600 dark:text-orange-400">
+                  Sur devis
                 </span>
               </div>
               <h3 className="text-xl font-bold text-gray-900 dark:text-gray-100">
@@ -2102,138 +2470,93 @@ export const ProviderPortalModule: React.FC = () => {
         </div>
       )}
 
-      {/* Printable Document Modal (Devis / Commande / Facture) */}
-      {documentPreviewReq && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="max-w-2xl w-full max-h-[90vh] overflow-y-auto bg-white text-gray-900 rounded-2xl border border-gray-200 p-8 shadow-2xl space-y-6">
-            <div className="flex items-center justify-between no-print">
-              <span className="text-xs font-mono font-semibold text-gray-500">
-                Pièce Commerciale Prestataire
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  Imprimer / PDF
-                </button>
+      {/* Printable Document Modal (Devis / Commande / Facture — Modèle officiel TERANGA PRESTIGE) */}
+      {documentPreviewReq && (() => {
+        const docType: CommercialDocType = documentPreviewReq.invoiceNumber
+          ? 'FACTURE'
+          : documentPreviewReq.orderNumber
+          ? 'BON DE COMMANDE'
+          : 'DEVIS';
+        const docNumber =
+          documentPreviewReq.invoiceNumber ||
+          documentPreviewReq.orderNumber ||
+          documentPreviewReq.quoteNumber ||
+          documentPreviewReq.requestReference ||
+          documentPreviewReq.id;
+        const providerLines =
+          documentPreviewReq.quoteItems && documentPreviewReq.quoteItems.length > 0
+            ? documentPreviewReq.quoteItems.map((line) => ({
+                label: line.label,
+                details: line.details,
+                quantity: line.quantity,
+                unitPriceHt: line.unitPriceFcfa,
+                totalHt: line.totalFcfa,
+              }))
+            : [
+                {
+                  label: documentPreviewReq.offerTitle,
+                  details: documentPreviewReq.eventType,
+                  quantity: 1,
+                  unitPriceHt: documentPreviewReq.providerTotalFcfa || documentPreviewReq.amountFcfa,
+                  totalHt: documentPreviewReq.providerTotalFcfa || documentPreviewReq.amountFcfa,
+                },
+              ];
+        const totalHt = providerLines.reduce((s, l) => s + l.totalHt, 0);
+        const providerDoc: CommercialDocumentPdfInput = {
+          docType,
+          docNumber,
+          date: documentPreviewReq.eventDate || documentPreviewReq.createdAt || new Date().toISOString().slice(0, 10),
+          dueLabel: docType === 'DEVIS' ? 'Validité :' : 'Échéance :',
+          dueDateOrValidity: docType === 'DEVIS' ? '15 jours' : 'À réception',
+          reference: documentPreviewReq.requestReference,
+          subject: `${documentPreviewReq.offerTitle} · Prestataire : ${provider.companyName} (${provider.name})`,
+          client: {
+            name: documentPreviewReq.clientName,
+            company: documentPreviewReq.clientCompany,
+            address: documentPreviewReq.clientEmail,
+            city: documentPreviewReq.eventLocation || 'Sénégal',
+            email: documentPreviewReq.clientEmail,
+          },
+          lines: providerLines,
+          totals: {
+            ht: totalHt,
+            tva: 0,
+            ttc: totalHt,
+            vatRatePercent: 0,
+          },
+          paymentTerms: 'Acompte 50 % avant démarrage · Solde à réception.',
+          notes: documentPreviewReq.notes,
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+            <div className="max-w-3xl w-full max-h-[92vh] overflow-y-auto bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 rounded-2xl border border-gray-200 dark:border-gray-800 p-5 sm:p-6 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between no-print">
+                <span className="text-xs font-mono font-semibold text-gray-500">
+                  Pièce Commerciale — {docType} {docNumber}
+                </span>
                 <button
                   type="button"
                   onClick={() => setDocumentPreviewReq(null)}
-                  className="p-1.5 rounded-lg border border-gray-200 text-gray-500 hover:text-gray-900"
+                  className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
+              <CommercialDocumentSheet document={providerDoc} />
             </div>
-
-            <div className="flex flex-wrap justify-between gap-4 border-b border-gray-200 pb-4">
-              <div className="flex items-center gap-3">
-                <CompanyLogo src={provider.companyLogoUrl} name={provider.companyName} size="lg" />
-                <div>
-                  <div className="text-lg font-bold">{provider.companyName}</div>
-                  <div className="text-xs text-gray-500">
-                    Prestataire : {provider.name} · {provider.city}
-                  </div>
-                  <div className="text-xs font-mono text-gray-500">{provider.email}</div>
-                </div>
-              </div>
-              <div className="text-right">
-                <div className="text-sm font-bold uppercase text-orange-600">
-                  {documentPreviewReq.invoiceNumber
-                    ? 'FACTURE PRESTATION'
-                    : documentPreviewReq.orderNumber
-                    ? 'BON DE COMMANDE CONFIRMÉ'
-                    : 'DEVIS ÉVÉNEMENTIEL'}
-                </div>
-                <div className="font-mono text-xs font-bold mt-1">
-                  {documentPreviewReq.invoiceNumber ||
-                    documentPreviewReq.orderNumber ||
-                    documentPreviewReq.quoteNumber}
-                </div>
-                <div className="text-xs text-gray-500 mt-0.5">
-                  Événement du {documentPreviewReq.eventDate}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4 text-xs">
-              <div>
-                <div className="font-semibold text-gray-500 uppercase">Client</div>
-                <div className="font-bold text-sm mt-0.5">{documentPreviewReq.clientCompany}</div>
-                <div>{documentPreviewReq.clientName}</div>
-                <div className="font-mono text-gray-500">{documentPreviewReq.clientEmail}</div>
-              </div>
-              <div className="text-right">
-                <div className="font-semibold text-gray-500 uppercase">Lieu & Capacité</div>
-                <div className="font-semibold mt-0.5">{documentPreviewReq.eventLocation}</div>
-                <div>{documentPreviewReq.guestCount} participants</div>
-              </div>
-            </div>
-
-            <div className="border border-gray-200 rounded-xl overflow-hidden">
-              <table className="w-full text-xs">
-                <thead className="bg-gray-50 border-b border-gray-200 text-left">
-                  <tr>
-                    <th className="py-2.5 px-4">Désignation de la prestation</th>
-                    {documentPreviewReq.quoteItems?.length ? (
-                      <>
-                        <th className="py-2.5 px-2 text-center">Qté</th>
-                        <th className="py-2.5 px-3 text-right">PU</th>
-                      </>
-                    ) : null}
-                    <th className="py-2.5 px-4 text-right">Montant HT / Net</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {documentPreviewReq.quoteItems && documentPreviewReq.quoteItems.length > 0 ? (
-                    documentPreviewReq.quoteItems.map((line) => (
-                      <tr key={line.id}>
-                        <td className="py-2.5 px-4">
-                          <div className="font-bold">{line.label}</div>
-                          {line.details && <div className="text-gray-500 mt-0.5">{line.details}</div>}
-                        </td>
-                        <td className="py-2.5 px-2 text-center font-mono">{line.quantity}</td>
-                        <td className="py-2.5 px-3 text-right font-mono">
-                          {formatFcfa(line.unitPriceFcfa)}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold">
-                          {formatFcfa(line.totalFcfa)}
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td className="py-3 px-4">
-                        <div className="font-bold">{documentPreviewReq.offerTitle}</div>
-                        <div className="text-gray-500 mt-0.5">
-                          {documentPreviewReq.eventType} — {documentPreviewReq.notes}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold">
-                        {formatFcfa(documentPreviewReq.amountFcfa)}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {documentPreviewReq.notes && (
-              <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 text-xs text-gray-600">
-                <span className="font-semibold text-gray-800">Conditions & précisions : </span>
-                {documentPreviewReq.notes}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between pt-2 border-t border-gray-200 text-sm font-bold">
-              <span>Net Prestataire (FCFA)</span>
-              <span className="font-display font-bold tabular-nums text-lg text-orange-600">
-                {formatFcfa(documentPreviewReq.providerTotalFcfa || documentPreviewReq.amountFcfa)}
-              </span>
-            </div>
+          </div>
+        );
+      })()}
+      {/* Tri-Party Channel Modal */}
+      {triPartyModalChannelId && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
+          <div className="max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <TriPartyChannelPanel
+              authSpace="provider"
+              initialChannelId={triPartyModalChannelId}
+              onCloseModal={() => setTriPartyModalChannelId(null)}
+            />
           </div>
         </div>
       )}

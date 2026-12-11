@@ -9,8 +9,11 @@ import {
   GripVertical,
   Kanban,
   List,
+  Lock,
   MapPin,
   MessageSquare,
+  Paperclip,
+  Play,
   Plus,
   Search,
   Send,
@@ -21,9 +24,13 @@ import {
 } from 'lucide-react';
 import { resolveApiUrl } from '../lib/apiBase';
 import { buildAuthHeaders, getSpaceToken } from '../lib/authHeaders';
+import { DIRECT_CHAT_FILE_ACCEPT, readChatFilesFromInput } from '../lib/chatAttachments';
+import { MessageAttachmentList, PendingChatAttachments } from './ui/ChatAttachments';
 import { ProfileAvatar } from './ui/MediaAvatar';
+import { TriPartyChannelPanel } from './TriPartyChannelPanel';
 import type {
   AuthSpace,
+  ChatFileAttachment,
   CourseOrganizationSession,
   InstructorCourse,
   TrainingModality,
@@ -192,6 +199,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
 
   // Selected request detail panel
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [triPartyModalChannelId, setTriPartyModalChannelId] = useState<string | null>(null);
   const [quoteDraft, setQuoteDraft] = useState<number>(0);
   const [quoteItemsDraft, setQuoteItemsDraft] = useState<TrainingQuoteLineItem[]>([]);
   const [assignInstructorId, setAssignInstructorId] = useState<string>('');
@@ -199,6 +207,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
   const [sessionDateDraft, setSessionDateDraft] = useState<string>('');
   const [sessionLocationDraft, setSessionLocationDraft] = useState<string>('');
   const [messageDraft, setMessageDraft] = useState<string>('');
+  const [pendingMsgFiles, setPendingMsgFiles] = useState<ChatFileAttachment[]>([]);
   const [submittingAction, setSubmittingAction] = useState<boolean>(false);
   const [draggedRequestId, setDraggedRequestId] = useState<string | null>(null);
   const [dropTargetStage, setDropTargetStage] = useState<TrainingRequestStage | null>(null);
@@ -601,16 +610,31 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
     }
   }
 
+  async function handleRequestFilePick(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files;
+    e.target.value = '';
+    const { files, error } = await readChatFilesFromInput(picked, pendingMsgFiles.length);
+    if (error) onNotify?.(error);
+    if (files.length > 0) {
+      setPendingMsgFiles((prev) => [...prev, ...files]);
+    }
+  }
+
   async function handleSendMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedRequest || !messageDraft.trim()) return;
+    if (!selectedRequest || (!messageDraft.trim() && pendingMsgFiles.length === 0)) return;
     const text = messageDraft.trim();
+    const attachmentsToSend = pendingMsgFiles;
     setMessageDraft('');
+    setPendingMsgFiles([]);
     const res = await fetch(`/api/training-requests/${selectedRequest.id}/messages`, {
       method: 'POST',
       headers: buildAuthHeaders(actorSpace, true),
       credentials: 'include',
-      body: JSON.stringify({ content: text }),
+      body: JSON.stringify({
+        content: text,
+        attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+      }),
     });
     if (res.ok) {
       const data = (await res.json()) as { request: TrainingRequestRecord };
@@ -619,6 +643,8 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
           r.id === data.request.id ? { ...data.request, canManage: selectedRequest.canManage } : r,
         ),
       );
+    } else {
+      setPendingMsgFiles(attachmentsToSend);
     }
   }
 
@@ -1113,7 +1139,7 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
 
         {/* Side Detail & Real-Time Collaboration Drawer */}
         {selectedRequest && (
-          <div className="xl:col-span-5 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 shadow-sm space-y-5 sticky top-4">
+          <div className="xl:col-span-5 border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 shadow-sm space-y-5 sticky top-20 lg:top-24">
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1294,6 +1320,54 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                   )}
                 </div>
               )}
+
+              {(Boolean(selectedRequest.depositPaidAt) ||
+                ((selectedRequest.depositRequiredFcfa || 0) > 0 &&
+                  (selectedRequest.depositPaidFcfa || 0) >=
+                    (selectedRequest.depositRequiredFcfa || 0)) ||
+                (selectedRequest.depositRequiredFcfa || 0) > 0 ||
+                selectedRequest.finalClientTotalFcfa !== undefined) && (() => {
+                const isSelectedDepositPaid =
+                  Boolean(selectedRequest.depositPaidAt) ||
+                  ((selectedRequest.depositRequiredFcfa || 0) > 0 &&
+                    (selectedRequest.depositPaidFcfa || 0) >=
+                      (selectedRequest.depositRequiredFcfa || 0));
+                return (
+                  <div
+                    className={`p-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      isSelectedDepositPaid
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      {isSelectedDepositPaid ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      )}
+                      {isSelectedDepositPaid
+                        ? 'Acompte 50% réglé ✓ — Démarrage autorisé'
+                        : 'Acompte obligatoire de 50% en attente client avant démarrage'}
+                    </span>
+                    <span className="font-mono tabular-nums font-bold">
+                      {formatFcfa(
+                        isSelectedDepositPaid
+                          ? selectedRequest.depositPaidFcfa ||
+                              selectedRequest.depositRequiredFcfa ||
+                              0
+                          : selectedRequest.depositRequiredFcfa ||
+                              Math.round(
+                                (selectedRequest.finalClientTotalFcfa ||
+                                  selectedRequest.quotedAmountFcfa ||
+                                  selectedRequest.budgetEstimatedFcfa ||
+                                  0) * 0.5,
+                              ),
+                      )}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {/* Quote & Session scheduling inputs for authorized managers/trainers */}
               {selectedRequest.canManage && (
@@ -1586,16 +1660,51 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                         </button>
                       )}
 
-                    {selectedRequest.stage === 'VALIDEE_PLANIFIEE' && isTrainerOrAdmin && (
-                      <button
-                        type="button"
-                        disabled={submittingAction}
-                        onClick={() => void handleTransitionStage(selectedRequest, 'EN_COURS')}
-                        className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                      >
-                        Démarrer la formation
-                      </button>
-                    )}
+                    {selectedRequest.stage === 'VALIDEE_PLANIFIEE' && isTrainerOrAdmin && (() => {
+                      const isSelectedDepositPaid =
+                        Boolean(selectedRequest.depositPaidAt) ||
+                        ((selectedRequest.depositRequiredFcfa || 0) > 0 &&
+                          (selectedRequest.depositPaidFcfa || 0) >=
+                            (selectedRequest.depositRequiredFcfa || 0));
+                      return (
+                        <button
+                          type="button"
+                          disabled={submittingAction || !isSelectedDepositPaid}
+                          title={
+                            isSelectedDepositPaid
+                              ? 'Démarrer la formation'
+                              : "L'acompte client de 50% doit être réglé avant le démarrage"
+                          }
+                          onClick={() => void handleTransitionStage(selectedRequest, 'EN_COURS')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                            isSelectedDepositPaid
+                              ? 'bg-orange-600 hover:bg-orange-700 text-white'
+                              : 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 border border-gray-200 dark:border-gray-700 cursor-not-allowed'
+                          }`}
+                        >
+                          {isSelectedDepositPaid ? (
+                            <Play className="w-3.5 h-3.5" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5" />
+                          )}
+                          Démarrer la formation
+                        </button>
+                      );
+                    })()}
+
+                    {selectedRequest.triPartyChannelId &&
+                      (actorSpace === 'intranet' || actorSpace === 'instructor') && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTriPartyModalChannelId(selectedRequest.triPartyChannelId || null)
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          Canal tripartite ✓
+                        </button>
+                      )}
 
                     {selectedRequest.stage === 'EN_COURS' && isTrainerOrAdmin && (
                       <button
@@ -1654,28 +1763,48 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                           {formatShortTimestamp(m.createdAt)}
                         </span>
                       </div>
-                      <p className="text-gray-700 dark:text-gray-300">{m.content}</p>
+                      {m.content && <p className="text-gray-700 dark:text-gray-300">{m.content}</p>}
+                      <MessageAttachmentList attachments={m.attachments} />
                     </div>
                   ))
                 )}
               </div>
 
-              <form onSubmit={handleSendMessage} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={messageDraft}
-                  onChange={(e) => setMessageDraft(e.target.value)}
-                  placeholder="Écrire un message instantané..."
-                  className="flex-1 px-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+              <form onSubmit={handleSendMessage} className="space-y-2">
+                <PendingChatAttachments
+                  attachments={pendingMsgFiles}
+                  onRemove={(id) => setPendingMsgFiles((prev) => prev.filter((f) => f.id !== id))}
                 />
-                <button
-                  type="submit"
-                  disabled={!messageDraft.trim()}
-                  className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Envoyer
-                </button>
+                <div className="flex items-center gap-2">
+                  <label
+                    title="Joindre un fichier (PDF, Excel, PowerPoint, Word, PNG, JPG, TXT…)"
+                    className="cursor-pointer p-2 rounded-lg border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300 shrink-0"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" />
+                    <input
+                      type="file"
+                      multiple
+                      accept={DIRECT_CHAT_FILE_ACCEPT}
+                      onChange={(e) => void handleRequestFilePick(e)}
+                      className="hidden"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={messageDraft}
+                    onChange={(e) => setMessageDraft(e.target.value)}
+                    placeholder="Écrire un message instantané..."
+                    className="flex-1 px-3 py-2 text-xs border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!messageDraft.trim() && pendingMsgFiles.length === 0}
+                    className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Envoyer
+                  </button>
+                </div>
               </form>
             </div>
 
@@ -1929,6 +2058,19 @@ export const TrainingRequestsRealtimePanel: React.FC<Props> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Tri-Party Channel Modal */}
+      {triPartyModalChannelId && (actorSpace === 'intranet' || actorSpace === 'instructor') && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <TriPartyChannelPanel
+              authSpace={actorSpace}
+              initialChannelId={triPartyModalChannelId}
+              onCloseModal={() => setTriPartyModalChannelId(null)}
+            />
           </div>
         </div>
       )}

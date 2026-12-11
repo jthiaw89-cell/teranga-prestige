@@ -1,6 +1,7 @@
 import type { Express, Request, Response } from 'express';
 import type {
   AuthSpace,
+  ClientPortalAccessDispatch,
   InstructorCourse,
   TrainingAnnualPlanItem,
   TrainingAttendeeCheckInStatus,
@@ -16,9 +17,25 @@ import type {
   TrainingSessionAttendee,
 } from '../src/types.js';
 import type { pushPlatformNotification } from './cahierModules.js';
-import { store } from './db.js';
-import { registerModulePersistence } from './persistence.js';
+import type {
+  ClientConfirmationMessageInput,
+  ProvisionClientAccessInput,
+  RecordDossierDepositInput,
+} from './clientPortalModule.js';
+import { store, type ServerDocumentPayment } from './db.js';
+import { registerModulePersistence, scheduleServerSave } from './persistence.js';
 import { getCahierCollections } from './cahierModules.js';
+import {
+  buildDepositPaymentLink,
+  dispatchConfirmationEmail,
+  ensureDepositPaymentToken,
+  resolvePublicOrigin,
+} from './emailDispatcher.js';
+import {
+  closeOrArchiveTriPartyChannelsForDossier,
+  computeTrainingDepositState,
+  findTriPartyChannelForDossier,
+} from './triPartyChannelModule.js';
 
 export interface TrainingManagerActor {
   id: string;
@@ -47,195 +64,227 @@ export interface RegisterTrainingManagerPortalDeps {
     request: TrainingRequestRecord;
   }) => void;
   syncTrainingCommission?: (reqItem: TrainingRequestRecord) => void;
+  onClientQuoteSent?: (
+    input: Omit<ProvisionClientAccessInput, 'sourceType'>,
+  ) => ClientPortalAccessDispatch | null;
+  onRecordClientDeposit?: (
+    input: Omit<RecordDossierDepositInput, 'sourceKind'>,
+  ) => { payment?: ServerDocumentPayment; error?: string; statusCode?: number };
+  onClientConfirmationSent?: (
+    input: Omit<ClientConfirmationMessageInput, 'sourceType'>,
+  ) => void;
+  onClientOrderUpdated?: (clientEmail?: string, clientCompany?: string, eventType?: string) => void;
 }
 
 interface SessionDetailsRecord {
   courseId: string;
   organizationId: string;
   maxSeatsOverride?: number;
+  lifecycleStatus?: 'PLANIFIEE' | 'EN_COURS' | 'CLOTUREE' | 'ARCHIVEE';
+  closedAt?: string;
+  closedByName?: string;
+  closureNotes?: string;
+  archivedAt?: string;
+  archivedByName?: string;
   attendees: TrainingSessionAttendee[];
 }
 
-const sessionDetailsList: SessionDetailsRecord[] = [
-  {
-    courseId: 'ic-1',
-    organizationId: 'tpd-demo-intranet',
-    maxSeatsOverride: 25,
-    attendees: [
-      {
-        id: 'att-101',
-        name: 'Awa Diagne',
-        department: 'Transformation Digitale',
-        email: 'apprenant@teranga-demo.sn',
-        status: 'ATTESTE',
-        signedAt: '2026-11-18T09:05:00Z',
-        certificateCode: 'ATT-TRN-2026-0141',
-        issuedAt: '2026-11-18T17:30:00Z',
-      },
-      {
-        id: 'att-102',
-        name: 'Khadim Ndiaye',
-        department: 'Contrôle & Finance',
-        email: 'k.ndiaye@senelec.sn',
-        status: 'PRESENT',
-        signedAt: '2026-11-18T09:12:00Z',
-      },
-      {
-        id: 'att-103',
-        name: 'Marième Fall',
-        department: 'Systèmes d’Information',
-        email: 'm.fall@teranga-demo.sn',
-        status: 'INSCRIT',
-      },
-    ],
-  },
-  {
-    courseId: 'ic-2',
-    organizationId: 'tpd-demo-intranet',
-    maxSeatsOverride: 30,
-    attendees: [
-      {
-        id: 'att-201',
-        name: 'Amadou Konté',
-        department: 'Direction Financière',
-        email: 'comptabilite@teranga-demo.sn',
-        status: 'ATTESTE',
-        signedAt: '2026-11-14T08:50:00Z',
-        certificateCode: 'ATT-TRN-2026-0118',
-        issuedAt: '2026-11-15T16:45:00Z',
-      },
-      {
-        id: 'att-202',
-        name: 'Seynabou Diop',
-        department: 'Audit Interne',
-        email: 's.diop@teranga-demo.sn',
-        status: 'INSCRIT',
-      },
-    ],
-  },
-  {
-    courseId: 'ic-3',
-    organizationId: 'tpd-demo-intranet',
-    maxSeatsOverride: 24,
-    attendees: [
-      {
-        id: 'att-301',
-        name: 'Moussa Ndiaye',
-        department: 'Opérations & Protocole',
-        email: 'employe@teranga-demo.sn',
-        status: 'PRESENT',
-        signedAt: '2026-11-19T09:15:00Z',
-      },
-    ],
-  },
-];
+const sessionDetailsList: SessionDetailsRecord[] = [];
 
-const annualPlanItems: TrainingAnnualPlanItem[] = [
-  {
-    id: 'plan-1',
-    axis: 'Souveraineté Cloud & Cybersécurité',
-    title: 'Certification Architecture Cloud Souveraine & PRA (2 cohortes)',
-    department: 'DSI & Infrastructure',
-    modality: 'HYBRIDE',
-    targetQuarter: 'T4 2026',
-    targetLearners: 20,
-    estimatedFcfa: 2800000,
-    status: 'EN_COURS',
-  },
-  {
-    id: 'plan-2',
-    axis: 'Conformité Financière UEMOA',
-    title: 'Maîtrise SYSCOHADA Révisé & Clôture Multi-Devises',
-    department: 'Direction Administrative & Financière',
-    modality: 'PRESENTIEL',
-    targetQuarter: 'T4 2026',
-    targetLearners: 15,
-    estimatedFcfa: 1950000,
-    status: 'REALISE',
-  },
-  {
-    id: 'plan-3',
-    axis: 'Excellence Opérationnelle & Protocole',
-    title: 'Gestion Événementielle Institutionnelle & Accueil Teranga VIP',
-    department: 'Pôle Événementiel & Relations Publiques',
-    modality: 'PRESENTIEL',
-    targetQuarter: 'T1 2027',
-    targetLearners: 18,
-    estimatedFcfa: 1650000,
-    status: 'PLANIFIE',
-  },
-  {
-    id: 'plan-4',
-    axis: 'Passation des Marchés & DAGE',
-    title: 'Procédures dématérialisées de passation et contrôle interne',
-    department: 'Achats & Juridique',
-    modality: 'HYBRIDE',
-    targetQuarter: 'T1 2027',
-    targetLearners: 22,
-    estimatedFcfa: 2400000,
-    status: 'PLANIFIE',
-  },
-];
+const annualPlanItems: TrainingAnnualPlanItem[] = [];
 
-const habilitationsList: TrainingHabilitationRecord[] = [
-  {
-    id: 'hab-1',
-    employeeName: 'Awa Diagne',
-    department: 'Transformation Digitale',
-    certificationName: 'Architecte Cloud Souverain & CDP',
-    issuedDate: '2026-11-18',
-    expiryDate: '2028-11-18',
-    status: 'VALIDE',
-  },
-  {
-    id: 'hab-2',
-    employeeName: 'Amadou Konté',
-    department: 'Direction Financière',
-    certificationName: 'Audit & Clôture SYSCOHADA Révisé',
-    issuedDate: '2025-12-05',
-    expiryDate: '2026-12-05',
-    status: 'A_RENOUVELER',
-  },
-  {
-    id: 'hab-3',
-    employeeName: 'Moussa Ndiaye',
-    department: 'Opérations & Sécurité',
-    certificationName: 'Habilitation Protocole & Gestion Foules VIP',
-    issuedDate: '2024-11-01',
-    expiryDate: '2026-11-01',
-    status: 'EXPIRE',
-  },
-];
+const habilitationsList: TrainingHabilitationRecord[] = [];
 
-const trainingBudgetLines: TrainingBudgetLine[] = [
-  {
-    id: 'tbdg-1',
-    label: 'Parcours Cloud Souverain & PRA (Cohorte DSI)',
-    category: 'Pédagogie & Formateurs',
-    providerOrTrainer: 'Ibrahima Diallo',
-    estimatedFcfa: 2400000,
-    committedFcfa: 1850000,
-    paidFcfa: 925000,
-  },
-  {
-    id: 'tbdg-2',
-    label: 'Séminaire SYSCOHADA & Audit Interne',
-    category: 'Finance & Conformité',
-    providerOrTrainer: 'Ndeye Fatou Mbaye',
-    estimatedFcfa: 1950000,
-    committedFcfa: 1950000,
-    paidFcfa: 1950000,
-  },
-  {
-    id: 'tbdg-3',
-    label: 'Plateforme E-learning, Labs & Émargement QR',
-    category: 'Outils & Licences',
-    providerOrTrainer: 'Teranex Academy Infra',
-    estimatedFcfa: 1200000,
-    committedFcfa: 900000,
-    paidFcfa: 900000,
-  },
-];
+const trainingBudgetLines: TrainingBudgetLine[] = [];
+
+export function findSessionAttendeeForLearner(
+  courseId: string | undefined,
+  email: string,
+  name?: string,
+): TrainingSessionAttendee | undefined {
+  if (!courseId) return undefined;
+  const details = sessionDetailsList.find((d) => d.courseId === courseId);
+  if (!details) return undefined;
+  const normEmail = email.trim().toLowerCase();
+  const normName = (name || '').trim().toLowerCase();
+  return details.attendees.find(
+    (a) =>
+      (normEmail && a.email.trim().toLowerCase() === normEmail) ||
+      (normName && a.name.trim().toLowerCase() === normName),
+  );
+}
+
+export function registerSessionAttendeeFromLearner(
+  course: InstructorCourse,
+  learner: { name: string; email: string; companyName?: string; jobTitle?: string },
+) {
+  let details = sessionDetailsList.find((d) => d.courseId === course.id);
+  if (!details) {
+    details = {
+      courseId: course.id,
+      organizationId: store.intranetUsers.find((u) => u.status === 'ACTIVE')?.organizationId || '',
+      maxSeatsOverride: Math.max(25, course.enrolledCount + 6),
+      attendees: [],
+    };
+    sessionDetailsList.push(details);
+  }
+  const existing = findSessionAttendeeForLearner(course.id, learner.email, learner.name);
+  if (!existing) {
+    details.attendees.unshift({
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: learner.name,
+      department: learner.companyName || learner.jobTitle || 'Apprenant B2B',
+      email: learner.email,
+      status: 'INSCRIT',
+    });
+  }
+}
+
+export function syncSessionAttendeeAttendanceFromInstructor(
+  courseId: string,
+  learnerInfo: { email?: string; name: string },
+  status: 'PRESENT' | 'EN_LIGNE_ACTIF' | 'ABSENT',
+) {
+  const details = sessionDetailsList.find((d) => d.courseId === courseId);
+  const normEmail = (learnerInfo.email || '').trim().toLowerCase();
+  const normName = learnerInfo.name.trim().toLowerCase();
+
+  if (details) {
+    const attendee = details.attendees.find(
+      (a) =>
+        (normEmail && a.email.trim().toLowerCase() === normEmail) ||
+        a.name.trim().toLowerCase() === normName,
+    );
+    if (attendee) {
+      if (status === 'ABSENT') {
+        attendee.status = 'ABSENT';
+        attendee.signedAt = undefined;
+        attendee.certificateCode = undefined;
+        attendee.issuedAt = undefined;
+        attendee.issuedByName = undefined;
+      } else if (attendee.status === 'INSCRIT' || attendee.status === 'ABSENT') {
+        attendee.status = 'PRESENT';
+        attendee.signedAt = attendee.signedAt || new Date().toISOString();
+      }
+    }
+  }
+
+  if (status === 'ABSENT') {
+    const matchedLearner = store.learnerUsers.find(
+      (u) =>
+        (normEmail && u.email.trim().toLowerCase() === normEmail) ||
+        u.name.trim().toLowerCase() === normName,
+    );
+    const learnerCourses = store.learnerCourses.filter(
+      (lc) =>
+        lc.linkedCourseId === courseId &&
+        (matchedLearner ? lc.learnerId === matchedLearner.id : false),
+    );
+    for (const lc of learnerCourses) {
+      delete lc.certificate;
+      lc.attendanceStatus = 'ABSENT';
+    }
+  }
+}
+
+function syncSessionAttendeeToLearnerAndInstructor(
+  course: InstructorCourse,
+  attendee: TrainingSessionAttendee,
+  actorName?: string,
+) {
+  const normEmail = attendee.email.trim().toLowerCase();
+  const normName = attendee.name.trim().toLowerCase();
+  const matchedLearner = store.learnerUsers.find(
+    (u) =>
+      (normEmail && u.email.trim().toLowerCase() === normEmail) ||
+      u.name.trim().toLowerCase() === normName,
+  );
+
+  const matchingEnrollments = store.instructorEnrollments.filter(
+    (e) =>
+      e.courseId === course.id &&
+      ((matchedLearner && e.learnerId === matchedLearner.id) ||
+        e.learnerName.trim().toLowerCase() === normName),
+  );
+
+  for (const enrollment of matchingEnrollments) {
+    if (attendee.status === 'ATTESTE' && attendee.certificateCode) {
+      enrollment.attendanceStatus = 'CERTIFIE';
+      enrollment.progressPct = 100;
+    } else if (attendee.status === 'ABSENT') {
+      enrollment.attendanceStatus = 'ABSENT';
+    } else {
+      enrollment.attendanceStatus =
+        enrollment.modality === 'EN_LIGNE' ? 'EN_LIGNE_ACTIF' : 'PRESENT';
+    }
+  }
+
+  if (!matchedLearner) return;
+
+  let learnerCourse = store.learnerCourses.find(
+    (lc) => lc.learnerId === matchedLearner.id && lc.linkedCourseId === course.id,
+  );
+
+  if (attendee.status === 'ATTESTE' && attendee.certificateCode) {
+    if (!learnerCourse) {
+      const lessons = course.chapters.flatMap((ch) =>
+        ch.lessons.map((l) => ({
+          id: `les-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: `${ch.title} — ${l.title}`,
+          format: (l.type === 'VIDEO'
+            ? 'VIDEO'
+            : l.type === 'ATELIER'
+              ? 'ATELIER'
+              : 'SUPPORT_PDF') as 'VIDEO' | 'SUPPORT_PDF' | 'ATELIER' | 'EVALUATION',
+          durationMinutes: l.durationMinutes || 30,
+          summary: l.textContent || l.fileName || ch.description || 'Module pédagogique B2B.',
+          completed: true,
+        })),
+      );
+      if (lessons.length === 0) {
+        lessons.push({
+          id: `les-${Date.now()}`,
+          title: 'Module 1 : Validation Session B2B',
+          format: 'EVALUATION',
+          durationMinutes: 60,
+          summary: course.description || 'Session validée par le Responsable Formation.',
+          completed: true,
+        });
+      }
+      learnerCourse = {
+        id: `lc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        learnerId: matchedLearner.id,
+        linkedCourseId: course.id,
+        title: course.title,
+        category: course.category,
+        modality: course.modality,
+        instructor: course.instructorName,
+        companySponsor: matchedLearner.companyName,
+        startDate: course.nextSessionDate || new Date().toISOString().slice(0, 10),
+        scheduleInfo: course.locationOrPlatform || 'Session validée — Teranga Prestige',
+        durationHours: Number.parseInt(course.estimatedDuration, 10) || 14,
+        lessons,
+      };
+      store.learnerCourses.unshift(learnerCourse);
+    }
+
+    learnerCourse.attendanceStatus = 'CERTIFIE';
+    learnerCourse.certificate = {
+      certificateNumber: attendee.certificateCode,
+      issuedAt: (attendee.issuedAt || new Date().toISOString()).slice(0, 10),
+      mention: 'Attestation officielle délivrée par le Responsable de Formation',
+      issuedBy: actorName || attendee.issuedByName || 'Responsable de Formation · Teranga Prestige',
+    };
+  } else if (learnerCourse) {
+    delete learnerCourse.certificate;
+    learnerCourse.attendanceStatus =
+      attendee.status === 'ABSENT'
+        ? 'ABSENT'
+        : attendee.status === 'PRESENT'
+          ? 'PRESENT'
+          : 'INSCRIT';
+  }
+}
 
 export function registerTrainingManagerPortalModule(
   app: Express,
@@ -285,27 +334,32 @@ export function registerTrainingManagerPortalModule(
       }
     }
 
-    // 2. Check Learner Portal certificates (CERT-TPD-...)
+    // 2. Check Learner Portal certificates only if delivered by Responsable Formation & learner not absent
     const learnerCourse = store.learnerCourses.find(
       (c) => c.certificate?.certificateNumber?.toUpperCase() === normalized,
     );
-    if (learnerCourse?.certificate) {
+    if (learnerCourse?.certificate && learnerCourse.attendanceStatus !== 'ABSENT') {
       const learner = store.learnerUsers.find((u) => u.id === learnerCourse.learnerId);
-      return res.json({
-        valid: true,
-        kind: 'PARCOURS_APPRENANT',
-        code: learnerCourse.certificate.certificateNumber,
-        title: learnerCourse.title,
-        category: learnerCourse.category,
-        organizationName: learnerCourse.companySponsor || learner?.companyName || 'Teranga Prestige Digital',
-        recipientName: learner?.name || 'Apprenant certifié',
-        recipientDepartment: learner?.jobTitle || 'Parcours certifiant',
-        instructorName: learnerCourse.instructor,
-        durationHours: learnerCourse.durationHours,
-        modality: learnerCourse.modality,
-        mention: learnerCourse.certificate.mention,
-        issuedAt: learnerCourse.certificate.issuedAt,
-      });
+      const linkedAttendee = learner
+        ? findSessionAttendeeForLearner(learnerCourse.linkedCourseId, learner.email, learner.name)
+        : undefined;
+      if (!linkedAttendee || linkedAttendee.status !== 'ABSENT') {
+        return res.json({
+          valid: true,
+          kind: 'PARCOURS_APPRENANT',
+          code: learnerCourse.certificate.certificateNumber,
+          title: learnerCourse.title,
+          category: learnerCourse.category,
+          organizationName: learnerCourse.companySponsor || learner?.companyName || 'Teranga Prestige Digital',
+          recipientName: learner?.name || 'Apprenant certifié',
+          recipientDepartment: learner?.jobTitle || 'Parcours certifiant',
+          instructorName: learnerCourse.instructor,
+          durationHours: learnerCourse.durationHours,
+          modality: learnerCourse.modality,
+          mention: learnerCourse.certificate.mention,
+          issuedAt: learnerCourse.certificate.issuedAt,
+        });
+      }
     }
 
     // 3. Check HR / Intranet official attestations (QR-TPD-... or ATT-2026-...)
@@ -372,7 +426,7 @@ export function registerTrainingManagerPortalModule(
 
   function buildOverview(actor: TrainingManagerActor): TrainingManagerOverviewPayload {
     const visibleCourses = store.instructorCourses.filter(
-      (c) => c.status === 'PUBLISHED' || c.status === 'DRAFT',
+      (c) => c.status === 'PUBLISHED' || c.status === 'DRAFT' || c.status === 'ARCHIVED',
     );
 
     const sessions: TrainingManagerSessionItem[] = visibleCourses.map((c) => {
@@ -386,6 +440,13 @@ export function registerTrainingManagerPortalModule(
       const certificatesIssuedCount = details.attendees.filter(
         (a) => a.status === 'ATTESTE' && Boolean(a.certificateCode),
       ).length;
+      const lifecycleStatus: 'PLANIFIEE' | 'EN_COURS' | 'CLOTUREE' | 'ARCHIVEE' =
+        details.lifecycleStatus ||
+        (c.status === 'ARCHIVED'
+          ? 'ARCHIVEE'
+          : signedCount > 0 || certificatesIssuedCount > 0
+            ? 'EN_COURS'
+            : 'PLANIFIEE');
 
       return {
         id: c.id,
@@ -403,6 +464,13 @@ export function registerTrainingManagerPortalModule(
         feeFcfa: c.priceFcfa,
         certified: true,
         registrationStatus: computeRegistrationStatus(enrolled, maxSeats),
+        courseStatus: c.status,
+        lifecycleStatus,
+        closedAt: details.closedAt,
+        closedByName: details.closedByName,
+        closureNotes: details.closureNotes,
+        archivedAt: details.archivedAt,
+        archivedByName: details.archivedByName,
         description: c.description,
         locationOrPlatform: c.locationOrPlatform || 'Campus Teranga Dakar Plateau',
         attendees: details.attendees,
@@ -424,9 +492,15 @@ export function registerTrainingManagerPortalModule(
         const inst = r.instructorId
           ? store.instructorUsers.find((u) => u.id === r.instructorId)
           : undefined;
+        const dep = computeTrainingDepositState(r);
+        const triChannel = findTriPartyChannelForDossier('TRAINING', r.id);
         return {
           ...r,
           instructorAvatarUrl: inst?.avatarUrl || r.instructorAvatarUrl,
+          depositRequiredFcfa: dep.depositRequiredFcfa,
+          depositPaidFcfa: dep.depositPaidFcfa,
+          depositPaidAt: dep.depositPaidAt,
+          triPartyChannelId: triChannel?.id || r.triPartyChannelId,
         };
       })
       .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
@@ -467,8 +541,15 @@ export function registerTrainingManagerPortalModule(
       ).length,
     }));
 
-    const totalSessions = sessions.length;
-    const openSessionsCount = sessions.filter((s) => s.registrationStatus !== 'COMPLET').length;
+    const totalSessions = sessions.filter((s) => s.lifecycleStatus !== 'ARCHIVEE').length;
+    const openSessionsCount = sessions.filter(
+      (s) =>
+        s.lifecycleStatus !== 'ARCHIVEE' &&
+        s.lifecycleStatus !== 'CLOTUREE' &&
+        s.registrationStatus !== 'COMPLET',
+    ).length;
+    const closedSessionsCount = sessions.filter((s) => s.lifecycleStatus === 'CLOTUREE').length;
+    const archivedSessionsCount = sessions.filter((s) => s.lifecycleStatus === 'ARCHIVEE').length;
     const totalEnrolled = sessions.reduce((s, item) => s + item.enrolled, 0);
     const totalSeats = sessions.reduce((s, item) => s + item.maxSeats, 0);
     const signedCount = sessions.reduce((s, item) => s + item.signedCount, 0);
@@ -515,6 +596,8 @@ export function registerTrainingManagerPortalModule(
       kpis: {
         totalSessions,
         openSessionsCount,
+        closedSessionsCount,
+        archivedSessionsCount,
         totalEnrolled,
         totalSeats,
         signedCount,
@@ -577,9 +660,9 @@ export function registerTrainingManagerPortalModule(
 
     const created: InstructorCourse = {
       id: `ic-${Date.now()}`,
-      instructorId: chosenInst?.id || 'inst-1',
+      instructorId: chosenInst?.id || actor.id,
       instructorName:
-        body.instructorName?.trim().slice(0, 100) || chosenInst?.name || 'Ibrahima Diallo',
+        body.instructorName?.trim().slice(0, 100) || chosenInst?.name || actor.name,
       instructorAvatarUrl: chosenInst?.avatarUrl,
       title: body.title.trim().slice(0, 140),
       category: body.category?.trim().slice(0, 80) || 'Management & Gouvernance',
@@ -726,8 +809,67 @@ export function registerTrainingManagerPortalModule(
       severity: 'WARNING',
     });
 
+    scheduleServerSave();
     return res.json(buildOverview(actor));
   });
+
+  // --- Close / Archive Training Session ---
+  app.post(
+    '/api/training-manager/sessions/:sessionId/close-archive',
+    (req: Request, res: Response) => {
+      const actor = requireTrainingManager(req, res);
+      if (!actor) return;
+
+      const course = store.instructorCourses.find((c) => c.id === req.params.sessionId);
+      if (!course) return res.status(404).json({ error: 'Session de formation introuvable.' });
+      const details = ensureSessionDetails(course, actor.organizationId);
+
+      const body = req.body as {
+        action?: 'CLOSE' | 'ARCHIVE' | 'CLOSE_AND_ARCHIVE' | 'UNARCHIVE';
+        closureNotes?: string;
+      };
+      if (!body.action || !['CLOSE', 'ARCHIVE', 'CLOSE_AND_ARCHIVE', 'UNARCHIVE'].includes(body.action)) {
+        return res.status(400).json({ error: 'Action de clôture/archivage invalide.' });
+      }
+
+      const now = new Date().toISOString();
+      const notes = body.closureNotes !== undefined ? body.closureNotes.trim().slice(0, 600) : undefined;
+
+      if (body.action === 'CLOSE') {
+        details.lifecycleStatus = 'CLOTUREE';
+        details.closedAt = details.closedAt || now;
+        details.closedByName = actor.name;
+        if (notes !== undefined) details.closureNotes = notes || undefined;
+      } else if (body.action === 'ARCHIVE' || body.action === 'CLOSE_AND_ARCHIVE') {
+        details.lifecycleStatus = 'ARCHIVEE';
+        details.closedAt = details.closedAt || now;
+        details.closedByName = details.closedByName || actor.name;
+        details.archivedAt = now;
+        details.archivedByName = actor.name;
+        if (notes !== undefined) details.closureNotes = notes || undefined;
+        course.status = 'ARCHIVED';
+      } else if (body.action === 'UNARCHIVE') {
+        details.lifecycleStatus = details.closedAt ? 'CLOTUREE' : 'PLANIFIEE';
+        details.archivedAt = undefined;
+        details.archivedByName = undefined;
+        if (course.status === 'ARCHIVED') course.status = 'PUBLISHED';
+      }
+      course.updatedAt = now;
+
+      addAuditLog({
+        actorId: actor.id,
+        actorName: actor.name,
+        actorSpace: actor.space,
+        action: `TRAINING_SESSION_${body.action}`,
+        target: course.id,
+        details: `Session « ${course.title} » (${body.action})${details.closureNotes ? ` — ${details.closureNotes}` : ''}.`,
+        severity: 'INFO',
+      });
+
+      scheduleServerSave();
+      return res.json(buildOverview(actor));
+    },
+  );
 
   // --- Attendees, Digital Émargement & QR Attestations ---
   app.post('/api/training-manager/sessions/:sessionId/attendees', (req: Request, res: Response) => {
@@ -774,22 +916,49 @@ export function registerTrainingManagerPortalModule(
       const now = new Date().toISOString();
 
       if (body.action === 'ISSUE_CERTIFICATE') {
+        if (attendee.status === 'ABSENT') {
+          return res.status(400).json({
+            error:
+              'Action impossible : un apprenant marqué absent ne peut jamais obtenir d’attestation.',
+          });
+        }
         attendee.status = 'ATTESTE';
         attendee.signedAt = attendee.signedAt || now;
         attendee.certificateCode =
           attendee.certificateCode ||
           `ATT-TRN-2026-${String(Math.floor(1000 + Math.random() * 9000))}`;
         attendee.issuedAt = now;
+        attendee.issuedByName = `${actor.name} · Responsable Formation`;
+        syncSessionAttendeeToLearnerAndInstructor(course, attendee, attendee.issuedByName);
+
+        addAuditLog({
+          actorId: actor.id,
+          actorName: actor.name,
+          actorSpace: actor.space,
+          action: 'TRAINING_ATTESTATION_ISSUED',
+          target: attendee.certificateCode,
+          details: `Attestation QR ${attendee.certificateCode} délivrée à ${attendee.name} pour « ${course.title} ».`,
+          severity: 'INFO',
+        });
       } else if (body.action === 'MARK_ABSENT') {
         attendee.status = 'ABSENT';
+        attendee.signedAt = undefined;
+        attendee.certificateCode = undefined;
+        attendee.issuedAt = undefined;
+        attendee.issuedByName = undefined;
+        syncSessionAttendeeToLearnerAndInstructor(course, attendee);
       } else {
         if (attendee.status === 'PRESENT' || attendee.status === 'ATTESTE') {
           attendee.status = 'INSCRIT';
           attendee.signedAt = undefined;
+          attendee.certificateCode = undefined;
+          attendee.issuedAt = undefined;
+          attendee.issuedByName = undefined;
         } else {
           attendee.status = 'PRESENT';
           attendee.signedAt = now;
         }
+        syncSessionAttendeeToLearnerAndInstructor(course, attendee);
       }
 
       return res.json(buildOverview(actor));
@@ -1054,7 +1223,7 @@ export function registerTrainingManagerPortalModule(
 
     pushNotification?.({
       userId: course.instructorId,
-      organizationId: 'teranga-academy',
+      organizationId: actor.organizationId,
       title:
         decision === 'APPROVE_PUBLISH'
           ? `Formation publiée sur le site vitrine : ${course.title}`
@@ -1090,6 +1259,132 @@ export function registerTrainingManagerPortalModule(
 
     return res.json(buildOverview(actor));
   });
+
+  // --- Send Quote Confirmation Email + Deposit Payment Link to Client ---
+  app.post(
+    '/api/training-manager/training-requests/:reqId/confirm-client',
+    async (req: Request, res: Response) => {
+      const actor = requireTrainingManager(req, res);
+      if (!actor) return;
+
+      const reqItem = store.trainingRequests.find((r) => r.id === req.params.reqId);
+      if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
+
+      const body = req.body as {
+        toEmail?: string;
+        subject?: string;
+        message?: string;
+        depositAmountFcfa?: number;
+        originUrl?: string;
+      };
+      const toEmail = (body.toEmail || reqItem.requesterEmail || '').trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+        return res.status(400).json({ error: 'Veuillez indiquer une adresse e-mail client valide.' });
+      }
+      const cleanMessage = (body.message || '').trim().slice(0, 3000);
+      if (!cleanMessage) {
+        return res.status(400).json({
+          error: 'Veuillez saisir le message de confirmation à envoyer par mail au client.',
+        });
+      }
+
+      const requestedDepRaw = Number(body.depositAmountFcfa);
+      if (Number.isFinite(requestedDepRaw) && requestedDepRaw > 0) {
+        reqItem.depositRequiredFcfa = Math.round(requestedDepRaw);
+      } else if (!reqItem.depositRequiredFcfa || reqItem.depositRequiredFcfa <= 0) {
+        const baseTotal = Math.round(
+          reqItem.finalClientTotalFcfa || reqItem.quotedAmountFcfa || reqItem.budgetEstimatedFcfa || 0,
+        );
+        reqItem.depositRequiredFcfa = baseTotal > 0 ? Math.round(baseTotal * 0.5) : 0;
+      }
+
+      const token = ensureDepositPaymentToken(reqItem.depositPaymentToken);
+      reqItem.depositPaymentToken = token;
+      const origin = resolvePublicOrigin(req, body.originUrl);
+      const depositLink = buildDepositPaymentLink(origin, token);
+      const subject =
+        (body.subject || '').trim().slice(0, 220) ||
+        `Confirmation demande de devis formation (${reqItem.reference}) & Lien paiement acompte — TERANGA PRESTIGE`;
+      const finalEmailBody = cleanMessage.includes(depositLink)
+        ? cleanMessage
+        : `${cleanMessage}\n\nLien sécurisé pour répondre et payer votre acompte :\n${depositLink}`;
+
+      const deliveryStatus = await dispatchConfirmationEmail({
+        toEmail,
+        toName: reqItem.requesterName,
+        subject,
+        body: finalEmailBody,
+        depositLink,
+      });
+
+      const now = new Date().toISOString();
+      const sentEmail = {
+        id: `mail-trn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        toEmail,
+        subject,
+        body: finalEmailBody,
+        depositLink,
+        depositAmountFcfa: reqItem.depositRequiredFcfa || 0,
+        sentAt: now,
+        sentByName: actor.name,
+        deliveryStatus,
+      };
+
+      reqItem.requesterEmail = toEmail;
+      reqItem.clientConfirmedAt = now;
+      reqItem.clientConfirmationMessage = finalEmailBody;
+      reqItem.clientConfirmedByName = actor.name;
+      reqItem.confirmationEmailsSent = [sentEmail, ...(reqItem.confirmationEmailsSent || [])].slice(0, 20);
+      reqItem.updatedAt = now;
+
+      reqItem.messages.push({
+        id: `trm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        senderId: actor.id,
+        senderName: actor.name,
+        senderRole: 'Responsable de Formation · Mail Confirmation & Acompte',
+        content: finalEmailBody,
+        createdAt: now,
+      });
+
+      reqItem.history.unshift({
+        id: `trh-${Date.now()}`,
+        actorName: actor.name,
+        action: `Mail de confirmation + lien acompte envoyé à ${reqItem.requesterName} (${toEmail})`,
+        stage: reqItem.stage,
+        timestamp: now,
+      });
+
+      deps.onClientConfirmationSent?.({
+        email: toEmail,
+        name: reqItem.requesterName,
+        companyName: reqItem.organizationName,
+        phone: reqItem.requesterPhone,
+        requestRef: reqItem.reference,
+        offerTitle: reqItem.title,
+        message: finalEmailBody,
+        confirmedByName: actor.name,
+        sourceId: reqItem.id,
+      });
+
+      broadcastTrainingEvent?.({
+        eventType: 'training_request:updated',
+        request: reqItem,
+      });
+
+      addAuditLog({
+        actorId: actor.id,
+        actorName: actor.name,
+        actorSpace: actor.space,
+        action: 'TRAINING_CLIENT_CONFIRMATION_EMAIL_SENT',
+        target: reqItem.reference,
+        details: `Mail de confirmation + lien acompte (${reqItem.depositRequiredFcfa || 0} FCFA) envoyé à ${reqItem.requesterName} (${toEmail}) : ${depositLink}`,
+        severity: 'INFO',
+      });
+
+      scheduleServerSave();
+      return res.json({ request: reqItem, sentEmail, ...buildOverview(actor) });
+    },
+  );
 
   // --- Forward Client Training Quote Request to Concerned Trainer ---
   app.post(
@@ -1149,7 +1444,7 @@ export function registerTrainingManagerPortalModule(
 
       pushNotification?.({
         userId: targetInst.id,
-        organizationId: 'teranga-academy',
+        organizationId: actor.organizationId,
         title: `Demande de devis transmise (${reqItem.reference})`,
         message: `${actor.name} vous transmet le besoin de ${reqItem.requesterName} (${reqItem.organizationName}) pour « ${reqItem.title} ». Établissez votre devis détaillé depuis votre Espace Formateur.`,
         category: 'WORKFLOW',
@@ -1196,6 +1491,9 @@ export function registerTrainingManagerPortalModule(
 
       const body = req.body as {
         commissionRatePercent?: number;
+        taxRatePercent?: number;
+        extraFeesFcfa?: number;
+        extraFeesLabel?: string;
         finalQuoteNotes?: string;
       };
 
@@ -1226,14 +1524,46 @@ export function registerTrainingManagerPortalModule(
         });
       }
 
+      const rawTaxRate = Number(
+        body.taxRatePercent !== undefined ? body.taxRatePercent : reqItem.taxRatePercent ?? 0,
+      );
+      if (!Number.isFinite(rawTaxRate) || rawTaxRate < 0 || rawTaxRate > 100) {
+        return res.status(400).json({
+          error: 'Le taux de taxes (TVA) doit être compris entre 0% et 100%.',
+        });
+      }
+
+      const rawExtraFees = Number(
+        body.extraFeesFcfa !== undefined ? body.extraFeesFcfa : reqItem.extraFeesFcfa ?? 0,
+      );
+      if (!Number.isFinite(rawExtraFees) || rawExtraFees < 0) {
+        return res.status(400).json({
+          error: 'Les frais supplémentaires doivent être supérieurs ou égaux à 0 FCFA.',
+        });
+      }
+
       const ratePercent = Math.round(rawRate * 100) / 100;
+      const taxRatePercent = Math.round(rawTaxRate * 100) / 100;
+      const extraFeesFcfa = Math.round(rawExtraFees);
+      const extraFeesLabel =
+        body.extraFeesLabel !== undefined
+          ? body.extraFeesLabel.trim().slice(0, 120)
+          : reqItem.extraFeesLabel;
+
       const commissionAmountFcfa = Math.round((trainerTotal * ratePercent) / 100);
-      const finalClientTotalFcfa = trainerTotal + commissionAmountFcfa;
+      const subTotalHtFcfa = trainerTotal + commissionAmountFcfa + extraFeesFcfa;
+      const taxAmountFcfa = Math.round((subTotalHtFcfa * taxRatePercent) / 100);
+      const finalClientTotalFcfa = subTotalHtFcfa + taxAmountFcfa;
       const now = new Date().toISOString();
 
       reqItem.trainerTotalFcfa = trainerTotal;
       reqItem.commissionRatePercent = ratePercent;
       reqItem.commissionAmountFcfa = commissionAmountFcfa;
+      reqItem.taxRatePercent = taxRatePercent;
+      reqItem.taxAmountFcfa = taxAmountFcfa;
+      reqItem.extraFeesFcfa = extraFeesFcfa;
+      reqItem.extraFeesLabel =
+        extraFeesFcfa > 0 ? extraFeesLabel || 'Frais supplémentaires' : undefined;
       reqItem.finalClientTotalFcfa = finalClientTotalFcfa;
       reqItem.quotedAmountFcfa = finalClientTotalFcfa;
       reqItem.finalQuoteNumber =
@@ -1250,7 +1580,7 @@ export function registerTrainingManagerPortalModule(
       reqItem.history.unshift({
         id: `trh-${Date.now()}`,
         actorName: actor.name,
-        action: `Devis final client ${reqItem.finalQuoteNumber} envoyé (${finalClientTotalFcfa.toLocaleString('fr-FR')} FCFA · commission ${ratePercent}% incluse)`,
+        action: `Devis final client ${reqItem.finalQuoteNumber} envoyé (${finalClientTotalFcfa.toLocaleString('fr-FR')} FCFA · commission ${ratePercent}%${extraFeesFcfa > 0 ? ` · frais ${extraFeesFcfa.toLocaleString('fr-FR')} FCFA` : ''}${taxRatePercent > 0 ? ` · taxes ${taxRatePercent}%` : ''})`,
         stage: 'DEVIS_FINAL_CLIENT',
         timestamp: now,
       });
@@ -1269,7 +1599,7 @@ export function registerTrainingManagerPortalModule(
       if (reqItem.instructorId) {
         pushNotification?.({
           userId: reqItem.instructorId,
-          organizationId: 'teranga-academy',
+          organizationId: actor.organizationId,
           title: `Devis final client envoyé (${reqItem.finalQuoteNumber})`,
           message: `${actor.name} a validé votre chiffrage (${trainerTotal.toLocaleString('fr-FR')} FCFA), appliqué la commission (${ratePercent}%) et transmis le devis final (${finalClientTotalFcfa.toLocaleString('fr-FR')} FCFA) à ${reqItem.requesterName}.`,
           category: 'WORKFLOW',
@@ -1284,17 +1614,77 @@ export function registerTrainingManagerPortalModule(
         request: reqItem,
       });
 
+      const baseOrigin =
+        (typeof req.headers.origin === 'string' && req.headers.origin) ||
+        (typeof req.headers.host === 'string' && req.headers.host
+          ? `${req.protocol || 'https'}://${req.headers.host}`
+          : undefined);
+
+      deps.onClientQuoteSent?.({
+        email: reqItem.requesterEmail,
+        name: reqItem.requesterName,
+        companyName: reqItem.organizationName,
+        phone: reqItem.requesterPhone,
+        quoteNumber: reqItem.finalQuoteNumber,
+        requestRef: reqItem.reference,
+        offerTitle: reqItem.title,
+        amountFcfa: finalClientTotalFcfa,
+        sentByName: actor.name,
+        sourceId: reqItem.id,
+        baseOrigin,
+      });
+
       addAuditLog({
         actorId: actor.id,
         actorName: actor.name,
         actorSpace: actor.space,
         action: 'TRAINING_FINAL_QUOTE_SENT_TO_CLIENT',
         target: reqItem.reference,
-        details: `${reqItem.finalQuoteNumber} · Formateur: ${trainerTotal} FCFA + Commission ${ratePercent}% (${commissionAmountFcfa} FCFA) = Client: ${finalClientTotalFcfa} FCFA`,
+        details: `${reqItem.finalQuoteNumber} · Formateur: ${trainerTotal} FCFA + Commission ${ratePercent}% (${commissionAmountFcfa} FCFA)${extraFeesFcfa > 0 ? ` + Frais ${extraFeesFcfa} FCFA` : ''}${taxRatePercent > 0 ? ` + Taxes ${taxRatePercent}% (${taxAmountFcfa} FCFA)` : ''} = Client: ${finalClientTotalFcfa} FCFA`,
         severity: 'INFO',
       });
 
-      return res.json(buildOverview(actor));
+      return res.json({ ...buildOverview(actor), clientPortalAccess: null });
+    },
+  );
+
+  // --- Record 50% Client Deposit Payment by Manager (unlocks manual portal access, tri-party channel & training start) ---
+  app.post(
+    '/api/training-manager/training-requests/:reqId/record-deposit',
+    (req: Request, res: Response) => {
+      const actor = requireTrainingManager(req, res);
+      if (!actor) return;
+
+      const reqItem = store.trainingRequests.find((r) => r.id === req.params.reqId);
+      if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
+
+      if (!deps.onRecordClientDeposit) {
+        return res.status(500).json({ error: 'Module de règlement acompte indisponible.' });
+      }
+
+      const { amount, method, providerTag, reference } = req.body as {
+        amount?: number;
+        method?: ServerDocumentPayment['method'];
+        providerTag?: string;
+        reference?: string;
+      };
+
+      const result = deps.onRecordClientDeposit({
+        sourceId: reqItem.id,
+        actorId: actor.id,
+        actorName: actor.name,
+        actorSpace: actor.space,
+        amount,
+        method,
+        providerTag,
+        reference,
+      });
+
+      if (result.error) {
+        return res.status(result.statusCode || 400).json({ error: result.error });
+      }
+
+      return res.json({ payment: result.payment, ...buildOverview(actor) });
     },
   );
 
@@ -1382,9 +1772,165 @@ export function registerTrainingManagerPortalModule(
       eventType: 'training_request:updated',
       request: reqItem,
     });
+    deps.onClientOrderUpdated?.(reqItem.requesterEmail, reqItem.organizationName, 'training:updated');
+    scheduleServerSave();
 
     return res.json(buildOverview(actor));
   });
+
+  // --- Start Training Request Execution (Blocked until 50% Client Deposit Paid) ---
+  app.patch('/api/training-manager/training-requests/:reqId/start', (req: Request, res: Response) => {
+    const actor = requireTrainingManager(req, res);
+    if (!actor) return;
+
+    const reqItem = store.trainingRequests.find((r) => r.id === req.params.reqId);
+    if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
+
+    const dep = computeTrainingDepositState(reqItem);
+    if (!dep.isDepositPaid) {
+      return res.status(400).json({
+        error: `Démarrage bloqué : le client doit d’abord régler l’acompte de 50% (${new Intl.NumberFormat('fr-FR').format(dep.depositRequiredFcfa)} FCFA) avant le lancement de la formation.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    reqItem.stage = 'EN_COURS';
+    reqItem.depositRequiredFcfa = dep.depositRequiredFcfa;
+    reqItem.depositPaidFcfa = dep.depositPaidFcfa;
+    reqItem.depositPaidAt = dep.depositPaidAt;
+    reqItem.updatedAt = now;
+    reqItem.history.unshift({
+      id: `trh-${Date.now()}`,
+      actorName: actor.name,
+      action: `Formation démarrée après règlement de l’acompte de 50% (${new Intl.NumberFormat('fr-FR').format(dep.depositPaidFcfa)} FCFA)`,
+      stage: 'EN_COURS',
+      timestamp: now,
+    });
+
+    if (reqItem.instructorId) {
+      pushNotification?.({
+        userId: reqItem.instructorId,
+        organizationId: actor.organizationId,
+        title: `Démarrage formation autorisé (${reqItem.reference})`,
+        message: `${actor.name} a lancé la formation « ${reqItem.title} » suite au paiement de l’acompte client de 50%.`,
+        category: 'WORKFLOW',
+        priority: 'HAUTE',
+        channelsSent: ['IN_APP'],
+        targetSection: 'instructor',
+      });
+    }
+
+    addAuditLog({
+      actorId: actor.id,
+      actorName: actor.name,
+      actorSpace: actor.space,
+      action: 'TRAINING_STARTED_AFTER_DEPOSIT',
+      target: reqItem.reference,
+      details: `Formation « ${reqItem.title} » démarrée après paiement de l’acompte 50% (${dep.depositPaidFcfa} FCFA).`,
+      severity: 'INFO',
+    });
+
+    broadcastTrainingEvent?.({
+      eventType: 'training_request:updated',
+      request: reqItem,
+    });
+    deps.onClientOrderUpdated?.(reqItem.requesterEmail, reqItem.organizationName, 'training:updated');
+    scheduleServerSave();
+
+    return res.json(buildOverview(actor));
+  });
+
+  // --- Close / Archive Training Request Dossier ---
+  app.post(
+    '/api/training-manager/training-requests/:reqId/close-archive',
+    (req: Request, res: Response) => {
+      const actor = requireTrainingManager(req, res);
+      if (!actor) return;
+
+      const reqItem = store.trainingRequests.find((r) => r.id === req.params.reqId);
+      if (!reqItem) return res.status(404).json({ error: 'Demande de formation introuvable.' });
+
+      const body = req.body as {
+        action?: 'CLOSE' | 'ARCHIVE' | 'CLOSE_AND_ARCHIVE' | 'UNARCHIVE';
+        closureNotes?: string;
+      };
+      if (!body.action || !['CLOSE', 'ARCHIVE', 'CLOSE_AND_ARCHIVE', 'UNARCHIVE'].includes(body.action)) {
+        return res.status(400).json({ error: 'Action de clôture/archivage invalide.' });
+      }
+
+      const now = new Date().toISOString();
+      const notes = body.closureNotes !== undefined ? body.closureNotes.trim().slice(0, 600) : undefined;
+
+      if (body.action === 'CLOSE') {
+        reqItem.stage = 'TERMINEE';
+        reqItem.closedAt = reqItem.closedAt || now;
+        reqItem.closedByName = actor.name;
+        if (notes !== undefined) reqItem.closureNotes = notes || undefined;
+        closeOrArchiveTriPartyChannelsForDossier('TRAINING', reqItem.id, 'CLOTURE', actor.name);
+        reqItem.history.unshift({
+          id: `trh-${Date.now()}`,
+          actorName: actor.name,
+          action: `Formation clôturée par ${actor.name}${reqItem.closureNotes ? ` (${reqItem.closureNotes})` : ''}`,
+          stage: 'TERMINEE',
+          timestamp: now,
+        });
+      } else if (body.action === 'ARCHIVE' || body.action === 'CLOSE_AND_ARCHIVE') {
+        reqItem.stage = 'TERMINEE';
+        reqItem.closedAt = reqItem.closedAt || now;
+        reqItem.closedByName = reqItem.closedByName || actor.name;
+        reqItem.isArchived = true;
+        reqItem.archivedAt = now;
+        reqItem.archivedByName = actor.name;
+        if (notes !== undefined) reqItem.closureNotes = notes || undefined;
+        closeOrArchiveTriPartyChannelsForDossier('TRAINING', reqItem.id, 'ARCHIVE', actor.name);
+        reqItem.history.unshift({
+          id: `trh-${Date.now()}`,
+          actorName: actor.name,
+          action: `Formation clôturée et archivée par ${actor.name}${reqItem.closureNotes ? ` (${reqItem.closureNotes})` : ''}`,
+          stage: 'TERMINEE',
+          timestamp: now,
+        });
+      } else if (body.action === 'UNARCHIVE') {
+        reqItem.isArchived = false;
+        reqItem.archivedAt = undefined;
+        reqItem.archivedByName = undefined;
+        closeOrArchiveTriPartyChannelsForDossier(
+          'TRAINING',
+          reqItem.id,
+          reqItem.closedAt ? 'CLOTURE' : 'ACTIF',
+          actor.name,
+        );
+        reqItem.history.unshift({
+          id: `trh-${Date.now()}`,
+          actorName: actor.name,
+          action: `Dossier de formation désarchivé par ${actor.name}`,
+          stage: reqItem.stage,
+          timestamp: now,
+        });
+      }
+
+      reqItem.updatedAt = now;
+
+      addAuditLog({
+        actorId: actor.id,
+        actorName: actor.name,
+        actorSpace: actor.space,
+        action: `TRAINING_REQUEST_${body.action}`,
+        target: reqItem.reference,
+        details: `Formation « ${reqItem.title} » (${body.action})${reqItem.closureNotes ? ` — ${reqItem.closureNotes}` : ''}.`,
+        severity: 'INFO',
+      });
+
+      broadcastTrainingEvent?.({
+        eventType: 'training_request:updated',
+        request: reqItem,
+      });
+      deps.onClientOrderUpdated?.(reqItem.requesterEmail, reqItem.organizationName, 'training:updated');
+      scheduleServerSave();
+
+      return res.json(buildOverview(actor));
+    },
+  );
 
   registerModulePersistence('trainingManagerPortal', {
     getState: () => ({
@@ -1421,6 +1967,36 @@ export function registerTrainingManagerPortalModule(
           trainingBudgetLines.length,
           ...(data.trainingBudgetLines as TrainingBudgetLine[]),
         );
+      }
+
+      // Migration snapshot : supprimer d'éventuels anciens certificats auto-générés
+      // sans délivrance par le Responsable Formation, et synchroniser les inscrits.
+      for (const lc of store.learnerCourses) {
+        if (lc.certificate && !lc.certificate.issuedBy) {
+          delete lc.certificate;
+        }
+        if (lc.linkedCourseId) {
+          const ic = store.instructorCourses.find((c) => c.id === lc.linkedCourseId);
+          const lu = store.learnerUsers.find((u) => u.id === lc.learnerId);
+          if (ic && lu) {
+            registerSessionAttendeeFromLearner(ic, lu);
+          }
+        }
+      }
+      for (const enr of store.instructorEnrollments) {
+        if (enr.attendanceStatus === 'CERTIFIE') {
+          const lu = enr.learnerId
+            ? store.learnerUsers.find((u) => u.id === enr.learnerId)
+            : undefined;
+          const att = findSessionAttendeeForLearner(
+            enr.courseId,
+            lu?.email || '',
+            enr.learnerName,
+          );
+          if (!att || att.status !== 'ATTESTE') {
+            enr.attendanceStatus = enr.modality === 'EN_LIGNE' ? 'EN_LIGNE_ACTIF' : 'PRESENT';
+          }
+        }
       }
     },
   });

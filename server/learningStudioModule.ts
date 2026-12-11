@@ -27,7 +27,7 @@ import { registerModulePersistence } from './persistence.js';
 
 export interface LearningActorContext {
   id: string;
-  space: 'intranet' | 'accounting' | 'learner' | 'instructor' | 'provider' | 'superadmin';
+  space: 'intranet' | 'accounting' | 'learner' | 'instructor' | 'provider' | 'client' | 'superadmin';
   role: string;
   name: string;
   email: string;
@@ -75,10 +75,18 @@ function getGeminiError(err: unknown): { status: number; message: string } {
   const statusMatch = raw.match(/\b(400|401|403|404|429|500|503)\b/);
   const parsedStatus = statusMatch ? Number(statusMatch[1]) : 500;
 
-  if (lower.includes('api_key_invalid') || (parsedStatus === 400 && lower.includes('api key'))) {
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api keys are not supported') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('invalid authentication credentials') ||
+    parsedStatus === 401 ||
+    (parsedStatus === 400 && lower.includes('api key'))
+  ) {
     return {
-      status: 400,
-      message: 'Clé API Gemini invalide. Vérifiez GEMINI_API_KEY dans Settings > Secrets.',
+      status: parsedStatus === 401 ? 401 : 400,
+      message: 'Clé API Gemini invalide ou refusée. Vérifiez GEMINI_API_KEY dans Settings > Secrets.',
     };
   }
   if (lower.includes('permission_denied') || parsedStatus === 403) {
@@ -105,14 +113,20 @@ function getGeminiError(err: unknown): { status: number; message: string } {
   };
 }
 
+const FALLBACK_TEXT_MODEL = 'gemini-2.5-flash';
+
 async function generateTextWithRetry(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
 ): Promise<string> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
+    const modelToUse = attempt >= 1 ? FALLBACK_TEXT_MODEL : params.model;
     try {
-      const response = await ai.models.generateContent(params);
+      const response = await ai.models.generateContent({
+        ...params,
+        model: modelToUse,
+      });
       const text = (response.text ?? '').trim();
       if (!text) {
         throw new Error('Réponse vide retournée par Gemini.');
@@ -124,13 +138,15 @@ async function generateTextWithRetry(
       const isTransient =
         msg.includes('429') ||
         msg.includes('503') ||
+        msg.includes('404') ||
+        msg.includes('high demand') ||
         msg.includes('unavailable') ||
         msg.includes('timeout') ||
         msg.includes('fetch');
       if (!isTransient || attempt === 2) {
         throw err;
       }
-      await new Promise((r) => setTimeout(r, 650 * Math.pow(2, attempt)));
+      await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
     }
   }
   throw lastErr;
@@ -945,7 +961,6 @@ export function registerLearningStudioModule(
   }
 
   function getAccessibleNotebooks(actor: LearningActorContext): LearningNotebookRecord[] {
-    ensureOrgStarterNotebooks(actor);
     return notebooksStore.filter(
       (nb) =>
         nb.organizationId === actor.organizationId &&
@@ -2321,3 +2336,13 @@ export function registerLearningStudioModule(
     },
   });
 }
+
+export function getLearningStudioCollections() {
+  return {
+    notebooksStore,
+    audioBinaryStore,
+    buildSourceChunks,
+    countWords,
+  };
+}
+

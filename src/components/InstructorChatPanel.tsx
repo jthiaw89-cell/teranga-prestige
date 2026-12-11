@@ -9,6 +9,7 @@ import {
   GraduationCap,
   Loader2,
   MessageSquare,
+  Paperclip,
   Plus,
   Search,
   Send,
@@ -18,8 +19,10 @@ import {
   X,
 } from 'lucide-react';
 import { resolveWsUrl } from '../lib/apiBase';
+import { DIRECT_CHAT_FILE_ACCEPT, readChatFilesFromInput } from '../lib/chatAttachments';
 import type {
   AuthSpace,
+  ChatFileAttachment,
   InstructorChatContact,
   InstructorChatDossierRef,
   InstructorChatMessage,
@@ -29,6 +32,7 @@ import type {
   TrainingModality,
   TrainingRequestRecord,
 } from '../types';
+import { MessageAttachmentList, PendingChatAttachments } from './ui/ChatAttachments';
 import { ProfileAvatar } from './ui/MediaAvatar';
 
 export interface InstructorChatInitialTarget {
@@ -116,6 +120,7 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
 
   const [draftMessage, setDraftMessage] = useState('');
   const [attachedDossier, setAttachedDossier] = useState<InstructorChatDossierRef | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<ChatFileAttachment[]>([]);
   const [showDossierPicker, setShowDossierPicker] = useState(false);
   const [sending, setSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -130,6 +135,7 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
   const reconnectAttemptRef = useRef(0);
   const typingStopTimerRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const selectedThreadIdRef = useRef<string | null>(null);
   selectedThreadIdRef.current = selectedThreadId;
   const currentUserIdRef = useRef<string | undefined>(undefined);
@@ -527,11 +533,22 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
     }
   }
 
+  async function handleFilePick(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files;
+    e.target.value = '';
+    const { files, error } = await readChatFilesFromInput(picked, pendingFiles.length);
+    if (error) setErrorBanner(error);
+    else setErrorBanner(null);
+    if (files.length > 0) {
+      setPendingFiles((prev) => [...prev, ...files]);
+    }
+  }
+
   async function handleSendMessage(e?: React.FormEvent) {
     e?.preventDefault();
     if (!selectedThreadId) return;
     const text = draftMessage.trim();
-    if (!text && !attachedDossier) return;
+    if (!text && !attachedDossier && pendingFiles.length === 0) return;
 
     setSending(true);
     setErrorBanner(null);
@@ -545,6 +562,7 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
         body: JSON.stringify({
           content: text,
           dossierRef: attachedDossier || undefined,
+          attachments: pendingFiles.length > 0 ? pendingFiles : undefined,
         }),
       });
       const data = await res.json();
@@ -555,6 +573,7 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
 
       setDraftMessage('');
       setAttachedDossier(null);
+      setPendingFiles([]);
       setShowDossierPicker(false);
 
       const payload = data as InstructorChatWorkspacePayload & {
@@ -1010,6 +1029,8 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
 
                               <p className="whitespace-pre-wrap break-words text-[13px]">{msg.content}</p>
 
+                              <MessageAttachmentList attachments={msg.attachments} isMine={isMine} />
+
                               {msg.dossierRef && (
                                 <div
                                   className={`mt-2.5 p-2.5 rounded-xl border text-xs space-y-1 ${
@@ -1164,7 +1185,6 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
                           title: course.title,
                           desiredStartDate: course.nextSessionDate,
                           modality: course.modality,
-                          amountFcfa: course.priceFcfa,
                           stageLabel: course.category,
                         });
                         setShowDossierPicker(false);
@@ -1182,8 +1202,8 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
                           </div>
                         </div>
                       </div>
-                      <span className="font-mono tabular-nums text-[11px] font-semibold shrink-0">
-                        {formatFcfa(course.priceFcfa)}
+                      <span className="font-mono tabular-nums text-[11px] font-semibold shrink-0 text-emerald-700 dark:text-emerald-400">
+                        Sur devis
                       </span>
                     </button>
                   ))}
@@ -1193,41 +1213,68 @@ export const InstructorChatPanel: React.FC<InstructorChatPanelProps> = ({
               {/* Message Composer */}
               <form
                 onSubmit={(e) => void handleSendMessage(e)}
-                className="p-3.5 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex items-end gap-2.5"
+                className="p-3.5 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-2"
               >
-                {(contextRequests.length > 0 || contextCourses.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={() => setShowDossierPicker((v) => !v)}
-                    title="Joindre une demande ou un cours"
-                    className="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 shrink-0"
-                  >
-                    <FileText className="w-4 h-4" />
-                  </button>
-                )}
-
-                <textarea
-                  rows={1}
-                  value={draftMessage}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSendMessage();
-                    }
-                  }}
-                  placeholder={`Écrire un message à ${counterparty.name}…`}
-                  className="flex-1 resize-none px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/30 max-h-28"
+                <PendingChatAttachments
+                  attachments={pendingFiles}
+                  onRemove={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
                 />
 
-                <button
-                  type="submit"
-                  disabled={sending || (!draftMessage.trim() && !attachedDossier)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold transition shrink-0"
-                >
-                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                  Envoyer
-                </button>
+                <div className="flex items-end gap-2.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept={DIRECT_CHAT_FILE_ACCEPT}
+                    onChange={(e) => void handleFilePick(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Joindre un fichier (PDF, Excel, PowerPoint, Word, PNG, JPG, TXT…)"
+                    className="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 shrink-0"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+
+                  {(contextRequests.length > 0 || contextCourses.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDossierPicker((v) => !v)}
+                      title="Joindre une demande ou un cours"
+                      className="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 shrink-0"
+                    >
+                      <FileText className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  <textarea
+                    rows={1}
+                    value={draftMessage}
+                    onChange={(e) => handleDraftChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSendMessage();
+                      }
+                    }}
+                    placeholder={`Écrire un message à ${counterparty.name}…`}
+                    className="flex-1 resize-none px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/30 max-h-28"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={
+                      sending ||
+                      (!draftMessage.trim() && !attachedDossier && pendingFiles.length === 0)
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold transition shrink-0"
+                  >
+                    {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                    Envoyer
+                  </button>
+                </div>
               </form>
             </>
           )}

@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { resolveActiveIssuerProfile } from './commercialDocumentPdf';
 import type {
   MissionAgentCategory,
   MissionOrderRecord,
@@ -55,29 +56,37 @@ function pdfSafe(value: string): string {
 
 export function exportMissionOrderPdf(
   mission: MissionOrderRecord,
-  organizationName = 'TERANGA PRESTIGE DIGITAL',
+  organizationName = 'Organisation',
 ): string {
+  const issuer = resolveActiveIssuerProfile(undefined, undefined, 'REPORT');
+  const resolvedOrg = issuer.isWhiteLabel ? issuer.nomCommercial : organizationName;
+  const superLabel =
+    issuer.reportHeaderLabel && issuer.reportHeaderLabel !== resolvedOrg
+      ? issuer.reportHeaderLabel
+      : issuer.raisonSociale || 'DIRECTION GENERALE · ADMINISTRATION & MISSIONS';
+
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
 
   // Official Header Banner
-  doc.setFillColor(15, 23, 42);
+  doc.setFillColor(...issuer.primaryRgb);
   doc.rect(0, 0, pageWidth, 34, 'F');
-  doc.setFillColor(16, 185, 129); // emerald-500 institutional strip
+  doc.setFillColor(...issuer.accentRgb);
   doc.rect(0, 34, pageWidth, 1.5, 'F');
 
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(...issuer.accentRgb);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(pdfSafe('REPUBLIQUE DU SENEGAL · ADMINISTRATION & INSTITUTION'), 14, 10.5);
+  doc.setFontSize(10.5);
+  doc.text(pdfSafe(superLabel.toUpperCase()), 14, 10.5);
 
+  doc.setTextColor(255, 255, 255);
   doc.setFontSize(15);
-  doc.text(pdfSafe(organizationName.toUpperCase()), 14, 18.5);
+  doc.text(pdfSafe(resolvedOrg.toUpperCase()), 14, 18.5);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.setTextColor(203, 213, 225);
+  doc.setTextColor(226, 232, 240);
   doc.text(pdfSafe('ORDRE DE MISSION OFFICIEL & ETAT DE FRAIS DE DEPLACEMENT'), 14, 26);
 
   doc.setFont('helvetica', 'bold');
@@ -86,11 +95,11 @@ export function exportMissionOrderPdf(
   doc.text(pdfSafe(`N° ${mission.reference}`), pageWidth - 14, 13, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.setTextColor(167, 243, 208);
+  doc.setTextColor(...issuer.accentRgb);
   doc.text(pdfSafe(`Statut : ${STATUS_LABELS[mission.status]}`), pageWidth - 14, 20, {
     align: 'right',
   });
-  doc.setTextColor(203, 213, 225);
+  doc.setTextColor(226, 232, 240);
   doc.text(pdfSafe(`Code vérif. : ${mission.verificationQrCode}`), pageWidth - 14, 26, {
     align: 'right',
   });
@@ -110,8 +119,8 @@ export function exportMissionOrderPdf(
       ],
     ],
     theme: 'grid',
-    styles: { fontSize: 8.5, cellPadding: 3.5, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
-    headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+    styles: { fontSize: 8.5, cellPadding: 3.5, textColor: issuer.textRgb, lineColor: [203, 213, 225] },
+    headStyles: { fillColor: issuer.surfaceTintRgb, textColor: issuer.primaryRgb, fontStyle: 'bold' },
   });
 
   const afterInfoY =
@@ -120,7 +129,7 @@ export function exportMissionOrderPdf(
   // Expense & Per Diem Breakdown
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(...issuer.primaryRgb);
   doc.text(pdfSafe('DECOMPTE PREVISIONNEL & REEL DES FRAIS (FCFA)'), 14, afterInfoY);
 
   autoTable(doc, {
@@ -141,9 +150,10 @@ export function exportMissionOrderPdf(
       ],
     ],
     theme: 'striped',
-    styles: { fontSize: 8.5, cellPadding: 2.8, textColor: [30, 41, 59] },
-    headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255], fontStyle: 'bold' },
-    footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+    styles: { fontSize: 8.5, cellPadding: 2.8, textColor: issuer.textRgb },
+    headStyles: { fillColor: issuer.tableHeaderRgb, textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: issuer.surfaceTintRgb },
+    footStyles: { fillColor: issuer.surfaceTintRgb, textColor: issuer.primaryRgb, fontStyle: 'bold' },
     columnStyles: {
       2: { halign: 'right' },
       3: { halign: 'right' },
@@ -156,7 +166,7 @@ export function exportMissionOrderPdf(
   // Approval Signatures & Visa Trail
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(...issuer.primaryRgb);
   doc.text(pdfSafe('CIRCUIT DES VISAS & SIGNATURES ELECTRONIQUES'), 14, afterExpensesY);
 
   autoTable(doc, {
@@ -169,8 +179,8 @@ export function exportMissionOrderPdf(
       pdfSafe(step.note || 'Visé électroniquement'),
     ]),
     theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 2.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
-    headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+    styles: { fontSize: 8, cellPadding: 2.5, textColor: issuer.textRgb, lineColor: [226, 232, 240] },
+    headStyles: { fillColor: issuer.tableHeaderRgb, textColor: [255, 255, 255], fontStyle: 'bold' },
   });
 
   if (mission.missionReportSummary) {

@@ -36,6 +36,7 @@ import {
 } from '../lib/cvUpload';
 import { processUploadedImage } from '../lib/imageUpload';
 import { CompactImageUploader, ProfileAvatar } from './ui/MediaAvatar';
+import { PayrollFromAttendancePanel } from './PayrollFromAttendancePanel';
 import { buildAttendanceQrPortalUrl, VerifiableQrCode } from './ui/VerifiableQrCode';
 import type {
   AttendanceQrCheckpoint,
@@ -50,7 +51,7 @@ interface Props {
   onAvatarUpdated?: (userId: string, avatarUrl?: string) => void;
 }
 
-type HrTab = 'leaves' | 'attendance' | 'profile_attestations' | 'team_holidays';
+type HrTab = 'leaves' | 'attendance' | 'payslips' | 'profile_attestations' | 'team_holidays';
 
 const LEAVE_LABELS: Record<LeaveTypeCode, string> = {
   ANNUEL: 'Congé annuel payé',
@@ -605,6 +606,7 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
             [
               { id: 'leaves', label: 'Congés & Soldes' },
               { id: 'attendance', label: 'Pointage & Absences' },
+              { id: 'payslips', label: 'Bulletins de paie' },
               { id: 'profile_attestations', label: 'Dossier & Attestations QR' },
               { id: 'team_holidays', label: data?.canManageTeam ? 'Équipe, Rapports & Fériés SN' : 'Jours Fériés Sénégal' },
             ] as const
@@ -1032,10 +1034,17 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
                 data?.canManageTeam ? 'lg:col-span-2' : 'lg:col-span-3'
               } rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-x-auto`}
             >
-              <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-800">
+              <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-800 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
                   Feuille de présence &amp; heures supplémentaires
                 </h3>
+                <button
+                  type="button"
+                  onClick={() => setTab('payslips')}
+                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  Calculer / Voir les bulletins de paie →
+                </button>
               </div>
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
@@ -1155,6 +1164,9 @@ export const HrLeavesModule: React.FC<Props> = ({ session, onAvatarUpdated }) =>
           )}
         </div>
       )}
+
+      {/* TAB 2B: PAYSLIPS FROM ATTENDANCE SCHEDULE */}
+      {tab === 'payslips' && <PayrollFromAttendancePanel session={session} />}
 
       {/* TAB 3: PROFILE & QR ATTESTATIONS */}
       {tab === 'profile_attestations' && (

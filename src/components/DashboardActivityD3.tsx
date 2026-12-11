@@ -550,7 +550,7 @@ export const DashboardActivityD3: React.FC<DashboardActivityD3Props> = ({
   return (
     <section
       ref={containerRef}
-      className="relative rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 sm:p-6 space-y-5"
+      className="relative rounded-xl border border-white bg-white dark:bg-gray-900 p-4 sm:p-6 space-y-5"
     >
       {/* Header & Interactive Focus Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-gray-800">

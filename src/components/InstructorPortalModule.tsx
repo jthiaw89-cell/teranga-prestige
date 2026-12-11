@@ -39,17 +39,23 @@ import type {
   CourseStatus,
   InstructorCourse,
   InstructorEnrollment,
+  InstructorModuleReport,
   InstructorProfile,
   TrainingModality,
   TrainingRequestsOverviewPayload,
 } from '../types';
 import { CourseCreatorWizard, type CourseWizardDraft } from './CourseCreatorWizard';
 import { InstructorCourseOrganizationTab } from './InstructorCourseOrganizationTab';
+import {
+  InstructorModuleReportsPanel,
+  type ModuleReportDraftLaunchRequest,
+} from './InstructorModuleReportsPanel';
 import { TrainingRequestsRealtimePanel } from './TrainingRequestsRealtimePanel';
 import {
   InstructorChatPanel,
   type InstructorChatInitialTarget,
 } from './InstructorChatPanel';
+import { TriPartyChannelPanel } from './TriPartyChannelPanel';
 import { CompactImageUploader } from './ui/MediaAvatar';
 
 const BUNDLED_COVER_MAP: Record<string, string> = {
@@ -137,6 +143,9 @@ export const InstructorPortalModule: React.FC = () => {
   const [courses, setCourses] = useState<InstructorCourse[]>([]);
   const [enrollments, setEnrollments] = useState<InstructorEnrollment[]>([]);
   const [sessions, setSessions] = useState<CourseOrganizationSession[]>([]);
+  const [moduleReports, setModuleReports] = useState<InstructorModuleReport[]>([]);
+  const [moduleReportLaunchRequest, setModuleReportLaunchRequest] =
+    useState<ModuleReportDraftLaunchRequest | null>(null);
   const [trainingRequestsPayload, setTrainingRequestsPayload] =
     useState<TrainingRequestsOverviewPayload | null>(null);
 
@@ -147,7 +156,14 @@ export const InstructorPortalModule: React.FC = () => {
 
   // Dashboard views & filters
   const [activeTab, setActiveTab] = useState<
-    'courses' | 'organization' | 'requests' | 'chat' | 'wizard' | 'enrollments'
+    | 'courses'
+    | 'organization'
+    | 'module_reports'
+    | 'requests'
+    | 'chat'
+    | 'triparty'
+    | 'wizard'
+    | 'enrollments'
   >('courses');
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [chatTarget, setChatTarget] = useState<InstructorChatInitialTarget | null>(null);
@@ -188,12 +204,14 @@ export const InstructorPortalModule: React.FC = () => {
       courses: InstructorCourse[];
       enrollments: InstructorEnrollment[];
       sessions?: CourseOrganizationSession[];
+      moduleReports?: InstructorModuleReport[];
       trainingRequestsPayload?: TrainingRequestsOverviewPayload;
     };
     setInstructor(data.instructor);
     setCourses(data.courses || []);
     setEnrollments(data.enrollments || []);
     setSessions(data.sessions || []);
+    setModuleReports(data.moduleReports || []);
     if (data.trainingRequestsPayload) {
       setTrainingRequestsPayload(data.trainingRequestsPayload);
     }
@@ -210,7 +228,7 @@ export const InstructorPortalModule: React.FC = () => {
     })();
   }, [loadDashboard, token]);
 
-  async function handleLogin(demoQuickAccess: boolean) {
+  async function handleLogin() {
     setError('');
     setLoading(true);
     try {
@@ -218,7 +236,7 @@ export const InstructorPortalModule: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(demoQuickAccess ? { demoQuickAccess: true } : { email, password }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -246,6 +264,17 @@ export const InstructorPortalModule: React.FC = () => {
     setInstructor(null);
     setCourses([]);
     setEnrollments([]);
+    setModuleReports([]);
+  }
+
+  function launchModuleReportWriter(courseId?: string, moduleId?: string, sessionId?: string) {
+    setModuleReportLaunchRequest({
+      courseId,
+      moduleId,
+      sessionId,
+      nonce: Date.now(),
+    });
+    setActiveTab('module_reports');
   }
 
   async function handleUpdateAvatar(nextAvatarUrl: string | null) {
@@ -381,9 +410,16 @@ export const InstructorPortalModule: React.FC = () => {
       credentials: 'include',
       body: JSON.stringify({ attendanceStatus }),
     });
-    if (!res.ok) return;
-    const data = (await res.json()) as { enrollment: InstructorEnrollment };
-    setEnrollments((prev) => prev.map((e) => (e.id === data.enrollment.id ? data.enrollment : e)));
+    const data = (await res.json().catch(() => ({}))) as {
+      enrollment?: InstructorEnrollment;
+      error?: string;
+    };
+    if (!res.ok || !data.enrollment) {
+      setFeedbackBanner(data.error || 'Mise à jour de présence impossible.');
+      return;
+    }
+    const updated = data.enrollment;
+    setEnrollments((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
   }
 
   if (!instructor) {
@@ -409,7 +445,7 @@ export const InstructorPortalModule: React.FC = () => {
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="E-mail formateur (ex. formateur@teranga-demo.sn)"
+            placeholder="E-mail formateur (ex. formateur@entreprise.com)"
             className="w-full px-3.5 py-2.5 text-sm border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg"
           />
           <input
@@ -422,22 +458,11 @@ export const InstructorPortalModule: React.FC = () => {
           <button
             type="button"
             disabled={loading}
-            onClick={() => void handleLogin(false)}
+            onClick={() => void handleLogin()}
             className="w-full py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold rounded-lg transition flex items-center justify-center gap-2"
           >
             <Lock className="w-4 h-4" />
             Accéder à mon studio formateur
-          </button>
-        </div>
-
-        <div className="pt-4 border-t border-gray-100 dark:border-gray-800">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void handleLogin(true)}
-            className="w-full py-2.5 bg-orange-50 dark:bg-orange-900/30 hover:bg-orange-100 dark:hover:bg-orange-900/50 text-orange-800 dark:text-orange-200 border border-orange-200 dark:border-orange-800 text-sm font-semibold rounded-lg transition"
-          >
-            Accès Démonstration Formateur (Ibrahima Diallo — Formateur Principal)
           </button>
         </div>
       </div>
@@ -467,11 +492,20 @@ export const InstructorPortalModule: React.FC = () => {
     return matchesSearch && matchesModality && matchesStatus;
   });
 
+  const isPlanningGroup =
+    activeTab === 'organization' ||
+    activeTab === 'enrollments' ||
+    activeTab === 'module_reports';
+  const isMessagesGroup = activeTab === 'chat' || activeTab === 'triparty';
+  const tripartyChannelsCount = (trainingRequestsPayload?.requests || []).filter((r) =>
+    Boolean(r.triPartyChannelId),
+  ).length;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Trainer Header Card */}
-      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
-        <div className="flex flex-wrap items-center gap-4">
+      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+        <div className="flex flex-wrap items-center gap-4 min-w-0">
           <CompactImageUploader
             label="Photo de profil"
             variant="avatar"
@@ -482,40 +516,37 @@ export const InstructorPortalModule: React.FC = () => {
             onRemove={() => handleUpdateAvatar(null)}
             onError={(msg) => setFeedbackBanner(msg)}
           />
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                Bienvenue, {instructor.name}
-              </h2>
-              <span className="text-xs text-gray-500 dark:text-gray-400">· {instructor.city}</span>
-            </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-              {instructor.specialty} · <span className="font-mono">{instructor.email}</span>
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100 truncate">
+              Espace Formateur — {instructor.name}
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
+              {instructor.specialty} · {instructor.city}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={openCreateAiWizard}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-900/50 text-orange-700 dark:text-orange-300 border border-orange-300 dark:border-orange-800 text-xs font-bold shadow-sm transition whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 text-xs font-semibold transition whitespace-nowrap"
           >
-            <BookOpen className="w-4 h-4" />
+            <BookOpen className="w-3.5 h-3.5 text-orange-600" />
             Créer avec l’IA
           </button>
           <button
             type="button"
             onClick={openCreateWizard}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold shadow-sm transition whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold shadow-xs transition whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            Créer un nouveau cours
+            Nouveau cours
           </button>
           <button
             type="button"
             onClick={() => void handleLogout()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-900/20 hover:bg-rose-100 border border-rose-200 dark:border-rose-800"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-900/20 hover:bg-rose-100 border border-rose-200 dark:border-rose-800 whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
             Déconnexion
@@ -539,165 +570,244 @@ export const InstructorPortalModule: React.FC = () => {
         </div>
       )}
 
-      {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
-              <BookOpen className="h-5 w-5 text-orange-600 dark:text-orange-400" />
-            </div>
-            <TrendingUp className="h-4 w-4 text-green-500" />
+      {/* Clean 4-Metric Summary Strip */}
+      <div className="border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 dark:divide-gray-800 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setActiveTab('courses')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Cours au catalogue</span>
+            <BookOpen className="h-4 w-4 text-orange-600 dark:text-orange-400" />
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Cours au catalogue</h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{courses.length}</p>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
+            {courses.length}
+          </p>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {publishedCount} publiés · {draftCount} brouillons
           </p>
-        </div>
+        </button>
 
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-              <Users className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-            </div>
-            <TrendingUp className="h-4 w-4 text-green-500" />
+        <button
+          type="button"
+          onClick={() => setActiveTab('enrollments')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Apprenants B2B</span>
+            <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Apprenants B2B</h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{totalEnrolled}</p>
-          <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
+            {totalEnrolled}
+          </p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {enrollments.length} suivis en cohorte active
           </p>
-        </div>
+        </button>
 
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg">
-              <TrendingUp className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-            </div>
-            <span className="text-xs font-semibold text-emerald-600">FCFA</span>
+        <button
+          type="button"
+          onClick={() => setActiveTab('requests')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Volume facturé</span>
+            <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+              FCFA
+            </span>
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Volume facturé</h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
             {new Intl.NumberFormat('fr-FR').format(totalRevenue)}
           </p>
-        </div>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            {trainingRequestsPayload?.kpis.total ?? 0} demande(s) suivie(s)
+          </p>
+        </button>
 
-        <div className="p-6 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="p-2 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
-              <Star className="h-5 w-5 text-purple-600 dark:text-purple-400" />
-            </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('organization')}
+          className="text-left p-4 sm:p-5 hover:bg-gray-50/70 dark:hover:bg-gray-800/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-gray-500 dark:text-gray-400">
+            <span>Réussite moyenne</span>
             <Award className="h-4 w-4 text-amber-500" />
           </div>
-          <h3 className="font-medium text-gray-600 dark:text-gray-400 mb-1">Réussite moyenne</h3>
-          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{avgCompletion}%</p>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Satisfaction moyenne 4.9 / 5</p>
-        </div>
+          <p className="font-display text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100 mt-1.5">
+            {avgCompletion}%
+          </p>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            {sessions.length} session(s) · {moduleReports.length} rapport(s)
+          </p>
+        </button>
       </div>
 
-      {/* Workspace Navigation Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 dark:border-gray-800 pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('courses')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'courses'
-                ? 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            Gestion des cours ({courses.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('organization')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'organization'
-                ? 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            Organisation des cours ({sessions.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('requests')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 ${
-              activeTab === 'requests'
-                ? 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Demandes & Suivi temps réel ({trainingRequestsPayload?.kpis.total ?? 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('chat')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 ${
-              activeTab === 'chat'
-                ? 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-orange-500" />
-            Messagerie directe
-            {chatUnreadCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white font-mono tabular-nums text-[10px] font-bold">
-                {chatUnreadCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('wizard')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'wizard'
-                ? 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            {editingCourse ? `Éditer : ${editingCourse.title}` : '+ Studio création de cours (4 étapes)'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('enrollments')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'enrollments'
-                ? 'bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
-                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-800'
-            }`}
-          >
-            Apprenants & Émargement ({enrollments.length})
-          </button>
-        </div>
-
-        {activeTab === 'courses' && (
-          <div className="flex items-center gap-1 p-1 rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+      {/* Simplified 4-Tab Navigation + Contextual Sub-switchers */}
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setViewLayout('table')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
-                viewLayout === 'table'
-                  ? 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-                  : 'text-gray-500'
+              onClick={() => setActiveTab('courses')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                activeTab === 'courses' || activeTab === 'wizard'
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
               }`}
             >
-              <List className="w-3.5 h-3.5" />
-              Tableau
+              {editingCourse
+                ? `Édition : ${editingCourse.title}`
+                : activeTab === 'wizard'
+                ? 'Studio création de cours'
+                : `Mes cours (${courses.length})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isPlanningGroup) setActiveTab('organization');
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                isPlanningGroup
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Sessions &amp; Apprenants
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('requests')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                activeTab === 'requests'
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              <span>Demandes &amp; Devis ({trainingRequestsPayload?.kpis.total ?? 0})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isMessagesGroup) setActiveTab('chat');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                isMessagesGroup
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Messages &amp; Tripartites</span>
+              {chatUnreadCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full font-mono tabular-nums text-[10px] font-bold ${
+                    isMessagesGroup
+                      ? 'bg-white text-orange-700'
+                      : 'bg-orange-600 text-white'
+                  }`}
+                >
+                  {chatUnreadCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {activeTab === 'courses' && (
+            <div className="flex items-center gap-1 p-1 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
+              <button
+                type="button"
+                onClick={() => setViewLayout('table')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                  viewLayout === 'table'
+                    ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-xs'
+                    : 'text-gray-500'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                Tableau
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewLayout('cards')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                  viewLayout === 'cards'
+                    ? 'bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-xs'
+                    : 'text-gray-500'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Cartes
+              </button>
+            </div>
+          )}
+        </div>
+
+        {isPlanningGroup && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('organization')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'organization'
+                  ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Planning des sessions ({sessions.length})
             </button>
             <button
               type="button"
-              onClick={() => setViewLayout('cards')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
-                viewLayout === 'cards'
-                  ? 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-                  : 'text-gray-500'
+              onClick={() => setActiveTab('enrollments')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'enrollments'
+                  ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
               }`}
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              Cartes
+              Apprenants &amp; Émargement ({enrollments.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('module_reports')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 ${
+                activeTab === 'module_reports'
+                  ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Rapports de modules ({moduleReports.length})
+            </button>
+          </div>
+        )}
+
+        {isMessagesGroup && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'chat'
+                  ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Messagerie directe{chatUnreadCount > 0 ? ` (${chatUnreadCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('triparty')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'triparty'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Canaux tripartites ({tripartyChannelsCount})
             </button>
           </div>
         )}
@@ -783,7 +893,7 @@ export const InstructorPortalModule: React.FC = () => {
                     <tr>
                       <th className="py-3 px-4">Cours & Formats</th>
                       <th className="py-3 px-4">Modalité</th>
-                      <th className="py-3 px-4">Tarif</th>
+                      <th className="py-3 px-4">Tarification</th>
                       <th className="py-3 px-4">Inscrits</th>
                       <th className="py-3 px-4">Statut</th>
                       <th className="py-3 px-4 text-right">Actions de gestion</th>
@@ -859,8 +969,8 @@ export const InstructorPortalModule: React.FC = () => {
                             )}
                           </td>
 
-                          <td className="py-3.5 px-4 font-mono tabular-nums text-xs font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                            {course.pricingModel === 'FREE' ? 'Gratuit' : formatFcfa(course.priceFcfa)}
+                          <td className="py-3.5 px-4 text-xs font-bold text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                            Sur devis
                           </td>
 
                           <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-gray-700 dark:text-gray-300">
@@ -1016,8 +1126,8 @@ export const InstructorPortalModule: React.FC = () => {
                           <span className={`font-semibold ${st.className}`}>
                             {st.label}
                           </span>
-                          <span className="font-mono tabular-nums text-xs font-bold text-orange-600 dark:text-orange-400">
-                            {course.pricingModel === 'FREE' ? 'Gratuit' : formatFcfa(course.priceFcfa)}
+                          <span className="text-xs font-bold text-orange-600 dark:text-orange-400">
+                            Sur devis
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
@@ -1201,11 +1311,16 @@ export const InstructorPortalModule: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleUpdateAttendance(enr.id, 'CERTIFIE')}
-                          className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          onClick={() => void handleUpdateAttendance(enr.id, 'ABSENT')}
+                          className="px-2.5 py-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30"
                         >
-                          Certifier
+                          Absent
                         </button>
+                        <span className="inline-block pl-1 text-[11px] text-gray-400">
+                          {enr.attendanceStatus === 'CERTIFIE'
+                            ? 'Attestation délivrée'
+                            : 'QR : Responsable Formation'}
+                        </span>
                       </td>
                     </tr>
                   );
@@ -1224,6 +1339,22 @@ export const InstructorPortalModule: React.FC = () => {
           authHeaders={authHeaders}
           onSessionsChange={setSessions}
           onCoursesChange={setCourses}
+          onNotify={(msg) => setFeedbackBanner(msg)}
+          onWriteModuleReport={launchModuleReportWriter}
+        />
+      )}
+
+      {/* TAB 4B: RÉDACTEUR DE RAPPORTS DE MODULES */}
+      {activeTab === 'module_reports' && (
+        <InstructorModuleReportsPanel
+          instructor={instructor}
+          courses={courses}
+          sessions={sessions}
+          reports={moduleReports}
+          authHeaders={authHeaders}
+          initialDraftRequest={moduleReportLaunchRequest}
+          onDraftRequestConsumed={() => setModuleReportLaunchRequest(null)}
+          onReportsChange={setModuleReports}
           onNotify={(msg) => setFeedbackBanner(msg)}
         />
       )}
@@ -1269,6 +1400,9 @@ export const InstructorPortalModule: React.FC = () => {
         />
       )}
 
+      {/* TAB 7: CANAUX TRIPARTITES (CLIENT · RESPONSABLE FORMATION · FORMATEUR) */}
+      {activeTab === 'triparty' && <TriPartyChannelPanel authSpace="instructor" />}
+
       {/* Learner Preview Modal */}
       {previewCourse && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
@@ -1304,10 +1438,8 @@ export const InstructorPortalModule: React.FC = () => {
                     {previewCourse.locationOrPlatform || 'Plateforme Teranga'}
                   </span>
                 </div>
-                <div className="font-mono font-bold text-orange-600 dark:text-orange-400">
-                  {previewCourse.pricingModel === 'FREE'
-                    ? 'Gratuit'
-                    : formatFcfa(previewCourse.priceFcfa)}
+                <div className="font-bold text-orange-600 dark:text-orange-400">
+                  Sur devis
                 </div>
               </div>
 
@@ -1315,13 +1447,31 @@ export const InstructorPortalModule: React.FC = () => {
                 <h4 className="text-sm font-bold text-gray-900 dark:text-gray-100">
                   Programme détaillé ({previewCourse.chapters.length} chapitres)
                 </h4>
-                {previewCourse.chapters.map((ch, i) => (
+                {previewCourse.chapters.map((ch, i) => {
+                  const existingRep = moduleReports.find(
+                    (r) => r.courseId === previewCourse.id && r.moduleId === ch.id,
+                  );
+                  return (
                   <div
                     key={ch.id}
                     className="border border-gray-200 dark:border-gray-800 rounded-xl p-4 space-y-2.5"
                   >
-                    <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">
-                      {ch.title || `Chapitre ${i + 1}`}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">
+                        {ch.title || `Chapitre ${i + 1}`}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cId = previewCourse.id;
+                          setPreviewCourse(null);
+                          launchModuleReportWriter(cId, ch.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-orange-200 dark:border-orange-800 bg-orange-50/70 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300 text-[11px] font-semibold hover:bg-orange-100 whitespace-nowrap shrink-0"
+                      >
+                        <FileText className="w-3 h-3" />
+                        {existingRep ? 'Éditer rapport module' : 'Rédiger rapport de module'}
+                      </button>
                     </div>
                     <div className="space-y-2 pt-1">
                       {ch.lessons.map((l) => {
@@ -1357,7 +1507,8 @@ export const InstructorPortalModule: React.FC = () => {
                       })}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

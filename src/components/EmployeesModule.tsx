@@ -43,6 +43,7 @@ import {
   type PreparedCvPayload,
 } from '../lib/cvUpload';
 import { CompactImageUploader, ProfileAvatar } from './ui/MediaAvatar';
+import { PayrollFromAttendancePanel } from './PayrollFromAttendancePanel';
 import type {
   AuthSessionSummary,
   EmployeeCareerEventKind,
@@ -138,6 +139,7 @@ export const EmployeesModule: React.FC<Props> = ({ session, onNavigateHr, onAvat
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState<MainTab>('directory');
+  const [payrollSubView, setPayrollSubView] = useState<'bulletins' | 'grille'>('bulletins');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
 
   // Filters
@@ -1657,8 +1659,38 @@ export const EmployeesModule: React.FC<Props> = ({ session, onNavigateHr, onAvat
 
       {/* TAB 5: RÉMUNÉRATIONS & PAIE SÉNÉGAL */}
       {tab === 'payroll' && (
-        <div className="space-y-6">
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-x-auto">
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800">
+              <button
+                type="button"
+                onClick={() => setPayrollSubView('bulletins')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  payrollSubView === 'bulletins'
+                    ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900'
+                    : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                }`}
+              >
+                Bulletins de paie &amp; Planning pointages
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayrollSubView('grille')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  payrollSubView === 'grille'
+                    ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900'
+                    : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'
+                }`}
+              >
+                Grille salariale &amp; Social
+              </button>
+            </div>
+          </div>
+
+          {payrollSubView === 'bulletins' ? (
+            <PayrollFromAttendancePanel session={session} />
+          ) : (
+            <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-x-auto">
             <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-800 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
@@ -1738,6 +1770,7 @@ export const EmployeesModule: React.FC<Props> = ({ session, onNavigateHr, onAvat
               </tbody>
             </table>
           </div>
+          )}
         </div>
       )}
 
@@ -1981,7 +2014,7 @@ export const EmployeesModule: React.FC<Props> = ({ session, onNavigateHr, onAvat
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-gray-200 dark:border-gray-800">
-                    {data?.canManage && selectedEmployee.userId !== 'int-u-1' ? (
+                    {data?.canManage && selectedEmployee.userId !== session.userId ? (
                       <button
                         type="button"
                         onClick={() => void handleDeleteEmployee(selectedEmployee.userId)}

@@ -13,19 +13,25 @@ import {
   Hash,
   History,
   Lock,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   MonitorUp,
   Paperclip,
   Phone,
+  PhoneIncoming,
   PhoneOff,
+  Play,
   Plus,
   Radio,
+  RefreshCw,
   Reply,
   Save,
   Search,
   Send,
+  Settings,
   Smile,
   Square,
   Upload,
@@ -33,13 +39,31 @@ import {
   Users,
   Video,
   VideoOff,
+  Volume2,
   X,
 } from 'lucide-react';
 import { resolveWsUrl } from '../lib/apiBase';
 import { buildAuthHeaders, getSpaceToken } from '../lib/authHeaders';
+import { DIRECT_CHAT_FILE_ACCEPT, readChatFilesFromInput } from '../lib/chatAttachments';
+import {
+  acquireDisplayMedia,
+  acquireLocalMedia,
+  createAudioLevelMonitor,
+  createMixedRecordingStream,
+  createPresentationShareStream,
+  createSafeMediaRecorder,
+  enumerateMediaDevices,
+  type MediaDevicesSnapshot,
+  type PresentationShareSession,
+  recordingExtensionFromMime,
+  RTC_CONFIGURATION,
+  startIncomingRingtone,
+} from '../lib/teamsRtc';
+import { MessageAttachmentList, PendingChatAttachments } from './ui/ChatAttachments';
 import { ProfileAvatar } from './ui/MediaAvatar';
 import type { AuthSessionSummary } from './LoginScreen';
 import type {
+  ChatFileAttachment,
   OrganizationOption,
   TeamsCollabDoc,
   TeamsConversationKind,
@@ -47,20 +71,49 @@ import type {
   TeamsDocCategory,
   TeamsFileCategory,
   TeamsHomeworkStatus,
+  TeamsIncomingCallNotification,
   TeamsMeetingMode,
   TeamsMeetingRecord,
+  TeamsMeetingRecording,
   TeamsMessageAttachment,
   TeamsMessageRecord,
+  TeamsParticipantCallMediaState,
   TeamsParticipantSummary,
   TeamsPresenceStatus,
   TeamsSharedFile,
   TeamsWorkspacePayload,
 } from '../types';
 
+export interface PendingTeamsCallJoinRequest {
+  meetingId: string;
+  conversationId: string;
+  mode: TeamsMeetingMode;
+}
+
 interface Props {
   session?: AuthSessionSummary;
   organization?: OrganizationOption;
+  pendingCallToJoin?: PendingTeamsCallJoinRequest | null;
+  onPendingCallHandled?: () => void;
 }
+
+const RemoteAudioSink: React.FC<{ stream: MediaStream; speakerDeviceId?: string }> = ({
+  stream,
+  speakerDeviceId,
+}) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    const sinkCapable = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+    if (speakerDeviceId && typeof sinkCapable.setSinkId === 'function') {
+      void sinkCapable.setSinkId(speakerDeviceId).catch(() => {});
+    }
+    void el.play().catch(() => {});
+  }, [stream, speakerDeviceId]);
+  return <audio ref={audioRef} autoPlay playsInline className="hidden" />;
+};
 
 type ChannelViewTab = 'chat' | 'meetings' | 'collab';
 
@@ -152,7 +205,12 @@ async function readCollabFileForUpload(file: File): Promise<PendingCollabUpload>
   };
 }
 
-export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
+export const IntranetModule: React.FC<Props> = ({
+  session,
+  organization,
+  pendingCallToJoin,
+  onPendingCallHandled,
+}) => {
   const [workspace, setWorkspace] = useState<TeamsWorkspacePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -166,7 +224,7 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
   // Messaging state
   const [msgText, setMsgText] = useState('');
   const [replyTo, setReplyTo] = useState<TeamsMessageRecord | null>(null);
-  const [pendingAttachment, setPendingAttachment] = useState<TeamsMessageAttachment | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<ChatFileAttachment[]>([]);
   const [typingUsersByConv, setTypingUsersByConv] = useState<Record<string, string[]>>({});
   const typingTimeoutRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -194,7 +252,7 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
   const isRemoteDocUpdateRef = useRef(false);
   const docSyncTimerRef = useRef<number | null>(null);
 
-  // Meetings, WebRTC, Screen Share & Recording state
+  // Meetings, WebRTC, Screen Share, Devices & Recording state
   const [newMeetingOpen, setNewMeetingOpen] = useState(false);
   const [newMeetingTitle, setNewMeetingTitle] = useState('');
   const [newMeetingMode, setNewMeetingMode] = useState<TeamsMeetingMode>('VIDEO');
@@ -204,16 +262,86 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
   const [screenEnabled, setScreenEnabled] = useState(false);
   const [hardwareWarning, setHardwareWarning] = useState<string | null>(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [callElapsedSeconds, setCallElapsedSeconds] = useState(0);
+  const [localStreamState, setLocalStreamState] = useState<MediaStream | null>(null);
+  const [screenStreamState, setScreenStreamState] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteMediaMeta, setRemoteMediaMeta] = useState<Record<string, TeamsParticipantCallMediaState>>({});
+  const [peerConnStates, setPeerConnStates] = useState<Record<string, RTCPeerConnectionState>>({});
+  const [localAudioLevel, setLocalAudioLevel] = useState(0);
+  const [localSpeaking, setLocalSpeaking] = useState(false);
+  const [remoteSpeaking, setRemoteSpeaking] = useState<Record<string, boolean>>({});
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [mediaDevices, setMediaDevices] = useState<MediaDevicesSnapshot>({
+    audioInputs: [],
+    videoInputs: [],
+    audioOutputs: [],
+  });
+  const [selectedAudioDeviceId, setSelectedAudioDeviceId] = useState('');
+  const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState('');
+  const [selectedSpeakerDeviceId, setSelectedSpeakerDeviceId] = useState('');
+  const [pinnedParticipantId, setPinnedParticipantId] = useState<string | null>(null);
+  const [incomingCall, setIncomingCall] = useState<TeamsIncomingCallNotification | null>(null);
+  const [playingRecording, setPlayingRecording] = useState<TeamsMeetingRecording | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [directCallBusyUserId, setDirectCallBusyUserId] = useState<string | null>(null);
+  const [stageFeedback, setStageFeedback] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
+  const [screenPolicyBlocked, setScreenPolicyBlocked] = useState(false);
+  const [recordingBusy, setRecordingBusy] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const presentationShareRef = useRef<PresentationShareSession | null>(null);
+  const remoteStreamsRef = useRef<Record<string, MediaStream>>({});
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const peerStateRef = useRef<
+    Map<string, { makingOffer: boolean; ignoreOffer: boolean; pendingIce: RTCIceCandidateInit[] }>
+  >(new Map());
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<BlobPart[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+  const recordingCleanupRef = useRef<(() => void) | null>(null);
+  const recordingMimeRef = useRef<string>('video/webm');
+  const recordingStartedAtRef = useRef<number>(0);
+  const recordingBusyRef = useRef<boolean>(false);
+
+  // Authoritative refs so WebSocket lifecycle NEVER disconnects on tab/call/doc switches
+  const activeMeetingIdRef = useRef<string | null>(null);
+  const activeDocIdRef = useRef<string>('');
+  const currentUserIdRef = useRef<string>('');
+  const micEnabledRef = useRef<boolean>(true);
+  const camEnabledRef = useRef<boolean>(true);
+  const screenEnabledRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    remoteStreamsRef.current = remoteStreams;
+  }, [remoteStreams]);
+
+  useEffect(() => {
+    activeMeetingIdRef.current = activeMeetingId;
+  }, [activeMeetingId]);
+
+  useEffect(() => {
+    activeDocIdRef.current = activeDocId;
+  }, [activeDocId]);
+
+  useEffect(() => {
+    currentUserIdRef.current = workspace?.currentUser.userId || session?.userId || '';
+  }, [workspace?.currentUser.userId, session?.userId]);
+
+  useEffect(() => {
+    micEnabledRef.current = micEnabled;
+  }, [micEnabled]);
+
+  useEffect(() => {
+    camEnabledRef.current = camEnabled;
+  }, [camEnabled]);
+
+  useEffect(() => {
+    screenEnabledRef.current = screenEnabled;
+  }, [screenEnabled]);
 
   const activeSpace = session?.space || 'intranet';
 
@@ -243,6 +371,11 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
     void loadWorkspace(false);
   }, [loadWorkspace]);
 
+  const refreshDevices = useCallback(async () => {
+    const snap = await enumerateMediaDevices();
+    setMediaDevices(snap);
+  }, []);
+
   // --- WebRTC Peer Management ---
   const sendWs = useCallback((type: string, payload: Record<string, unknown>) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -250,20 +383,92 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
     }
   }, []);
 
+  const broadcastLocalMediaState = useCallback(
+    (meetingId: string, overrides?: Partial<TeamsParticipantCallMediaState>) => {
+      const hasAudioTrack = Boolean(localStreamRef.current?.getAudioTracks().length);
+      const hasVideoTrack = Boolean(localStreamRef.current?.getVideoTracks().length);
+      const state: TeamsParticipantCallMediaState = {
+        micEnabled: overrides?.micEnabled ?? (micEnabledRef.current && hasAudioTrack),
+        camEnabled: overrides?.camEnabled ?? (camEnabledRef.current && hasVideoTrack),
+        screenEnabled: overrides?.screenEnabled ?? screenEnabledRef.current,
+        audioOnly: overrides?.audioOnly ?? !hasVideoTrack,
+        joinedAt: new Date().toISOString(),
+      };
+      sendWs('rtc:signal', {
+        meetingId,
+        signalType: 'media-state',
+        data: state,
+      });
+      void fetch(`/api/teams/meetings/${meetingId}/state`, {
+        method: 'PATCH',
+        headers: buildAuthHeaders(activeSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({ action: 'UPDATE_MEDIA', mediaState: state }),
+      }).catch(() => {});
+    },
+    [activeSpace, sendWs],
+  );
+
+  const closePeerConnection = useCallback((targetUserId: string) => {
+    const pc = peerConnectionsRef.current.get(targetUserId);
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.onconnectionstatechange = null;
+      pc.oniceconnectionstatechange = null;
+      pc.close();
+      peerConnectionsRef.current.delete(targetUserId);
+    }
+    peerStateRef.current.delete(targetUserId);
+    setPeerConnStates((prev) => {
+      if (!(targetUserId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[targetUserId];
+      return copy;
+    });
+    setRemoteStreams((prev) => {
+      if (!(targetUserId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[targetUserId];
+      return copy;
+    });
+    setRemoteSpeaking((prev) => {
+      if (!(targetUserId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[targetUserId];
+      return copy;
+    });
+  }, []);
+
   const createPeerConnection = useCallback(
     (targetUserId: string, meetingId: string): RTCPeerConnection => {
       const existing = peerConnectionsRef.current.get(targetUserId);
-      if (existing) return existing;
+      if (existing && existing.signalingState !== 'closed' && existing.connectionState !== 'closed') {
+        return existing;
+      }
 
-      const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      const pc = new RTCPeerConnection(RTC_CONFIGURATION);
+      peerStateRef.current.set(targetUserId, {
+        makingOffer: false,
+        ignoreOffer: false,
+        pendingIce: [],
       });
 
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((track) => {
-          pc.addTrack(track, localStreamRef.current!);
-        });
-      }
+      const activeVideoTrack =
+        screenStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        null;
+      const activeAudioTrack =
+        localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live') ||
+        screenStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live') ||
+        null;
+
+      const mediaBundle = new MediaStream();
+      if (activeAudioTrack) mediaBundle.addTrack(activeAudioTrack);
+      if (activeVideoTrack) mediaBundle.addTrack(activeVideoTrack);
+      mediaBundle.getTracks().forEach((track) => {
+        pc.addTrack(track, mediaBundle);
+      });
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
@@ -271,22 +476,145 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
             meetingId,
             targetUserId,
             signalType: 'ice-candidate',
-            data: ev.candidate,
+            data: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate,
           });
         }
       };
 
       pc.ontrack = (ev) => {
-        const [stream] = ev.streams;
-        if (stream) {
-          setRemoteStreams((prev) => ({ ...prev, [targetUserId]: stream }));
+        const incomingTrack = ev.track;
+        setRemoteStreams((prev) => {
+          const base = prev[targetUserId];
+          // Merge incoming track with existing live tracks of the peer so screen-share video never drops remote audio
+          const keptTracks = (base?.getTracks() || []).filter(
+            (t) =>
+              t.readyState === 'live' &&
+              t.id !== incomingTrack.id &&
+              !(incomingTrack.kind === 'video' && t.kind === 'video'),
+          );
+          const merged = new MediaStream([...keptTracks, incomingTrack]);
+          return { ...prev, [targetUserId]: merged };
+        });
+
+        incomingTrack.onended = () => {
+          setRemoteStreams((prev) => {
+            const cur = prev[targetUserId];
+            if (!cur) return prev;
+            const liveTracks = cur.getTracks().filter((t) => t.id !== incomingTrack.id && t.readyState === 'live');
+            if (liveTracks.length === 0) {
+              const copy = { ...prev };
+              delete copy[targetUserId];
+              return copy;
+            }
+            return { ...prev, [targetUserId]: new MediaStream(liveTracks) };
+          });
+        };
+      };
+
+      pc.onconnectionstatechange = () => {
+        setPeerConnStates((prev) => ({ ...prev, [targetUserId]: pc.connectionState }));
+        if (pc.connectionState === 'failed') {
+          try {
+            pc.restartIce();
+          } catch {
+            // ignore if unsupported
+          }
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed') {
+          try {
+            pc.restartIce();
+          } catch {
+            // ignore
+          }
         }
       };
 
       peerConnectionsRef.current.set(targetUserId, pc);
+      setPeerConnStates((prev) => ({ ...prev, [targetUserId]: pc.connectionState }));
       return pc;
     },
     [sendWs],
+  );
+
+  const negotiatePeer = useCallback(
+    async (targetUserId: string, meetingId: string) => {
+      const pc = createPeerConnection(targetUserId, meetingId);
+      const st = peerStateRef.current.get(targetUserId);
+      if (!st || st.makingOffer) return;
+      try {
+        st.makingOffer = true;
+        if (pc.signalingState !== 'stable') {
+          // Wait briefly once if a collision/answer is mid-flight
+          await new Promise((r) => window.setTimeout(r, 180));
+        }
+        if (pc.signalingState !== 'stable') return;
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendWs('rtc:signal', {
+          meetingId,
+          targetUserId,
+          signalType: 'offer',
+          data: pc.localDescription || offer,
+        });
+      } catch {
+        // ignore transient signaling race
+      } finally {
+        st.makingOffer = false;
+      }
+    },
+    [createPeerConnection, sendWs],
+  );
+
+  const syncLocalTracksToAllPeers = useCallback(
+    async (meetingId: string, needsRenegotiation = false) => {
+      const audioTrack =
+        localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live') ||
+        screenStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live') ||
+        null;
+      const videoTrack =
+        screenStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        null;
+
+      const peerEntries = Array.from(peerConnectionsRef.current.entries());
+      for (const [peerId, pc] of peerEntries) {
+        if (pc.signalingState === 'closed') continue;
+        let changedStructure = needsRenegotiation;
+
+        const audioSender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+        if (audioTrack) {
+          if (audioSender) {
+            await audioSender.replaceTrack(audioTrack).catch(() => {});
+          } else {
+            pc.addTrack(audioTrack, localStreamRef.current || screenStreamRef.current || new MediaStream([audioTrack]));
+            changedStructure = true;
+          }
+        }
+
+        const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (videoTrack) {
+          const parentStream = screenStreamRef.current?.getVideoTracks().includes(videoTrack)
+            ? screenStreamRef.current!
+            : localStreamRef.current || new MediaStream([videoTrack]);
+          if (videoSender) {
+            await videoSender.replaceTrack(videoTrack).catch(() => {});
+          } else {
+            pc.addTrack(videoTrack, parentStream);
+            changedStructure = true;
+          }
+        } else if (videoSender) {
+          await videoSender.replaceTrack(null).catch(() => {});
+        }
+
+        if (changedStructure) {
+          await negotiatePeer(peerId, meetingId);
+        }
+      }
+    },
+    [negotiatePeer],
   );
 
   const handleRtcSignal = useCallback(
@@ -296,55 +624,100 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
       signalType: string;
       data?: unknown;
     }) => {
-      if (!activeMeetingId || sig.meetingId !== activeMeetingId) return;
-      if (sig.fromUserId === workspace?.currentUser.userId) return;
+      const currentMeetingId = activeMeetingIdRef.current;
+      const selfUserId = currentUserIdRef.current;
+      if (!currentMeetingId || sig.meetingId !== currentMeetingId) return;
+      if (sig.fromUserId === selfUserId) return;
 
       if (sig.signalType === 'join-call') {
-        const pc = createPeerConnection(sig.fromUserId, sig.meetingId);
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        if (sig.data && typeof sig.data === 'object') {
+          setRemoteMediaMeta((prev) => ({
+            ...prev,
+            [sig.fromUserId]: sig.data as TeamsParticipantCallMediaState,
+          }));
+        }
+        await negotiatePeer(sig.fromUserId, sig.meetingId);
+        // Share our current media state with the newly joined peer
         sendWs('rtc:signal', {
           meetingId: sig.meetingId,
           targetUserId: sig.fromUserId,
-          signalType: 'offer',
-          data: offer,
+          signalType: 'media-state',
+          data: {
+            micEnabled: micEnabledRef.current && Boolean(localStreamRef.current?.getAudioTracks().length),
+            camEnabled: camEnabledRef.current && Boolean(localStreamRef.current?.getVideoTracks().length),
+            screenEnabled: screenEnabledRef.current,
+            audioOnly: !localStreamRef.current?.getVideoTracks().length,
+            joinedAt: new Date().toISOString(),
+          },
         });
+      } else if (sig.signalType === 'media-state' && sig.data && typeof sig.data === 'object') {
+        setRemoteMediaMeta((prev) => ({
+          ...prev,
+          [sig.fromUserId]: sig.data as TeamsParticipantCallMediaState,
+        }));
       } else if (sig.signalType === 'offer' && sig.data) {
         const pc = createPeerConnection(sig.fromUserId, sig.meetingId);
+        const st = peerStateRef.current.get(sig.fromUserId);
+        const isPolite = selfUserId.localeCompare(sig.fromUserId) < 0;
+        const offerCollision = Boolean(st?.makingOffer) || pc.signalingState !== 'stable';
+        if (st) {
+          st.ignoreOffer = !isPolite && offerCollision;
+          if (st.ignoreOffer) return;
+        }
+
         await pc.setRemoteDescription(new RTCSessionDescription(sig.data as RTCSessionDescriptionInit));
+        if (st && st.pendingIce.length > 0) {
+          for (const cand of st.pendingIce.splice(0)) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          }
+        }
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         sendWs('rtc:signal', {
           meetingId: sig.meetingId,
           targetUserId: sig.fromUserId,
           signalType: 'answer',
-          data: answer,
+          data: pc.localDescription || answer,
         });
       } else if (sig.signalType === 'answer' && sig.data) {
         const pc = peerConnectionsRef.current.get(sig.fromUserId);
-        if (pc) {
+        const st = peerStateRef.current.get(sig.fromUserId);
+        if (pc && pc.signalingState === 'have-local-offer') {
           await pc.setRemoteDescription(new RTCSessionDescription(sig.data as RTCSessionDescriptionInit));
+          if (st && st.pendingIce.length > 0) {
+            for (const cand of st.pendingIce.splice(0)) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            }
+          }
         }
       } else if (sig.signalType === 'ice-candidate' && sig.data) {
         const pc = peerConnectionsRef.current.get(sig.fromUserId);
-        if (pc) {
-          await pc.addIceCandidate(new RTCIceCandidate(sig.data as RTCIceCandidateInit)).catch(() => {});
+        const st = peerStateRef.current.get(sig.fromUserId);
+        const cand = sig.data as RTCIceCandidateInit;
+        if (pc && pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        } else if (st) {
+          st.pendingIce.push(cand);
         }
       } else if (sig.signalType === 'leave-call') {
-        const pc = peerConnectionsRef.current.get(sig.fromUserId);
-        if (pc) {
-          pc.close();
-          peerConnectionsRef.current.delete(sig.fromUserId);
-        }
-        setRemoteStreams((prev) => {
-          const copy = { ...prev };
-          delete copy[sig.fromUserId];
-          return copy;
-        });
+        closePeerConnection(sig.fromUserId);
       }
     },
-    [activeMeetingId, createPeerConnection, sendWs, workspace?.currentUser.userId],
+    [closePeerConnection, createPeerConnection, negotiatePeer, sendWs],
   );
+
+  const handleRtcSignalRef = useRef(handleRtcSignal);
+  useEffect(() => {
+    handleRtcSignalRef.current = handleRtcSignal;
+  }, [handleRtcSignal]);
+
+  const negotiatePeerRef = useRef(negotiatePeer);
+  useEffect(() => {
+    negotiatePeerRef.current = negotiatePeer;
+  }, [negotiatePeer]);
+
+  // Forward-declared stopLocalMedia ref so meeting:updated END handler can invoke it safely
+  const stopLocalMediaRef = useRef<() => void>(() => {});
 
   // --- Real WebSocket Connection with Reconnect & State Sync ---
   useEffect(() => {
@@ -362,6 +735,23 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
       ws.onopen = () => {
         setWsConnected(true);
         void loadWorkspace(true);
+        // Re-announce active call membership after reconnect
+        if (activeMeetingIdRef.current) {
+          ws.send(
+            JSON.stringify({
+              type: 'rtc:signal',
+              payload: {
+                meetingId: activeMeetingIdRef.current,
+                signalType: 'join-call',
+                data: {
+                  micEnabled: micEnabledRef.current,
+                  camEnabled: camEnabledRef.current,
+                  screenEnabled: screenEnabledRef.current,
+                },
+              },
+            }),
+          );
+        }
       };
 
       ws.onmessage = (event) => {
@@ -430,6 +820,45 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                 : [updatedMtg, ...prev.meetings];
               return { ...prev, meetings: nextMeetings };
             });
+            if (updatedMtg.participantStates) {
+              setRemoteMediaMeta((prev) => ({ ...prev, ...updatedMtg.participantStates }));
+            }
+            if (updatedMtg.status === 'TERMINEE') {
+              setIncomingCall((prev) => (prev?.meetingId === updatedMtg.id ? null : prev));
+              if (activeMeetingIdRef.current === updatedMtg.id) {
+                stopLocalMediaRef.current();
+                setActiveMeetingId(null);
+                setNotice(`L’appel « ${updatedMtg.title} » a été clôturé.`);
+              }
+            }
+          } else if (msg.type === 'call:incoming' && p.meetingId) {
+            const notif = p as TeamsIncomingCallNotification;
+            if (
+              notif.callerUserId !== currentUserIdRef.current &&
+              activeMeetingIdRef.current !== notif.meetingId
+            ) {
+              setIncomingCall(notif);
+            }
+          } else if (msg.type === 'call:declined' && p.meetingId) {
+            if (activeMeetingIdRef.current === p.meetingId) {
+              setNotice(`${p.userName || 'Un participant'} a décliné l’appel.`);
+            }
+          } else if (msg.type === 'rtc:peers' && p.meetingId) {
+            if (activeMeetingIdRef.current === p.meetingId) {
+              if (p.participantStates) {
+                setRemoteMediaMeta((prev) => ({ ...prev, ...p.participantStates }));
+              }
+              const peerIds = Array.isArray(p.peerIds) ? (p.peerIds as string[]) : [];
+              // Fallback: if an existing peer has not sent an offer after 1.2s, initiate politely
+              window.setTimeout(() => {
+                if (activeMeetingIdRef.current !== p.meetingId) return;
+                peerIds.forEach((uid) => {
+                  if (uid !== currentUserIdRef.current && !peerConnectionsRef.current.has(uid)) {
+                    void negotiatePeerRef.current(uid, p.meetingId);
+                  }
+                });
+              }, 1200);
+            }
           } else if (msg.type === 'doc:updated' && p.doc) {
             const updatedDoc = p.doc as TeamsCollabDoc;
             setWorkspace((prev) => {
@@ -440,7 +869,7 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                 : [updatedDoc, ...prev.collabDocs];
               return { ...prev, collabDocs: nextDocs };
             });
-            if (updatedDoc.id === activeDocId && p.editorUserId !== session?.userId) {
+            if (updatedDoc.id === activeDocIdRef.current && p.editorUserId !== currentUserIdRef.current) {
               isRemoteDocUpdateRef.current = true;
               setDocContentBuffer(updatedDoc.content);
             }
@@ -452,7 +881,7 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
               return { ...prev, sharedFiles: [uploaded, ...prev.sharedFiles] };
             });
           } else if (msg.type === 'rtc:signal') {
-            void handleRtcSignal(p);
+            void handleRtcSignalRef.current(p);
           }
         } catch {
           // ignore invalid frame
@@ -474,7 +903,7 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (wsRef.current) wsRef.current.close();
     };
-  }, [activeSpace, activeDocId, handleRtcSignal, loadWorkspace, session?.userId]);
+  }, [activeSpace, loadWorkspace]);
 
   // Derived data for selected conversation
   const conversations = workspace?.conversations || [];
@@ -555,41 +984,31 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
     }, 1800);
   }
 
-  function handleAttachmentPick(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Fichier trop volumineux (limite 5 Mo).');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setPendingAttachment({
-        id: `att-${Date.now()}`,
-        filename: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size,
-        dataUrl: String(reader.result || ''),
-      });
-    };
-    reader.readAsDataURL(file);
+  async function handleAttachmentPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files;
     e.target.value = '';
+    const { files, error: readErr } = await readChatFilesFromInput(picked, pendingAttachments.length);
+    if (readErr) setError(readErr);
+    if (files.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...files]);
+    }
   }
 
   async function handleSendMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeConversation || (!msgText.trim() && !pendingAttachment)) return;
+    if (!activeConversation || (!msgText.trim() && pendingAttachments.length === 0)) return;
 
     const payloadBody = {
       conversationId: activeConversation.id,
       content: msgText.trim(),
       replyToId: replyTo?.id,
-      attachment: pendingAttachment ?? undefined,
+      attachment: pendingAttachments[0] as TeamsMessageAttachment | undefined,
+      attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
     };
 
     setMsgText('');
     setReplyTo(null);
-    setPendingAttachment(null);
+    setPendingAttachments([]);
     sendWs('typing:update', { conversationId: activeConversation.id, isTyping: false });
 
     const res = await fetch('/api/teams/messages', {
@@ -880,58 +1299,199 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
 
   // --- Audio / Video / Screen-share / Recording Lifecycle ---
   const stopLocalMedia = useCallback(() => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
+    const mr = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (mr) {
+      mr.onstop = null;
+      mr.ondataavailable = null;
+      mr.onerror = null;
+      if (mr.state !== 'inactive') {
+        try {
+          mr.stop();
+        } catch {
+          // ignore already inactive
+        }
+      }
+    }
+    recordedChunksRef.current = [];
+    recordingStartedAtRef.current = 0;
+    recordingBusyRef.current = false;
+    setRecordingBusy(false);
+
+    if (recordingCleanupRef.current) {
+      recordingCleanupRef.current();
+      recordingCleanupRef.current = null;
     }
     if (recordTimerRef.current) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
     }
+    if (presentationShareRef.current) {
+      presentationShareRef.current.cleanup();
+      presentationShareRef.current = null;
+    }
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     screenStreamRef.current = null;
+    setLocalStreamState(null);
+    setScreenStreamState(null);
     peerConnectionsRef.current.forEach((pc) => pc.close());
     peerConnectionsRef.current.clear();
+    peerStateRef.current.clear();
+    setPeerConnStates({});
     setRemoteStreams({});
+    setRemoteMediaMeta({});
+    setRemoteSpeaking({});
+    setLocalAudioLevel(0);
+    setLocalSpeaking(false);
     setScreenEnabled(false);
+    setScreenPolicyBlocked(false);
+    setStageFeedback(null);
     setRecordingSeconds(0);
+    setCallElapsedSeconds(0);
+    setDevicesOpen(false);
+    setPinnedParticipantId(null);
   }, []);
 
-  async function joinMeetingCall(meeting: TeamsMeetingRecord) {
-    setHardwareWarning(null);
-    const wantVideo = meeting.mode !== 'AUDIO';
-    setCamEnabled(wantVideo);
-    setMicEnabled(true);
+  useEffect(() => {
+    stopLocalMediaRef.current = stopLocalMedia;
+  }, [stopLocalMedia]);
 
-    try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: wantVideo });
-        localStreamRef.current = stream;
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = stream;
-        }
-      } else {
-        setHardwareWarning('Périphérique audio/vidéo indisponible dans ce navigateur (mode salle connectée actif).');
+  // Keep <video ref={localVideoRef} /> always bound to screen or camera stream after mount/tab switches
+  useEffect(() => {
+    const el = localVideoRef.current;
+    if (!el) return;
+    const targetStream = screenStreamState || localStreamState;
+    if (targetStream && targetStream.getVideoTracks().some((t) => t.readyState === 'live')) {
+      if (el.srcObject !== targetStream) {
+        el.srcObject = targetStream;
       }
-    } catch {
-      setHardwareWarning('Accès caméra/micro refusé ou absent — vous restez connecté en mode écoute/partage.');
+      void el.play().catch(() => {});
+    } else if (el.srcObject) {
+      el.srcObject = null;
+    }
+  }, [activeMeetingId, channelTab, screenStreamState, localStreamState, camEnabled, screenEnabled, pinnedParticipantId]);
+
+  // Monitor real-time local microphone audio level
+  useEffect(() => {
+    const stopMon = createAudioLevelMonitor(localStreamState, (lvl, speaking) => {
+      setLocalAudioLevel(lvl);
+      setLocalSpeaking(speaking);
+    });
+    return () => stopMon();
+  }, [localStreamState]);
+
+  // Monitor real-time remote participant audio levels
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+    Object.entries(remoteStreams).forEach(([uid, stream]) => {
+      cleanups.push(
+        createAudioLevelMonitor(stream, (_, speaking) => {
+          setRemoteSpeaking((prev) => (prev[uid] === speaking ? prev : { ...prev, [uid]: speaking }));
+        }),
+      );
+    });
+    return () => {
+      cleanups.forEach((fn) => fn());
+    };
+  }, [remoteStreams]);
+
+  // Live call duration timer
+  useEffect(() => {
+    if (!activeMeetingId) {
+      setCallElapsedSeconds(0);
+      return;
+    }
+    setCallElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setCallElapsedSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeMeetingId]);
+
+  // Incoming call ringtone loop
+  useEffect(() => {
+    if (!incomingCall) return;
+    const stopRing = startIncomingRingtone();
+    return () => stopRing();
+  }, [incomingCall]);
+
+  async function joinMeetingCall(meeting: TeamsMeetingRecord, overrideVideo?: boolean) {
+    // Clean up any previous call before joining another
+    if (activeMeetingIdRef.current && activeMeetingIdRef.current !== meeting.id) {
+      const prevId = activeMeetingIdRef.current;
+      sendWs('rtc:signal', { meetingId: prevId, signalType: 'leave-call' });
+      stopLocalMedia();
+      void fetch(`/api/teams/meetings/${prevId}/state`, {
+        method: 'PATCH',
+        headers: buildAuthHeaders(activeSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({ action: 'LEAVE' }),
+      }).catch(() => {});
     }
 
+    setIncomingCall((prev) => (prev?.meetingId === meeting.id ? null : prev));
+    setHardwareWarning(null);
+    const wantVideo = overrideVideo !== undefined ? overrideVideo : meeting.mode !== 'AUDIO';
+
+    const media = await acquireLocalMedia({
+      wantAudio: true,
+      wantVideo,
+      audioDeviceId: selectedAudioDeviceId || undefined,
+      videoDeviceId: selectedVideoDeviceId || undefined,
+    });
+
+    localStreamRef.current = media.stream;
+    setLocalStreamState(media.stream);
+    setMicEnabled(media.hasAudio);
+    setCamEnabled(wantVideo && media.hasVideo);
+    setHardwareWarning(media.warning);
+
+    void refreshDevices();
+
+    setActiveConvId(meeting.conversationId);
     setActiveMeetingId(meeting.id);
+    activeMeetingIdRef.current = meeting.id;
     setChannelTab('meetings');
+
+    const myMediaState: TeamsParticipantCallMediaState = {
+      micEnabled: media.hasAudio,
+      camEnabled: wantVideo && media.hasVideo,
+      screenEnabled: false,
+      audioOnly: !media.hasVideo,
+      joinedAt: new Date().toISOString(),
+    };
 
     await fetch(`/api/teams/meetings/${meeting.id}/state`, {
       method: 'PATCH',
       headers: buildAuthHeaders(activeSpace, true),
       credentials: 'include',
-      body: JSON.stringify({ action: 'JOIN' }),
+      body: JSON.stringify({ action: 'JOIN', mediaState: myMediaState }),
     }).then(async (r) => {
-      if (r.ok) setWorkspace(await r.json());
+      if (r.ok) {
+        const json = (await r.json()) as TeamsWorkspacePayload;
+        setWorkspace(json);
+        if (meeting.participantStates) {
+          setRemoteMediaMeta((prev) => ({ ...prev, ...meeting.participantStates }));
+        }
+      }
     });
 
-    sendWs('rtc:signal', { meetingId: meeting.id, signalType: 'join-call' });
+    sendWs('rtc:signal', { meetingId: meeting.id, signalType: 'join-call', data: myMediaState });
   }
+
+  // Auto-join if redirected from app-wide incoming call banner
+  useEffect(() => {
+    if (!pendingCallToJoin || !workspace) return;
+    const mtg = workspace.meetings.find((m) => m.id === pendingCallToJoin.meetingId);
+    if (mtg) {
+      void joinMeetingCall(mtg, pendingCallToJoin.mode !== 'AUDIO');
+      onPendingCallHandled?.();
+    } else {
+      void loadWorkspace(true);
+    }
+  }, [pendingCallToJoin, workspace]);
 
   async function startQuickMeeting(mode: TeamsMeetingMode, customTitle?: string) {
     if (!activeConversation) return;
@@ -957,10 +1517,58 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
     await joinMeetingCall(json.meeting);
   }
 
+  async function startDirectCall(targetUserId: string, mode: 'AUDIO' | 'VIDEO') {
+    if (directCallBusyUserId) return;
+    setDirectCallBusyUserId(targetUserId);
+    try {
+      const res = await fetch('/api/teams/calls/direct', {
+        method: 'POST',
+        headers: buildAuthHeaders(activeSpace, true),
+        credentials: 'include',
+        body: JSON.stringify({ targetUserId, mode }),
+      });
+      const json = (await res.json()) as TeamsWorkspacePayload & {
+        conversation?: TeamsConversationRecord;
+        meeting?: TeamsMeetingRecord;
+        error?: string;
+      };
+      if (!res.ok || !json.meeting) {
+        setError(json.error || 'Appel direct impossible.');
+        return;
+      }
+      setWorkspace(json);
+      if (json.conversation) setActiveConvId(json.conversation.id);
+      await joinMeetingCall(json.meeting, mode === 'VIDEO');
+    } finally {
+      setDirectCallBusyUserId(null);
+    }
+  }
+
+  function declineIncomingCall(notif: TeamsIncomingCallNotification) {
+    setIncomingCall(null);
+    sendWs('call:decline', { meetingId: notif.meetingId });
+    void fetch(`/api/teams/meetings/${notif.meetingId}/state`, {
+      method: 'PATCH',
+      headers: buildAuthHeaders(activeSpace, true),
+      credentials: 'include',
+      body: JSON.stringify({ action: 'DECLINE' }),
+    }).catch(() => {});
+  }
+
   async function leaveOrEndMeeting(meetingId: string, endForAll = false) {
+    // Save active local recording cleanly before leaving/ending the call
+    const currentMtg = (workspace?.meetings || []).find((m) => m.id === meetingId);
+    if (
+      currentMtg &&
+      (currentMtg.isRecording || (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive'))
+    ) {
+      await stopAndSaveRecording(currentMtg);
+    }
+
     sendWs('rtc:signal', { meetingId, signalType: 'leave-call' });
     stopLocalMedia();
     setActiveMeetingId(null);
+    activeMeetingIdRef.current = null;
 
     const res = await fetch(`/api/teams/meetings/${meetingId}/state`, {
       method: 'PATCH',
@@ -971,175 +1579,555 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
     if (res.ok) setWorkspace(await res.json());
   }
 
-  function toggleMic() {
-    const next = !micEnabled;
-    setMicEnabled(next);
-    localStreamRef.current?.getAudioTracks().forEach((t) => {
-      t.enabled = next;
+  async function retryHardwareAccess(meeting: TeamsMeetingRecord) {
+    setHardwareWarning(null);
+    const wantVideo = camEnabled || meeting.mode !== 'AUDIO';
+    const media = await acquireLocalMedia({
+      wantAudio: true,
+      wantVideo,
+      audioDeviceId: selectedAudioDeviceId || undefined,
+      videoDeviceId: selectedVideoDeviceId || undefined,
     });
-  }
-
-  function toggleCam() {
-    const next = !camEnabled;
-    setCamEnabled(next);
-    localStreamRef.current?.getVideoTracks().forEach((t) => {
-      t.enabled = next;
-    });
-  }
-
-  async function toggleScreenShare(meetingId: string) {
-    if (screenEnabled) {
-      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-      setScreenEnabled(false);
-      if (localVideoRef.current) localVideoRef.current.srcObject = localStreamRef.current;
-      await fetch(`/api/teams/meetings/${meetingId}/state`, {
-        method: 'PATCH',
-        headers: buildAuthHeaders(activeSpace, true),
-        credentials: 'include',
-        body: JSON.stringify({ action: 'STOP_SCREEN' }),
-      }).then(async (r) => {
-        if (r.ok) setWorkspace(await r.json());
+    if (media.stream) {
+      localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = media.stream;
+      setLocalStreamState(media.stream);
+      setMicEnabled(media.hasAudio);
+      setCamEnabled(wantVideo && media.hasVideo);
+      await syncLocalTracksToAllPeers(meeting.id, true);
+      broadcastLocalMediaState(meeting.id, {
+        micEnabled: media.hasAudio,
+        camEnabled: wantVideo && media.hasVideo,
+        audioOnly: !media.hasVideo,
       });
+      void refreshDevices();
+    }
+    setHardwareWarning(media.warning);
+  }
+
+  async function toggleMic() {
+    const meetingId = activeMeetingIdRef.current;
+    const existingAudio = localStreamRef.current?.getAudioTracks() || [];
+
+    if (existingAudio.length === 0) {
+      // User was in listen-only mode — acquire mic right now and add to peers
+      const media = await acquireLocalMedia({
+        wantAudio: true,
+        wantVideo: false,
+        audioDeviceId: selectedAudioDeviceId || undefined,
+      });
+      if (!media.stream || media.stream.getAudioTracks().length === 0) {
+        setHardwareWarning(media.warning || 'Microphone inaccessible.');
+        return;
+      }
+      const newTrack = media.stream.getAudioTracks()[0];
+      const base = localStreamRef.current
+        ? new MediaStream([...localStreamRef.current.getTracks(), newTrack])
+        : media.stream;
+      localStreamRef.current = base;
+      setLocalStreamState(base);
+      setMicEnabled(true);
+      setHardwareWarning(null);
+      if (meetingId) {
+        await syncLocalTracksToAllPeers(meetingId, true);
+        broadcastLocalMediaState(meetingId, { micEnabled: true });
+      }
+      void refreshDevices();
       return;
     }
 
-    try {
-      if (!navigator.mediaDevices?.getDisplayMedia) {
-        setError('Partage d’écran non supporté dans cet environnement.');
-        return;
-      }
-      const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-      screenStreamRef.current = screenStream;
-      setScreenEnabled(true);
-      if (localVideoRef.current) localVideoRef.current.srcObject = screenStream;
-
-      const screenTrack = screenStream.getVideoTracks()[0];
-      screenTrack.onended = () => {
-        void toggleScreenShare(meetingId);
-      };
-
-      peerConnectionsRef.current.forEach((pc) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender && screenTrack) {
-          void sender.replaceTrack(screenTrack);
-        }
-      });
-
-      await fetch(`/api/teams/meetings/${meetingId}/state`, {
-        method: 'PATCH',
-        headers: buildAuthHeaders(activeSpace, true),
-        credentials: 'include',
-        body: JSON.stringify({ action: 'START_SCREEN' }),
-      }).then(async (r) => {
-        if (r.ok) setWorkspace(await r.json());
-      });
-    } catch {
-      setError('Partage d’écran annulé.');
+    const next = !micEnabled;
+    setMicEnabled(next);
+    existingAudio.forEach((t) => {
+      t.enabled = next;
+    });
+    if (meetingId) {
+      broadcastLocalMediaState(meetingId, { micEnabled: next });
     }
   }
 
-  async function toggleMeetingRecording(meeting: TeamsMeetingRecord) {
-    if (meeting.isRecording) {
-      // Stop recording
-      if (recordTimerRef.current) {
-        window.clearInterval(recordTimerRef.current);
-        recordTimerRef.current = null;
+  async function toggleCam() {
+    const meetingId = activeMeetingIdRef.current;
+    const existingVideo = localStreamRef.current?.getVideoTracks() || [];
+
+    if (existingVideo.length === 0) {
+      // User started in AUDIO mode or camera failed initially — acquire camera dynamically
+      const media = await acquireLocalMedia({
+        wantAudio: false,
+        wantVideo: true,
+        videoDeviceId: selectedVideoDeviceId || undefined,
+      });
+      if (!media.stream || media.stream.getVideoTracks().length === 0) {
+        setHardwareWarning(media.warning || 'Caméra inaccessible.');
+        return;
       }
-      const duration = Math.max(1, recordingSeconds);
-      setRecordingSeconds(0);
+      const newTrack = media.stream.getVideoTracks()[0];
+      const base = localStreamRef.current
+        ? new MediaStream([...localStreamRef.current.getTracks(), newTrack])
+        : media.stream;
+      localStreamRef.current = base;
+      setLocalStreamState(base);
+      setCamEnabled(true);
+      if (!hardwareWarning?.includes('Micro')) setHardwareWarning(null);
+      if (meetingId) {
+        await syncLocalTracksToAllPeers(meetingId, true);
+        broadcastLocalMediaState(meetingId, { camEnabled: true, audioOnly: false });
+      }
+      void refreshDevices();
+      return;
+    }
 
-      let dataUrl: string | undefined;
-      let sizeBytes = 64000;
+    const next = !camEnabled;
+    setCamEnabled(next);
+    existingVideo.forEach((t) => {
+      t.enabled = next;
+    });
+    if (meetingId) {
+      broadcastLocalMediaState(meetingId, { camEnabled: next });
+    }
+  }
 
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        const mr = mediaRecorderRef.current;
-        await new Promise<void>((resolve) => {
-          mr.onstop = () => resolve();
-          mr.stop();
+  async function switchAudioInput(deviceId: string) {
+    setSelectedAudioDeviceId(deviceId);
+    const media = await acquireLocalMedia({ wantAudio: true, wantVideo: false, audioDeviceId: deviceId });
+    if (!media.stream || !media.stream.getAudioTracks().length) {
+      setHardwareWarning(media.warning);
+      return;
+    }
+    const newTrack = media.stream.getAudioTracks()[0];
+    newTrack.enabled = micEnabled;
+    localStreamRef.current?.getAudioTracks().forEach((t) => t.stop());
+    const videoTracks = localStreamRef.current?.getVideoTracks() || [];
+    const nextStream = new MediaStream([newTrack, ...videoTracks]);
+    localStreamRef.current = nextStream;
+    setLocalStreamState(nextStream);
+    if (activeMeetingIdRef.current) {
+      await syncLocalTracksToAllPeers(activeMeetingIdRef.current, false);
+    }
+  }
+
+  async function switchVideoInput(deviceId: string) {
+    setSelectedVideoDeviceId(deviceId);
+    const media = await acquireLocalMedia({ wantAudio: false, wantVideo: true, videoDeviceId: deviceId });
+    if (!media.stream || !media.stream.getVideoTracks().length) {
+      setHardwareWarning(media.warning);
+      return;
+    }
+    const newTrack = media.stream.getVideoTracks()[0];
+    newTrack.enabled = camEnabled;
+    localStreamRef.current?.getVideoTracks().forEach((t) => t.stop());
+    const audioTracks = localStreamRef.current?.getAudioTracks() || [];
+    const nextStream = new MediaStream([...audioTracks, newTrack]);
+    localStreamRef.current = nextStream;
+    setLocalStreamState(nextStream);
+    if (activeMeetingIdRef.current) {
+      await syncLocalTracksToAllPeers(activeMeetingIdRef.current, false);
+    }
+  }
+
+  const stopScreenShare = useCallback(
+    async (meetingId: string) => {
+      if (!screenStreamRef.current && !screenEnabledRef.current && !presentationShareRef.current) return;
+      if (presentationShareRef.current) {
+        presentationShareRef.current.cleanup();
+        presentationShareRef.current = null;
+      }
+      screenStreamRef.current?.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+      screenStreamRef.current = null;
+      setScreenStreamState(null);
+      setScreenEnabled(false);
+
+      if (activeMeetingIdRef.current === meetingId) {
+        await syncLocalTracksToAllPeers(meetingId, false);
+        broadcastLocalMediaState(meetingId, { screenEnabled: false });
+
+        await fetch(`/api/teams/meetings/${meetingId}/state`, {
+          method: 'PATCH',
+          headers: buildAuthHeaders(activeSpace, true),
+          credentials: 'include',
+          body: JSON.stringify({ action: 'STOP_SCREEN' }),
+        }).then(async (r) => {
+          if (r.ok) setWorkspace(await r.json());
         });
-        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
-        recordedChunksRef.current = [];
-        sizeBytes = blob.size;
-        if (blob.size > 0 && blob.size <= 3_500_000) {
-          dataUrl = await new Promise<string>((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ''));
-            reader.readAsDataURL(blob);
-          });
-        }
       }
+    },
+    [activeSpace, broadcastLocalMediaState, syncLocalTracksToAllPeers],
+  );
+
+  async function activateScreenStream(meetingId: string, screenStream: MediaStream, label?: string) {
+    screenStreamRef.current = screenStream;
+    setScreenStreamState(screenStream);
+    setScreenEnabled(true);
+    setScreenPolicyBlocked(false);
+    setStageFeedback(label ? { kind: 'info', text: label } : null);
+
+    const screenTrack = screenStream.getVideoTracks()[0];
+    if (screenTrack) {
+      screenTrack.onended = () => {
+        void stopScreenShare(meetingId);
+      };
+    }
+
+    await syncLocalTracksToAllPeers(meetingId, true);
+    broadcastLocalMediaState(meetingId, { screenEnabled: true });
+
+    await fetch(`/api/teams/meetings/${meetingId}/state`, {
+      method: 'PATCH',
+      headers: buildAuthHeaders(activeSpace, true),
+      credentials: 'include',
+      body: JSON.stringify({ action: 'START_SCREEN' }),
+    }).then(async (r) => {
+      if (r.ok) setWorkspace(await r.json());
+    });
+  }
+
+  async function startVisualPresentationShare(meeting: TeamsMeetingRecord, file?: File) {
+    if (presentationShareRef.current) {
+      presentationShareRef.current.cleanup();
+      presentationShareRef.current = null;
+    }
+
+    let imageDataUrl: string | null = null;
+    let slideBody = `Partage en direct par ${workspace?.currentUser.name || session?.name || 'Intervenant'} dans « ${meeting.title} ».`;
+
+    if (file) {
+      if (file.size > 8 * 1024 * 1024) {
+        setStageFeedback({ kind: 'error', text: 'Image support trop volumineuse (max 8 Mo).' });
+        return;
+      }
+      if (file.type.startsWith('image/')) {
+        imageDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Lecture image impossible.'));
+          reader.readAsDataURL(file);
+        });
+      } else {
+        const txt = await file.text().catch(() => '');
+        if (txt.trim()) slideBody = txt.trim().slice(0, 900);
+      }
+    }
+
+    const pres = createPresentationShareStream({
+      title: file ? `${meeting.title} — ${file.name}` : meeting.title,
+      presenterName: workspace?.currentUser.name || session?.name || 'Animateur',
+      imageDataUrl,
+      imageLabel: file?.name,
+      slideBody,
+    });
+    if (!pres) {
+      setStageFeedback({ kind: 'error', text: 'Partage visuel non pris en charge par ce navigateur.' });
+      return;
+    }
+
+    presentationShareRef.current = pres;
+    await activateScreenStream(
+      meeting.id,
+      pres.stream,
+      file
+        ? `Support visuel partagé : ${file.name}`
+        : 'Tableau de présentation partagé en direct avec les participants.',
+    );
+  }
+
+  async function toggleScreenShare(meetingId: string) {
+    if (screenEnabledRef.current || screenStreamRef.current) {
+      await stopScreenShare(meetingId);
+      return;
+    }
+
+    setStageFeedback(null);
+    const result = await acquireDisplayMedia();
+    if (!result.stream) {
+      setScreenPolicyBlocked(result.blockedByPolicy);
+      const msg = result.errorMessage || 'Partage d’écran impossible.';
+      setStageFeedback({ kind: 'error', text: msg });
+      if (!result.blockedByPolicy && result.errorCode !== 'CANCELLED') {
+        setError(msg);
+      }
+      return;
+    }
+
+    await activateScreenStream(
+      meetingId,
+      result.stream,
+      result.hasAudio ? 'Écran et audio système partagés.' : undefined,
+    );
+  }
+
+  const stopAndSaveRecording = useCallback(
+    async (meeting: TeamsMeetingRecord) => {
+      if (recordingBusyRef.current) return;
+      recordingBusyRef.current = true;
+      setRecordingBusy(true);
+
+      try {
+        if (recordTimerRef.current) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+
+        const elapsedByClock = recordingStartedAtRef.current
+          ? Math.round((Date.now() - recordingStartedAtRef.current) / 1000)
+          : 0;
+        const duration = Math.max(1, elapsedByClock, recordingSeconds);
+        recordingStartedAtRef.current = 0;
+        setRecordingSeconds(0);
+
+        let dataUrl: string | undefined;
+        let sizeBytes = 0;
+        let mimeType = recordingMimeRef.current || (meeting.mode === 'AUDIO' ? 'audio/webm' : 'video/webm');
+        let oversizedLocalBlobUrl: string | null = null;
+        let recordFailedMessage: string | null = null;
+
+        const mr = mediaRecorderRef.current;
+        mediaRecorderRef.current = null;
+
+        if (mr) {
+          if (mr.state !== 'inactive') {
+            await new Promise<void>((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                resolve();
+              };
+              const timeoutId = window.setTimeout(finish, 1800);
+              mr.onstop = () => {
+                window.clearTimeout(timeoutId);
+                finish();
+              };
+              try {
+                if (mr.state === 'recording') mr.requestData();
+              } catch {
+                // ignore if browser does not allow requestData before stop
+              }
+              try {
+                mr.stop();
+              } catch {
+                window.clearTimeout(timeoutId);
+                finish();
+              }
+            });
+          }
+
+          const firstChunkType = recordedChunksRef.current.find(
+            (c): c is Blob => c instanceof Blob && Boolean(c.type),
+          )?.type;
+          mimeType = firstChunkType || mr.mimeType || mimeType;
+
+          const blob = new Blob(recordedChunksRef.current, { type: mimeType });
+          recordedChunksRef.current = [];
+          sizeBytes = blob.size;
+
+          if (blob.size === 0) {
+            recordFailedMessage =
+              'Aucune donnée vidéo/audio capturée pendant l’enregistrement (durée trop courte ou flux bloqué).';
+          } else if (blob.size <= 12_000_000) {
+            dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(new Error('Encodage de l’enregistrement impossible.'));
+              reader.readAsDataURL(blob);
+            });
+          } else {
+            oversizedLocalBlobUrl = URL.createObjectURL(blob);
+            recordFailedMessage = `Enregistrement de ${(blob.size / (1024 * 1024)).toFixed(1)} Mo supérieur à la limite serveur (12 Mo) — téléchargement local déclenché.`;
+          }
+        }
+
+        if (recordingCleanupRef.current) {
+          recordingCleanupRef.current();
+          recordingCleanupRef.current = null;
+        }
+
+        if (oversizedLocalBlobUrl) {
+          const a = document.createElement('a');
+          a.href = oversizedLocalBlobUrl;
+          a.download = `${meeting.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${recordingExtensionFromMime(mimeType)}`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => URL.revokeObjectURL(oversizedLocalBlobUrl!), 10_000);
+        }
+
+        const res = await fetch(`/api/teams/meetings/${meeting.id}/state`, {
+          method: 'PATCH',
+          headers: buildAuthHeaders(activeSpace, true),
+          credentials: 'include',
+          body: JSON.stringify({
+            action: 'STOP_RECORDING',
+            recordingDurationSeconds: duration,
+            recordingSizeBytes: Math.max(256, sizeBytes || 1024),
+            recordingMimeType: mimeType,
+            recordingDataUrl: dataUrl,
+          }),
+        });
+        const json = (await res.json()) as TeamsWorkspacePayload & { error?: string };
+        if (res.ok) {
+          setWorkspace(json);
+          if (recordFailedMessage) {
+            setStageFeedback({ kind: 'error', text: recordFailedMessage });
+            setError(recordFailedMessage);
+          } else if (dataUrl) {
+            setStageFeedback({ kind: 'info', text: 'Enregistrement vidéo sauvegardé et prêt à lire.' });
+            setNotice('Enregistrement sauvegardé dans la réunion et les fichiers du canal.');
+          }
+        } else {
+          const errMsg = json.error || 'Échec de l’enregistrement côté serveur.';
+          setStageFeedback({ kind: 'error', text: errMsg });
+          setError(errMsg);
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Erreur lors de la finalisation de l’enregistrement.';
+        setStageFeedback({ kind: 'error', text: msg });
+        setError(msg);
+      } finally {
+        recordingBusyRef.current = false;
+        setRecordingBusy(false);
+      }
+    },
+    [activeSpace, recordingSeconds],
+  );
+
+  async function toggleMeetingRecording(meeting: TeamsMeetingRecord) {
+    if (recordingBusyRef.current) return;
+    setStageFeedback(null);
+
+    if (meeting.isRecording || (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive')) {
+      await stopAndSaveRecording(meeting);
+      return;
+    }
+
+    recordingBusyRef.current = true;
+    setRecordingBusy(true);
+    try {
+      const mixed = await createMixedRecordingStream({
+        localStream: localStreamRef.current,
+        screenStream: screenStreamRef.current,
+        remoteStreams: remoteStreamsRef.current,
+        fallbackTitle: meeting.title,
+        getLocalStream: () => localStreamRef.current,
+        getScreenStream: () => screenStreamRef.current,
+        getRemoteStreams: () => remoteStreamsRef.current,
+        getParticipantNames: () => meeting.activeParticipantNames,
+      });
+
+      if (!mixed.stream) {
+        mixed.cleanup();
+        const msg = 'Impossible de créer le flux d’enregistrement vidéo dans ce navigateur.';
+        setStageFeedback({ kind: 'error', text: msg });
+        setError(msg);
+        return;
+      }
+
+      let created: { recorder: MediaRecorder; mimeType: string };
+      try {
+        created = createSafeMediaRecorder(mixed.stream, mixed.hasVideo, mixed.hasAudio);
+      } catch (e) {
+        mixed.cleanup();
+        const msg =
+          e instanceof Error
+            ? `Enregistrement vidéo impossible : ${e.message}`
+            : 'Initialisation de MediaRecorder impossible.';
+        setStageFeedback({ kind: 'error', text: msg });
+        setError(msg);
+        return;
+      }
+
+      recordedChunksRef.current = [];
+      const mr = created.recorder;
+      recordingMimeRef.current = created.mimeType;
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+      mr.onerror = () => {
+        setStageFeedback({
+          kind: 'error',
+          text: 'Erreur du flux MediaRecorder pendant la capture vidéo.',
+        });
+      };
+
+      try {
+        mr.start(1000);
+      } catch (e) {
+        mixed.cleanup();
+        const msg =
+          e instanceof Error
+            ? `Démarrage enregistrement impossible : ${e.message}`
+            : 'Impossible de démarrer la capture vidéo.';
+        setStageFeedback({ kind: 'error', text: msg });
+        setError(msg);
+        return;
+      }
+
+      recordingCleanupRef.current = mixed.cleanup;
+      mediaRecorderRef.current = mr;
+      recordingStartedAtRef.current = Date.now();
+      setRecordingSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds(Math.max(0, Math.floor((Date.now() - recordingStartedAtRef.current) / 1000)));
+      }, 1000);
 
       const res = await fetch(`/api/teams/meetings/${meeting.id}/state`, {
         method: 'PATCH',
         headers: buildAuthHeaders(activeSpace, true),
         credentials: 'include',
-        body: JSON.stringify({
-          action: 'STOP_RECORDING',
-          recordingDurationSeconds: duration,
-          recordingSizeBytes: sizeBytes,
-          recordingDataUrl: dataUrl,
-        }),
+        body: JSON.stringify({ action: 'START_RECORDING' }),
       });
+      const json = (await res.json()) as TeamsWorkspacePayload & { error?: string };
       if (res.ok) {
-        setWorkspace(await res.json());
-        setNotice('Enregistrement sauvegardé dans la réunion et les fichiers du canal.');
-      }
-      return;
-    }
-
-    // Start recording using active screen/camera stream or synthesized canvas stream
-    let streamToRecord = screenStreamRef.current || localStreamRef.current;
-    if (!streamToRecord && typeof document !== 'undefined') {
-      const canvas = document.createElement('canvas');
-      canvas.width = 640;
-      canvas.height = 360;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(0, 0, 640, 360);
-        ctx.fillStyle = '#10b981';
-        ctx.font = 'bold 20px "Sora", "Plus Jakarta Sans", sans-serif';
-        ctx.fillText(meeting.title, 32, 180);
-      }
-      if (typeof canvas.captureStream === 'function') {
-        streamToRecord = canvas.captureStream(5);
-      }
-    }
-
-    if (streamToRecord && typeof MediaRecorder !== 'undefined') {
-      try {
-        recordedChunksRef.current = [];
-        const mr = new MediaRecorder(streamToRecord);
-        mr.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
-        };
-        mr.start(1000);
-        mediaRecorderRef.current = mr;
-      } catch {
+        setWorkspace(json);
+      } else {
+        if (mr.state !== 'inactive') {
+          try {
+            mr.stop();
+          } catch {
+            // ignore
+          }
+        }
         mediaRecorderRef.current = null;
+        mixed.cleanup();
+        recordingCleanupRef.current = null;
+        if (recordTimerRef.current) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        const msg = json.error || 'Impossible de démarrer l’enregistrement sur le serveur.';
+        setStageFeedback({ kind: 'error', text: msg });
+        setError(msg);
       }
+    } finally {
+      recordingBusyRef.current = false;
+      setRecordingBusy(false);
     }
-
-    setRecordingSeconds(0);
-    recordTimerRef.current = window.setInterval(() => {
-      setRecordingSeconds((s) => s + 1);
-    }, 1000);
-
-    const res = await fetch(`/api/teams/meetings/${meeting.id}/state`, {
-      method: 'PATCH',
-      headers: buildAuthHeaders(activeSpace, true),
-      credentials: 'include',
-      body: JSON.stringify({ action: 'START_RECORDING' }),
-    });
-    if (res.ok) setWorkspace(await res.json());
   }
 
   useEffect(() => {
     return () => {
+      const mId = activeMeetingIdRef.current;
+      if (mId) {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({ type: 'rtc:signal', payload: { meetingId: mId, signalType: 'leave-call' } }),
+          );
+        }
+        void fetch(`/api/teams/meetings/${mId}/state`, {
+          method: 'PATCH',
+          headers: buildAuthHeaders(activeSpace, true),
+          credentials: 'include',
+          keepalive: true,
+          body: JSON.stringify({ action: 'LEAVE' }),
+        }).catch(() => {});
+      }
       stopLocalMedia();
     };
-  }, [stopLocalMedia]);
+  }, [activeSpace, stopLocalMedia]);
 
   const activeMeeting = useMemo(
     () => (workspace?.meetings || []).find((m) => m.id === activeMeetingId) || null,
@@ -1378,14 +2366,34 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                           <div className="text-[10px] text-slate-500 truncate">{person.title}</div>
                         </div>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleQuickDm(person.userId)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
-                        title="Message privé"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={directCallBusyUserId === person.userId}
+                          onClick={() => void startDirectCall(person.userId, 'AUDIO')}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-40"
+                          title="Appel vocal direct"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={directCallBusyUserId === person.userId}
+                          onClick={() => void startDirectCall(person.userId, 'VIDEO')}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-40"
+                          title="Appel vidéo direct"
+                        >
+                          <Video className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickDm(person.userId)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+                          title="Message privé"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -1446,6 +2454,62 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                   </button>
                 </div>
               </div>
+
+              {/* Persistent Floating Mini-Call Bar when browsing Messagerie or Coédition during a live call */}
+              {activeMeeting && channelTab !== 'meetings' && (
+                <div className="mx-4 mt-3 rounded-xl border border-emerald-500/40 bg-slate-950 text-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{activeMeeting.title}</div>
+                      <div className="text-[11px] font-mono text-emerald-300">
+                        {formatDuration(callElapsedSeconds)} · {activeMeeting.activeParticipantNames.length} connecté(s)
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void toggleMic()}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                        micEnabled ? 'bg-slate-800 hover:bg-slate-700' : 'bg-rose-600 hover:bg-rose-700'
+                      }`}
+                    >
+                      {micEnabled ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                      {micEnabled ? 'Micro' : 'Muet'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void toggleCam()}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                        camEnabled ? 'bg-slate-800 hover:bg-slate-700' : 'bg-rose-600 hover:bg-rose-700'
+                      }`}
+                    >
+                      {camEnabled ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5" />}
+                      Caméra
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveConvId(activeMeeting.conversationId);
+                        setChannelTab('meetings');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      Afficher l’appel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void leaveOrEndMeeting(activeMeeting.id, false)}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <PhoneOff className="w-3.5 h-3.5" />
+                      Quitter
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Conversation Sub-tabs */}
               <div className="px-4 pt-2.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 bg-slate-50/60 dark:bg-slate-950/30">
@@ -1593,16 +2657,15 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                               </button>
                             )}
 
-                            {m.attachment && (
-                              <a
-                                href={m.attachment.dataUrl}
-                                download={m.attachment.filename}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-blue-700 dark:text-blue-300"
-                              >
-                                <Paperclip className="w-3.5 h-3.5" />
-                                {m.attachment.filename} ({Math.max(1, Math.round(m.attachment.sizeBytes / 1024))} Ko)
-                              </a>
-                            )}
+                            <MessageAttachmentList
+                              attachments={
+                                m.attachments && m.attachments.length > 0
+                                  ? m.attachments
+                                  : m.attachment
+                                  ? [m.attachment]
+                                  : undefined
+                              }
+                            />
 
                             {/* Reactions Bar */}
                             <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -1648,22 +2711,28 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                   )}
 
                   {/* Reply / Pending File Preview */}
-                  {(replyTo || pendingAttachment) && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
-                      <span className="truncate text-slate-700 dark:text-slate-200">
-                        {replyTo ? `Réponse à ${replyTo.senderName} : ${replyTo.content.slice(0, 60)}` : ''}
-                        {pendingAttachment ? `Fichier prêt : ${pendingAttachment.filename}` : ''}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(null);
-                          setPendingAttachment(null);
-                        }}
-                        className="text-slate-500 hover:text-rose-600"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                  {(replyTo || pendingAttachments.length > 0) && (
+                    <div className="space-y-2 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
+                      {replyTo && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-slate-700 dark:text-slate-200">
+                            Réponse à {replyTo.senderName} : {replyTo.content.slice(0, 60)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setReplyTo(null)}
+                            className="text-slate-500 hover:text-rose-600"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      <PendingChatAttachments
+                        attachments={pendingAttachments}
+                        onRemove={(id) =>
+                          setPendingAttachments((prev) => prev.filter((f) => f.id !== id))
+                        }
+                      />
                     </div>
                   )}
 
@@ -1671,10 +2740,16 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                   <form onSubmit={handleSendMessage} className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                     <label
                       className="cursor-pointer p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
-                      title="Joindre un fichier ou devoir"
+                      title="Joindre un fichier (PDF, Excel, PowerPoint, Word, PNG, JPG, TXT…)"
                     >
                       <Paperclip className="w-4 h-4" />
-                      <input type="file" className="hidden" onChange={handleAttachmentPick} />
+                      <input
+                        type="file"
+                        multiple
+                        accept={DIRECT_CHAT_FILE_ACCEPT}
+                        className="hidden"
+                        onChange={(e) => void handleAttachmentPick(e)}
+                      />
                     </label>
                     <input
                       type="text"
@@ -1697,181 +2772,497 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
               {/* ========================================================= */}
               {/* TAB 2 : RÉUNIONS, VISIOCONFÉRENCES, PARTAGE ÉCRAN & REC   */}
               {/* ========================================================= */}
+              {/* Always mount hidden audio sinks for remote streams so voice plays across all tabs */}
+              {activeMeeting &&
+                Object.entries(remoteStreams).map(([uid, rStream]) => (
+                  <RemoteAudioSink
+                    key={`audio-sink-${uid}`}
+                    stream={rStream}
+                    speakerDeviceId={selectedSpeakerDeviceId || undefined}
+                  />
+                ))}
+
               {channelTab === 'meetings' && (
                 <div className="p-4 space-y-4">
                   {/* Active WebRTC Video / Audio Stage */}
-                  {activeMeeting && (
-                    <div className="rounded-xl border border-slate-800 bg-slate-950 text-white p-4 space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                          <span className="text-sm font-bold">{activeMeeting.title}</span>
-                          {activeMeeting.isRecording && (
-                            <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-mono text-[11px] font-bold inline-flex items-center gap-1">
-                              <CircleDot className="w-3 h-3" />
-                              REC {formatDuration(recordingSeconds)}
-                            </span>
-                          )}
-                          {activeMeeting.screenSharingUserName && (
-                            <span className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-semibold">
-                              Partage écran : {activeMeeting.screenSharingUserName}
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-xs font-mono text-slate-300">
-                          {activeMeeting.activeParticipantNames.length} connecté(s)
-                        </span>
-                      </div>
+                  {activeMeeting && (() => {
+                    const localHasLiveVideo = Boolean(
+                      (screenStreamState && screenStreamState.getVideoTracks().some((t) => t.readyState === 'live')) ||
+                        (camEnabled && localStreamState && localStreamState.getVideoTracks().some((t) => t.readyState === 'live')),
+                    );
+                    const localHasAudio = Boolean(
+                      localStreamState && localStreamState.getAudioTracks().some((t) => t.readyState === 'live'),
+                    );
+                    const remoteParticipantIds = activeMeeting.activeParticipantIds.filter(
+                      (uid) => uid !== workspace?.currentUser.userId,
+                    );
 
-                      {hardwareWarning && (
-                        <div className="rounded-lg bg-amber-950/70 border border-amber-700 px-3 py-2 text-[11px] text-amber-200">
-                          {hardwareWarning}
-                        </div>
-                      )}
-
-                      {/* Video / Participant Tiles Grid */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {/* Self video / screen tile */}
-                        <div className="relative rounded-xl bg-slate-900 border border-slate-800 aspect-video overflow-hidden flex items-center justify-center">
-                          <video
-                            ref={localVideoRef}
-                            autoPlay
-                            muted
-                            playsInline
-                            className={`w-full h-full object-cover ${
-                              !localStreamRef.current && !screenStreamRef.current ? 'hidden' : ''
-                            }`}
-                          />
-                          {!localStreamRef.current && !screenStreamRef.current && (
-                            <div className="flex flex-col items-center gap-2">
-                              <ProfileAvatar
-                                name={workspace?.currentUser.name || session?.name || 'Moi'}
-                                src={workspace?.currentUser.avatarUrl}
-                                size="lg"
-                              />
-                              <span className="text-xs font-semibold text-slate-200">
-                                {workspace?.currentUser.name} (Vous)
+                    return (
+                      <div className="rounded-xl border border-slate-800 bg-slate-950 text-white p-4 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                            <span className="text-sm font-bold">{activeMeeting.title}</span>
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-emerald-300 font-mono text-[11px] font-semibold">
+                              {formatDuration(callElapsedSeconds)}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-semibold uppercase">
+                              {activeMeeting.mode === 'AUDIO' ? 'Audio' : 'Vidéo'}
+                            </span>
+                            {activeMeeting.isRecording && (
+                              <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-mono text-[11px] font-bold inline-flex items-center gap-1">
+                                <CircleDot className="w-3 h-3" />
+                                REC {formatDuration(recordingSeconds)}
                               </span>
-                            </div>
-                          )}
-                          <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/60 text-[10px] font-semibold">
-                            {screenEnabled ? 'Votre écran partagé' : 'Vous'} {!micEnabled ? '🔇' : ''}
+                            )}
+                            {activeMeeting.screenSharingUserName && (
+                              <span className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-semibold">
+                                Partage écran : {activeMeeting.screenSharingUserName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void refreshDevices();
+                                setDevicesOpen((v) => !v);
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                devicesOpen ? 'bg-indigo-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                              }`}
+                            >
+                              <Settings className="w-3.5 h-3.5" />
+                              Périphériques
+                            </button>
+                            <span className="text-xs font-mono text-slate-300">
+                              {activeMeeting.activeParticipantNames.length} connecté(s)
+                            </span>
                           </div>
                         </div>
 
-                        {/* Remote Peer Tiles */}
-                        {activeMeeting.activeParticipantIds
-                          .filter((uid) => uid !== workspace?.currentUser.userId)
-                          .map((uid) => {
-                            const part = workspace?.directory.find((d) => d.userId === uid);
-                            const rStream = remoteStreams[uid];
-                            return (
-                              <div
-                                key={uid}
-                                className="relative rounded-xl bg-slate-900 border border-slate-800 aspect-video overflow-hidden flex items-center justify-center"
+                        {hardwareWarning && (
+                          <div className="rounded-lg bg-amber-950/70 border border-amber-700 px-3 py-2 text-[11px] text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                            <span>{hardwareWarning}</span>
+                            <button
+                              type="button"
+                              onClick={() => void retryHardwareAccess(activeMeeting)}
+                              className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              Réessayer micro/caméra
+                            </button>
+                          </div>
+                        )}
+
+                        {stageFeedback && (
+                          <div
+                            className={`rounded-lg border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                              stageFeedback.kind === 'error'
+                                ? 'bg-rose-950/80 border-rose-700 text-rose-200'
+                                : 'bg-blue-950/70 border-blue-700 text-blue-200'
+                            }`}
+                          >
+                            <span className="flex-1 min-w-[200px]">{stageFeedback.text}</span>
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {screenPolicyBlocked && !screenEnabled && (
+                                <>
+                                  <label className="cursor-pointer px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold inline-flex items-center gap-1">
+                                    <Upload className="w-3 h-3" />
+                                    Partager une image / diapo
+                                    <input
+                                      type="file"
+                                      accept="image/*,.txt,.md"
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0];
+                                        e.target.value = '';
+                                        if (f) void startVisualPresentationShare(activeMeeting, f);
+                                      }}
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => void startVisualPresentationShare(activeMeeting)}
+                                    className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100 text-[11px] font-semibold"
+                                  >
+                                    Tableau de présentation
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setStageFeedback(null)}
+                                className="p-1 rounded hover:bg-white/10"
+                                title="Fermer"
                               >
-                                {rStream ? (
-                                  <video
-                                    autoPlay
-                                    playsInline
-                                    ref={(el) => {
-                                      if (el && el.srcObject !== rStream) el.srcObject = rStream;
-                                    }}
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="flex flex-col items-center gap-2">
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {devicesOpen && (
+                          <div className="rounded-xl bg-slate-900 border border-slate-800 p-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-semibold text-slate-300 flex items-center justify-between">
+                                <span className="inline-flex items-center gap-1">
+                                  <Mic className="w-3 h-3 text-emerald-400" />
+                                  Microphone
+                                </span>
+                                <span className="text-[10px] font-mono text-emerald-400">
+                                  {localHasAudio ? `${Math.round(localAudioLevel * 100)}%` : 'Inactif'}
+                                </span>
+                              </label>
+                              <select
+                                value={selectedAudioDeviceId}
+                                onChange={(e) => void switchAudioInput(e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                              >
+                                <option value="">Microphone par défaut</option>
+                                {mediaDevices.audioInputs.map((d, idx) => (
+                                  <option key={d.deviceId || idx} value={d.deviceId}>
+                                    {d.label || `Microphone ${idx + 1}`}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-400 transition-all duration-75"
+                                  style={{ width: `${Math.round(localAudioLevel * 100)}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-semibold text-slate-300 inline-flex items-center gap-1">
+                                <Video className="w-3 h-3 text-blue-400" />
+                                Caméra
+                              </label>
+                              <select
+                                value={selectedVideoDeviceId}
+                                onChange={(e) => void switchVideoInput(e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                              >
+                                <option value="">Caméra par défaut</option>
+                                {mediaDevices.videoInputs.map((d, idx) => (
+                                  <option key={d.deviceId || idx} value={d.deviceId}>
+                                    {d.label || `Caméra ${idx + 1}`}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-semibold text-slate-300 inline-flex items-center gap-1">
+                                <Volume2 className="w-3 h-3 text-indigo-400" />
+                                Sortie audio / Haut-parleur
+                              </label>
+                              <select
+                                value={selectedSpeakerDeviceId}
+                                onChange={(e) => setSelectedSpeakerDeviceId(e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                              >
+                                <option value="">Haut-parleur par défaut</option>
+                                {mediaDevices.audioOutputs.map((d, idx) => (
+                                  <option key={d.deviceId || idx} value={d.deviceId}>
+                                    {d.label || `Sortie audio ${idx + 1}`}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Video / Participant Tiles Grid */}
+                        <div
+                          className={`grid gap-3 ${
+                            pinnedParticipantId
+                              ? 'grid-cols-1'
+                              : remoteParticipantIds.length === 0
+                                ? 'grid-cols-1 sm:grid-cols-2'
+                                : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                          }`}
+                        >
+                          {/* Self video / audio / screen tile */}
+                          {(!pinnedParticipantId || pinnedParticipantId === 'SELF') && (
+                            <div
+                              className={`relative rounded-xl bg-slate-900 border overflow-hidden flex items-center justify-center transition ${
+                                pinnedParticipantId === 'SELF' ? 'aspect-video max-h-[420px] w-full' : 'aspect-video'
+                              } ${
+                                localSpeaking && micEnabled
+                                  ? 'border-emerald-400 ring-2 ring-emerald-500/40'
+                                  : 'border-slate-800'
+                              }`}
+                            >
+                              <video
+                                ref={localVideoRef}
+                                autoPlay
+                                muted
+                                playsInline
+                                className={`w-full h-full ${screenEnabled ? 'object-contain bg-black' : 'object-cover'} ${!localHasLiveVideo ? 'hidden' : ''}`}
+                              />
+                              {!localHasLiveVideo && (
+                                <div className="flex flex-col items-center gap-2">
+                                  <div
+                                    className={`rounded-full p-1 transition ${
+                                      localSpeaking && micEnabled ? 'ring-4 ring-emerald-400/70' : ''
+                                    }`}
+                                  >
                                     <ProfileAvatar
-                                      name={part?.name || 'Participant'}
-                                      src={part?.avatarUrl}
+                                      name={workspace?.currentUser.name || session?.name || 'Moi'}
+                                      src={workspace?.currentUser.avatarUrl}
                                       size="lg"
                                     />
-                                    <span className="text-xs font-semibold text-slate-200">
-                                      {part?.name || 'Participant'}
-                                    </span>
                                   </div>
-                                )}
-                                <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/60 text-[10px] font-semibold">
-                                  {part?.name || uid}
+                                  <span className="text-xs font-semibold text-slate-200">
+                                    {workspace?.currentUser.name} (Vous)
+                                  </span>
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    {!localHasAudio
+                                      ? 'Mode écoute / partage'
+                                      : micEnabled
+                                        ? localSpeaking
+                                          ? 'Parle...'
+                                          : 'Audio actif'
+                                        : 'Micro coupé'}
+                                  </span>
                                 </div>
+                              )}
+                              <div className="absolute top-2 right-2 flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPinnedParticipantId((p) => (p === 'SELF' ? null : 'SELF'))
+                                  }
+                                  className="p-1 rounded bg-black/60 hover:bg-black/80 text-slate-200"
+                                  title={pinnedParticipantId === 'SELF' ? 'Réduire' : 'Agrandir'}
+                                >
+                                  {pinnedParticipantId === 'SELF' ? (
+                                    <Minimize2 className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Maximize2 className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
                               </div>
-                            );
-                          })}
-                      </div>
-
-                      {/* In-Call Controls */}
-                      <div className="flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-slate-800">
-                        <button
-                          type="button"
-                          onClick={toggleMic}
-                          className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                            micEnabled ? 'bg-slate-800 hover:bg-slate-700' : 'bg-rose-600 hover:bg-rose-700'
-                          }`}
-                        >
-                          {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-                          {micEnabled ? 'Micro actif' : 'Micro coupé'}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={toggleCam}
-                          className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                            camEnabled ? 'bg-slate-800 hover:bg-slate-700' : 'bg-rose-600 hover:bg-rose-700'
-                          }`}
-                        >
-                          {camEnabled ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
-                          {camEnabled ? 'Caméra' : 'Caméra coupée'}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => void toggleScreenShare(activeMeeting.id)}
-                          className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                            screenEnabled ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-800 hover:bg-slate-700'
-                          }`}
-                        >
-                          <MonitorUp className="w-4 h-4" />
-                          {screenEnabled ? 'Arrêter partage écran' : 'Partager l’écran'}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => void toggleMeetingRecording(activeMeeting)}
-                          className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                            activeMeeting.isRecording
-                              ? 'bg-rose-600 hover:bg-rose-700'
-                              : 'bg-slate-800 hover:bg-slate-700'
-                          }`}
-                        >
-                          {activeMeeting.isRecording ? (
-                            <Square className="w-3.5 h-3.5" />
-                          ) : (
-                            <CircleDot className="w-4 h-4 text-rose-400" />
+                              <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/65 text-[10px] font-semibold inline-flex items-center gap-1.5">
+                                {micEnabled && localHasAudio ? (
+                                  <Mic className={`w-3 h-3 ${localSpeaking ? 'text-emerald-400' : 'text-slate-300'}`} />
+                                ) : (
+                                  <MicOff className="w-3 h-3 text-rose-400" />
+                                )}
+                                <span>{screenEnabled ? 'Votre écran partagé' : 'Vous'}</span>
+                              </div>
+                            </div>
                           )}
-                          {activeMeeting.isRecording ? 'Arrêter enregistrement' : 'Enregistrer réunion'}
-                        </button>
 
-                        <button
-                          type="button"
-                          onClick={() => void leaveOrEndMeeting(activeMeeting.id, false)}
-                          className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <PhoneOff className="w-4 h-4" />
-                          Quitter
-                        </button>
+                          {/* Remote Peer Tiles */}
+                          {remoteParticipantIds
+                            .filter((uid) => !pinnedParticipantId || pinnedParticipantId === uid)
+                            .map((uid) => {
+                              const part = workspace?.directory.find((d) => d.userId === uid);
+                              const rStream = remoteStreams[uid];
+                              const meta = remoteMediaMeta[uid] || activeMeeting.participantStates?.[uid];
+                              const remoteHasLiveVideo = Boolean(
+                                rStream &&
+                                  rStream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled) &&
+                                  (meta ? meta.camEnabled || meta.screenEnabled : true),
+                              );
+                              const isSpeaking = Boolean(remoteSpeaking[uid]);
+                              const connState = peerConnStates[uid];
+                              return (
+                                <div
+                                  key={uid}
+                                  className={`relative rounded-xl bg-slate-900 border overflow-hidden flex items-center justify-center transition ${
+                                    pinnedParticipantId === uid ? 'aspect-video max-h-[420px] w-full' : 'aspect-video'
+                                  } ${
+                                    isSpeaking
+                                      ? 'border-emerald-400 ring-2 ring-emerald-500/40'
+                                      : 'border-slate-800'
+                                  }`}
+                                >
+                                  {rStream && remoteHasLiveVideo ? (
+                                    <video
+                                      autoPlay
+                                      muted
+                                      playsInline
+                                      ref={(el) => {
+                                        if (el && el.srcObject !== rStream) el.srcObject = rStream;
+                                      }}
+                                      className={`w-full h-full ${meta?.screenEnabled ? 'object-contain bg-black' : 'object-cover'}`}
+                                    />
+                                  ) : (
+                                    <div className="flex flex-col items-center gap-2">
+                                      <div
+                                        className={`rounded-full p-1 transition ${
+                                          isSpeaking ? 'ring-4 ring-emerald-400/70' : ''
+                                        }`}
+                                      >
+                                        <ProfileAvatar
+                                          name={part?.name || 'Participant'}
+                                          src={part?.avatarUrl}
+                                          size="lg"
+                                        />
+                                      </div>
+                                      <span className="text-xs font-semibold text-slate-200">
+                                        {part?.name || 'Participant'}
+                                      </span>
+                                      <span className="text-[10px] font-mono text-slate-400">
+                                        {connState === 'connected'
+                                          ? isSpeaking
+                                            ? 'Parle...'
+                                            : meta?.micEnabled === false
+                                              ? 'Micro coupé'
+                                              : 'Audio connecté'
+                                          : connState === 'connecting' || connState === 'new'
+                                            ? 'Connexion WebRTC...'
+                                            : rStream
+                                              ? 'Audio actif'
+                                              : 'En attente flux média...'}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <div className="absolute top-2 right-2 flex items-center gap-1">
+                                    {connState === 'connected' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-600/80 text-[9px] font-mono">
+                                        HD
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPinnedParticipantId((p) => (p === uid ? null : uid))
+                                      }
+                                      className="p-1 rounded bg-black/60 hover:bg-black/80 text-slate-200"
+                                      title={pinnedParticipantId === uid ? 'Réduire' : 'Agrandir'}
+                                    >
+                                      {pinnedParticipantId === uid ? (
+                                        <Minimize2 className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <Maximize2 className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
+                                  <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/65 text-[10px] font-semibold inline-flex items-center gap-1.5">
+                                    {meta?.micEnabled === false ? (
+                                      <MicOff className="w-3 h-3 text-rose-400" />
+                                    ) : (
+                                      <Mic className={`w-3 h-3 ${isSpeaking ? 'text-emerald-400' : 'text-slate-300'}`} />
+                                    )}
+                                    <span>{part?.name || uid}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
 
-                        {activeMeeting.hostUserId === workspace?.currentUser.userId && (
+                        {/* Waiting state helper when caller is alone */}
+                        {remoteParticipantIds.length === 0 && (
+                          <div className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-[11px] text-slate-300 flex items-center justify-between gap-2">
+                            <span>
+                              En attente des autres participants du canal — l’appel est actif et prêt pour l’audio/vidéo en temps réel.
+                            </span>
+                            {localHasAudio && (
+                              <span className="inline-flex items-center gap-1.5 font-mono text-emerald-400 shrink-0">
+                                <span
+                                  className="inline-block h-2 rounded-full bg-emerald-400 transition-all"
+                                  style={{ width: `${Math.max(8, Math.round(localAudioLevel * 48))}px` }}
+                                />
+                                Micro OK
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {/* In-Call Controls */}
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-slate-800">
                           <button
                             type="button"
-                            onClick={() => void leaveOrEndMeeting(activeMeeting.id, true)}
-                            className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-xs font-semibold"
+                            onClick={() => void toggleMic()}
+                            className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                              micEnabled && localHasAudio
+                                ? 'bg-slate-800 hover:bg-slate-700'
+                                : 'bg-rose-600 hover:bg-rose-700'
+                            }`}
                           >
-                            Clôturer pour tous
+                            {micEnabled && localHasAudio ? (
+                              <Mic className="w-4 h-4" />
+                            ) : (
+                              <MicOff className="w-4 h-4" />
+                            )}
+                            {micEnabled && localHasAudio
+                              ? 'Micro actif'
+                              : localHasAudio
+                                ? 'Micro coupé'
+                                : 'Activer micro'}
                           </button>
-                        )}
+
+                          <button
+                            type="button"
+                            onClick={() => void toggleCam()}
+                            className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                              camEnabled ? 'bg-slate-800 hover:bg-slate-700' : 'bg-rose-600 hover:bg-rose-700'
+                            }`}
+                          >
+                            {camEnabled ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+                            {camEnabled ? 'Caméra active' : 'Activer caméra'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void toggleScreenShare(activeMeeting.id)}
+                            className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                              screenEnabled ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-800 hover:bg-slate-700'
+                            }`}
+                          >
+                            <MonitorUp className="w-4 h-4" />
+                            {screenEnabled ? 'Arrêter partage écran' : 'Partager l’écran'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={recordingBusy}
+                            onClick={() => void toggleMeetingRecording(activeMeeting)}
+                            className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 ${
+                              activeMeeting.isRecording
+                                ? 'bg-rose-600 hover:bg-rose-700'
+                                : 'bg-slate-800 hover:bg-slate-700'
+                            }`}
+                          >
+                            {activeMeeting.isRecording ? (
+                              <Square className="w-3.5 h-3.5" />
+                            ) : (
+                              <CircleDot className="w-4 h-4 text-rose-400" />
+                            )}
+                            {recordingBusy
+                              ? 'Traitement...'
+                              : activeMeeting.isRecording
+                                ? 'Arrêter enregistrement'
+                                : 'Enregistrer réunion'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void leaveOrEndMeeting(activeMeeting.id, false)}
+                            className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            <PhoneOff className="w-4 h-4" />
+                            Quitter
+                          </button>
+
+                          {activeMeeting.hostUserId === workspace?.currentUser.userId && (
+                            <button
+                              type="button"
+                              onClick={() => void leaveOrEndMeeting(activeMeeting.id, true)}
+                              className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-xs font-semibold"
+                            >
+                              Clôturer pour tous
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Meetings Controls Header */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1929,14 +3320,24 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                             </div>
 
                             {mtg.status !== 'TERMINEE' && (
-                              <button
-                                type="button"
-                                onClick={() => void joinMeetingCall(mtg)}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                              >
-                                <Video className="w-3.5 h-3.5" />
-                                {activeMeetingId === mtg.id ? 'Actif' : 'Rejoindre'}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void joinMeetingCall(mtg, false)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1"
+                                >
+                                  <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                                  Audio
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void joinMeetingCall(mtg)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                                >
+                                  <Video className="w-3.5 h-3.5" />
+                                  {activeMeetingId === mtg.id ? 'Actif' : 'Rejoindre'}
+                                </button>
+                              </div>
                             )}
                           </div>
 
@@ -1960,14 +3361,27 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
                                     </span>
                                   </div>
                                   {rec.dataUrl ? (
-                                    <a
-                                      href={rec.dataUrl}
-                                      download={`${rec.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.webm`}
-                                      className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
-                                    >
-                                      <Download className="w-3.5 h-3.5" />
-                                      Télécharger
-                                    </a>
+                                    <div className="flex items-center gap-3">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setPlaybackError(null);
+                                          setPlayingRecording(rec);
+                                        }}
+                                        className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold hover:underline"
+                                      >
+                                        <Play className="w-3.5 h-3.5" />
+                                        Lire
+                                      </button>
+                                      <a
+                                        href={rec.dataUrl}
+                                        download={`${rec.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${recordingExtensionFromMime(rec.mimeType)}`}
+                                        className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+                                      >
+                                        <Download className="w-3.5 h-3.5" />
+                                        Télécharger
+                                      </a>
+                                    </div>
                                   ) : (
                                     <span className="text-[11px] font-mono text-slate-400">
                                       Archivé · {rec.recordedByName}
@@ -2632,6 +4046,154 @@ export const IntranetModule: React.FC<Props> = ({ session, organization }) => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {incomingCall && (
+        <div className="fixed bottom-5 right-5 z-50 w-full max-w-sm rounded-2xl border border-emerald-500/40 bg-slate-950 text-white shadow-2xl p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="relative shrink-0">
+                <ProfileAvatar name={incomingCall.callerName} src={incomingCall.callerAvatarUrl} size="md" />
+                <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center animate-bounce">
+                  <PhoneIncoming className="w-3 h-3 text-white" />
+                </span>
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider font-bold text-emerald-400">
+                  {incomingCall.mode === 'AUDIO' ? 'Appel audio entrant' : 'Appel vidéo entrant'}
+                </div>
+                <div className="text-sm font-bold truncate">{incomingCall.callerName}</div>
+                <div className="text-xs text-slate-300 truncate">{incomingCall.title}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => declineIncomingCall(incomingCall)}
+              className="text-slate-400 hover:text-white p-1"
+              title="Ignorer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const targetMtg: TeamsMeetingRecord =
+                  workspace?.meetings.find((m) => m.id === incomingCall.meetingId) || {
+                    id: incomingCall.meetingId,
+                    conversationId: incomingCall.conversationId,
+                    conversationName: incomingCall.conversationName,
+                    title: incomingCall.title,
+                    mode: incomingCall.mode,
+                    status: 'EN_COURS',
+                    hostUserId: incomingCall.callerUserId,
+                    hostName: incomingCall.callerName,
+                    scheduledAt: incomingCall.startedAt,
+                    startedAt: incomingCall.startedAt,
+                    activeParticipantIds: [incomingCall.callerUserId],
+                    activeParticipantNames: [incomingCall.callerName],
+                    isRecording: false,
+                    recordings: [],
+                  };
+                void joinMeetingCall(targetMtg, true);
+              }}
+              className="flex-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            >
+              <Video className="w-3.5 h-3.5" />
+              Vidéo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const targetMtg: TeamsMeetingRecord =
+                  workspace?.meetings.find((m) => m.id === incomingCall.meetingId) || {
+                    id: incomingCall.meetingId,
+                    conversationId: incomingCall.conversationId,
+                    conversationName: incomingCall.conversationName,
+                    title: incomingCall.title,
+                    mode: incomingCall.mode,
+                    status: 'EN_COURS',
+                    hostUserId: incomingCall.callerUserId,
+                    hostName: incomingCall.callerName,
+                    scheduledAt: incomingCall.startedAt,
+                    startedAt: incomingCall.startedAt,
+                    activeParticipantIds: [incomingCall.callerUserId],
+                    activeParticipantNames: [incomingCall.callerName],
+                    isRecording: false,
+                    recordings: [],
+                  };
+                void joinMeetingCall(targetMtg, false);
+              }}
+              className="flex-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            >
+              <Phone className="w-3.5 h-3.5 text-emerald-400" />
+              Audio
+            </button>
+            <button
+              type="button"
+              onClick={() => declineIncomingCall(incomingCall)}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1"
+            >
+              <PhoneOff className="w-3.5 h-3.5" />
+              Refuser
+            </button>
+          </div>
+        </div>
+      )}
+
+      {playingRecording && playingRecording.dataUrl && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-xl rounded-2xl bg-slate-950 text-white border border-slate-800 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-bold truncate">{playingRecording.title}</div>
+                <div className="text-[11px] text-slate-400">
+                  Enregistré par {playingRecording.recordedByName} · {formatDuration(playingRecording.durationSeconds)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlaybackError(null);
+                  setPlayingRecording(null);
+                }}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {playbackError && (
+              <div className="rounded-lg bg-rose-950/70 border border-rose-700 px-3 py-2 text-xs text-rose-200 flex items-center justify-between gap-2">
+                <span>{playbackError}</span>
+                <a
+                  href={playingRecording.dataUrl}
+                  download={`${playingRecording.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${recordingExtensionFromMime(playingRecording.mimeType)}`}
+                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold shrink-0"
+                >
+                  Télécharger
+                </a>
+              </div>
+            )}
+            {playingRecording.mimeType.startsWith('audio/') ? (
+              <audio
+                src={playingRecording.dataUrl}
+                controls
+                autoPlay
+                onError={() => setPlaybackError('Lecture audio directe impossible dans ce navigateur — téléchargez le fichier.')}
+                className="w-full"
+              />
+            ) : (
+              <video
+                src={playingRecording.dataUrl}
+                controls
+                autoPlay
+                playsInline
+                onError={() => setPlaybackError('Codec vidéo non lisible en aperçu — utilisez Télécharger pour le lire localement.')}
+                className="w-full max-h-[360px] rounded-xl bg-black"
+              />
+            )}
+          </div>
         </div>
       )}
     </div>

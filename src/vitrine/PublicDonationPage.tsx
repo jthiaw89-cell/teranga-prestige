@@ -110,7 +110,7 @@ export const PublicDonationPage: React.FC = () => {
       </div>
 
       {receipt && (
-        <div className="rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/30 p-6 space-y-4">
+        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-emerald-800 dark:text-emerald-200 font-bold text-base">
               <CheckCircle2 className="w-5 h-5" />
@@ -119,7 +119,7 @@ export const PublicDonationPage: React.FC = () => {
             <button
               type="button"
               onClick={() => window.print()}
-              className="px-3.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-gray-900 text-xs font-semibold text-gray-800 dark:text-gray-100 inline-flex items-center gap-1.5"
+              className="px-3.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold text-gray-800 dark:text-gray-100 inline-flex items-center gap-1.5"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Imprimer le reçu</span>
@@ -166,8 +166,8 @@ export const PublicDonationPage: React.FC = () => {
                   onClick={() => setSelectedCampaignId(camp.id)}
                   className={`w-full text-left rounded-xl border p-5 space-y-3 transition-colors ${
                     active
-                      ? 'border-blue-600 bg-blue-50/40 dark:bg-blue-950/20'
-                      : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 hover:border-blue-400'
+                      ? 'border-gray-300 dark:border-gray-700 bg-blue-50/40 dark:bg-blue-950/20'
+                      : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 hover:border-gray-300'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">

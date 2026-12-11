@@ -3,13 +3,15 @@ import type { IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
   AuthSpace,
+  ChatFileAttachment,
   InstructorChatContact,
   InstructorChatDossierRef,
   InstructorChatMessage,
   InstructorChatThread,
   InstructorChatWorkspacePayload,
 } from '../src/types.js';
-import { store } from './db.js';
+import { formatAttachmentsPreview, sanitizeChatAttachments } from './chatAttachmentUtils.js';
+import { findOrgManagerUserId, resolveActiveOrgAndManager, store } from './db.js';
 import { registerModulePersistence } from './persistence.js';
 
 export interface InstructorChatActor {
@@ -50,127 +52,9 @@ interface StoredInstructorThread {
   createdAt: string;
 }
 
-const instructorChatThreads: StoredInstructorThread[] = [
-  {
-    id: 'ichat-1',
-    instructorId: 'inst-1',
-    managerId: 'int-u-2',
-    managerSpace: 'intranet',
-    trainingRequestId: 'tr-req-1',
-    courseId: 'ic-1',
-    trainingTitle: 'Formation intra-entreprise Cloud Souverain & PRA (14 participants)',
-    desiredStartDate: '2026-12-10',
-    lastMessagePreview:
-      'Bonjour Fatou, je confirme la disponibilité des 14 environnements de TP dès le 9 décembre.',
-    lastMessageAt: '2026-11-20T11:20:00Z',
-    createdAt: '2026-11-18T10:30:00Z',
-  },
-  {
-    id: 'ichat-2',
-    instructorId: 'inst-1',
-    managerId: 'int-u-1',
-    managerSpace: 'intranet',
-    trainingRequestId: 'tr-req-2',
-    trainingTitle: 'Planification Q1 2027 — Parcours Gouvernance & Sécurité SI',
-    desiredStartDate: '2026-12-18',
-    lastMessagePreview:
-      'Merci Cheikh, je prépare le syllabus détaillé et la proposition tarifaire intra-entreprise.',
-    lastMessageAt: '2026-11-19T15:10:00Z',
-    createdAt: '2026-11-18T15:00:00Z',
-  },
-  {
-    id: 'ichat-3',
-    instructorId: 'inst-2',
-    managerId: 'int-u-2',
-    managerSpace: 'intranet',
-    courseId: 'ic-2',
-    trainingTitle: 'Audit SYSCOHADA & Clôture Comptable Multi-Devises',
-    desiredStartDate: '2026-12-03',
-    lastMessagePreview:
-      'Les supports PDF annotés et cas pratiques UEMOA sont prêts pour validation pédagogique.',
-    lastMessageAt: '2026-11-20T08:45:00Z',
-    createdAt: '2026-11-16T09:15:00Z',
-  },
-];
+const instructorChatThreads: StoredInstructorThread[] = [];
 
-const instructorChatMessages: InstructorChatMessage[] = [
-  {
-    id: 'imsg-101',
-    threadId: 'ichat-1',
-    senderId: 'int-u-2',
-    senderName: 'Fatou Binetou Sarr',
-    senderSpace: 'intranet',
-    senderRoleTitle: 'Responsable Événementiel & Formation',
-    senderAvatarUrl: '/src/assets/images/avatar_fatou_1795100807466.jpg',
-    content:
-      'Bonjour Ibrahima, nous devons valider le programme Cloud Souverain & PRA avant vendredi pour les 14 ingénieurs. Les accès lab sont-ils inclus ?',
-    dossierRef: {
-      trainingRequestId: 'tr-req-1',
-      courseId: 'ic-1',
-      reference: 'DEM-FRM-2026-041',
-      title: 'Formation intra-entreprise Cloud Souverain & PRA',
-      desiredStartDate: '2026-12-10',
-      modality: 'HYBRIDE',
-      participantsCount: 14,
-      amountFcfa: 1850000,
-      stageLabel: 'Nouvelle demande',
-    },
-    readByUserIds: ['int-u-2', 'inst-1'],
-    createdAt: '2026-11-20T10:50:00Z',
-  },
-  {
-    id: 'imsg-102',
-    threadId: 'ichat-1',
-    senderId: 'inst-1',
-    senderName: 'Ibrahima Diallo',
-    senderSpace: 'instructor',
-    senderRoleTitle: 'Formateur Principal Cloud, IA & Systèmes Souverains',
-    senderAvatarUrl: '/src/assets/images/avatar_instructor_ibrahima_1795100808153.jpg',
-    content:
-      'Bonjour Fatou, je confirme la disponibilité des 14 environnements de TP dès le 9 décembre.',
-    readByUserIds: ['inst-1'],
-    createdAt: '2026-11-20T11:20:00Z',
-  },
-  {
-    id: 'imsg-201',
-    threadId: 'ichat-2',
-    senderId: 'int-u-1',
-    senderName: 'Cheikh Tidiane Fall',
-    senderSpace: 'intranet',
-    senderRoleTitle: 'Directeur Général · Pôle Formation',
-    senderAvatarUrl: '/src/assets/images/avatar_cheikh_1795100807105.jpg',
-    content:
-      'Ibrahima, pouvez-vous revoir la maquette pédagogique pour inclure un atelier pratique sur la conformité CDP Sénégal ?',
-    readByUserIds: ['int-u-1', 'inst-1'],
-    createdAt: '2026-11-19T14:20:00Z',
-  },
-  {
-    id: 'imsg-202',
-    threadId: 'ichat-2',
-    senderId: 'inst-1',
-    senderName: 'Ibrahima Diallo',
-    senderSpace: 'instructor',
-    senderRoleTitle: 'Formateur Principal Cloud, IA & Systèmes Souverains',
-    senderAvatarUrl: '/src/assets/images/avatar_instructor_ibrahima_1795100808153.jpg',
-    content:
-      'Merci Cheikh, je prépare le syllabus détaillé et la proposition tarifaire intra-entreprise.',
-    readByUserIds: ['inst-1'],
-    createdAt: '2026-11-19T15:10:00Z',
-  },
-  {
-    id: 'imsg-301',
-    threadId: 'ichat-3',
-    senderId: 'inst-2',
-    senderName: 'Ndeye Fatou Mbaye',
-    senderSpace: 'instructor',
-    senderRoleTitle: 'Experte Cybersécurité & Audit SYSCOHADA',
-    senderAvatarUrl: '/src/assets/images/avatar_instructor_ndeye_1795100808407.jpg',
-    content:
-      'Les supports PDF annotés et cas pratiques UEMOA sont prêts pour validation pédagogique.',
-    readByUserIds: ['inst-2'],
-    createdAt: '2026-11-20T08:45:00Z',
-  },
-];
+const instructorChatMessages: InstructorChatMessage[] = [];
 
 export function registerInstructorChatModule(app: Express, deps: RegisterInstructorChatDeps) {
   const { getActiveActor, resolveActorFromIncoming, addAuditLog } = deps;
@@ -482,7 +366,11 @@ export function registerInstructorChatModule(app: Express, deps: RegisterInstruc
 
     if (actor.space === 'instructor') {
       instructorId = actor.id;
-      managerId = body.targetUserId?.trim() || linkedReq?.requesterUserId || 'int-u-2';
+      const fallbackOrg = resolveActiveOrgAndManager();
+      managerId =
+        body.targetUserId?.trim() ||
+        linkedReq?.requesterUserId ||
+        (fallbackOrg ? findOrgManagerUserId(fallbackOrg.organizationId) || fallbackOrg.managerUserId : '');
       const mgrContact = resolveContactById(managerId);
       if (!mgrContact || mgrContact.space === 'instructor') {
         return res.status(400).json({ error: 'Responsable formation destinataire introuvable.' });
@@ -583,11 +471,13 @@ export function registerInstructorChatModule(app: Express, deps: RegisterInstruc
     const body = req.body as {
       content?: string;
       dossierRef?: InstructorChatDossierRef;
+      attachments?: ChatFileAttachment[];
     };
 
     const rawText = typeof body.content === 'string' ? body.content.trim() : '';
-    if (!rawText && !body.dossierRef) {
-      return res.status(400).json({ error: 'Le message ne peut pas être vide.' });
+    const cleanAttachments = sanitizeChatAttachments(body.attachments);
+    if (!rawText && !body.dossierRef && cleanAttachments.length === 0) {
+      return res.status(400).json({ error: 'Le message ou une pièce jointe est requis.' });
     }
     if (rawText.length > 3000) {
       return res.status(400).json({ error: 'Message trop long (max 3 000 caractères).' });
@@ -616,6 +506,10 @@ export function registerInstructorChatModule(app: Express, deps: RegisterInstruc
         }
       : undefined;
 
+    const fallbackContent = sanitizedRef
+      ? `Dossier partagé : ${sanitizedRef?.reference || sanitizedRef?.title || 'Formation'}`
+      : formatAttachmentsPreview(cleanAttachments);
+
     const message: InstructorChatMessage = {
       id: `imsg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       threadId: thread.id,
@@ -624,16 +518,18 @@ export function registerInstructorChatModule(app: Express, deps: RegisterInstruc
       senderSpace: actor.space,
       senderRoleTitle: senderContact?.roleTitle || actor.role,
       senderAvatarUrl: senderContact?.avatarUrl,
-      content:
-        rawText ||
-        `Dossier partagé : ${sanitizedRef?.reference || sanitizedRef?.title || 'Formation'}`,
+      content: rawText || fallbackContent,
       dossierRef: sanitizedRef,
+      attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
       readByUserIds: [actor.id],
       createdAt: now,
     };
 
     instructorChatMessages.push(message);
-    thread.lastMessagePreview = message.content.slice(0, 140);
+    thread.lastMessagePreview = (
+      rawText ||
+      (cleanAttachments.length > 0 ? `📎 ${cleanAttachments[0].filename}` : message.content)
+    ).slice(0, 140);
     thread.lastMessageAt = now;
 
     sendToUserIds([thread.instructorId], 'message:created', {

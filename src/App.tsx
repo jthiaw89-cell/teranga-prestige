@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   HashRouter,
   Navigate,
@@ -19,6 +19,7 @@ import {
   CheckSquare,
   Eye,
   FileCheck2,
+  FileSignature,
   FileSpreadsheet,
   FileText,
   FolderKanban,
@@ -36,24 +37,30 @@ import {
   Megaphone,
   Plane,
   Presentation,
+  ScrollText,
+  Settings,
   Settings2,
   Shield,
+  Stamp,
   Target,
   UserCog,
   Users,
   Video,
 } from 'lucide-react';
 import { AccountingModule } from './components/AccountingModule';
+import { ClientPortalModule } from './components/ClientPortalModule';
 import { CommsDirectoryModule } from './components/CommsDirectoryModule';
 import { CrmDocumentsModule } from './components/CrmDocumentsModule';
 import { Dashboard } from './components/Dashboard';
+import { DocumentTemplatesModule } from './components/DocumentTemplatesModule';
 import { EmployeesModule } from './components/EmployeesModule';
 import { EventOrganizerPortalModule } from './components/EventOrganizerPortalModule';
 import { GedModule } from './components/GedModule';
 import { HrLeavesModule } from './components/HrLeavesModule';
 import { QrAttendancePortalPage } from './components/QrAttendancePortalPage';
 import { InstructorPortalModule } from './components/InstructorPortalModule';
-import { IntranetModule } from './components/IntranetModule';
+import { IntranetModule, type PendingTeamsCallJoinRequest } from './components/IntranetModule';
+import { TeamsIncomingCallBanner } from './components/TeamsIncomingCallBanner';
 import { LearnerPortalModule } from './components/LearnerPortalModule';
 import { LearningStudioModule } from './components/LearningStudioModule';
 import { LoginScreen, type AuthSessionSummary } from './components/LoginScreen';
@@ -64,7 +71,11 @@ import { OperationsModule } from './components/OperationsModule';
 import { OrgAdminModule } from './components/OrgAdminModule';
 import { PlanningModule } from './components/PlanningModule';
 import { ProviderPortalModule } from './components/ProviderPortalModule';
+import { PvModule } from './components/PvModule';
+import { ContractsModule } from './components/ContractsModule';
 import { ReportsModule } from './components/ReportsModule';
+import { SettingsModule } from './components/SettingsModule';
+import { SignatureCeremonyPage } from './components/SignatureCeremonyPage';
 import { SuperadminPortalModule } from './components/SuperadminPortalModule';
 import { SuperadminTenantsTab } from './components/SuperadminTenantsTab';
 import { TasksKanbanModule } from './components/TasksKanbanModule';
@@ -75,13 +86,25 @@ import { NgoFieldBeneficiariesModule } from './components/ngo/NgoFieldBeneficiar
 import { NgoPartnersFundraisingModule } from './components/ngo/NgoPartnersFundraisingModule';
 import { NgoGovernanceCommsModule } from './components/ngo/NgoGovernanceCommsModule';
 import { NgoDonorAuditorPortal } from './components/ngo/NgoDonorAuditorPortal';
+import { PublicDepositPaymentPage } from './vitrine/PublicDepositPaymentPage';
 import { PublicDonationPage } from './vitrine/PublicDonationPage';
 import {
   PlatformShell,
   type SidebarNavItem,
 } from './components/ui/dashboard-with-collapsible-sidebar';
-import { buildAuthHeaders, clearAllSpaceTokens } from './lib/authHeaders';
-import { useFirebase } from './lib/FirebaseProvider';
+import {
+  buildAuthHeaders,
+  clearAllSpaceTokens,
+  getActiveOrganizationId,
+  setActiveOrganizationId,
+} from './lib/authHeaders';
+import {
+  ACCENT_PRESET_COLORS,
+  applyRuntimeBrandingAndPrefs,
+  applyShellThemeMode,
+  resetRuntimeBrandingDom,
+} from './lib/brandingTheme';
+import { signOutSupabaseBrowser } from './lib/supabaseClient';
 import { VitrineLayout } from './vitrine/VitrineLayout';
 import { CourseDetailPage } from './vitrine/CourseDetailPage';
 import { ServiceDetailPage } from './vitrine/ServiceDetailPage';
@@ -100,45 +123,20 @@ import type {
   AuthSpace,
   NotificationItem,
   NotificationsOverviewPayload,
-  OrgAdminOverviewPayload,
   OrganizationOption,
+  OrgThemeConfig,
   PublicShowcaseOverviewPayload,
+  SettingsOverviewPayload,
+  UserSettingsPreferences,
 } from './types';
 
-const ORGANIZATIONS: OrganizationOption[] = [
-  {
-    id: 'tpd-demo-intranet',
-    name: 'Teranga Prestige Digital',
-    sector: 'Direction & Services Corporate',
-    ninea: '000148720 2G1',
-    city: 'Dakar, Sénégal',
-    logoUrl: '/src/assets/images/logo_org_teranga_1795100810532.jpg',
-  },
-  {
-    id: 'teranga-events',
-    name: 'Teranga Prestige Événementiel',
-    sector: 'Sommets, Protocoles & Scénographie',
-    ninea: '005892104 1C4',
-    city: 'Diamniadio, Sénégal',
-    logoUrl: '/src/assets/images/logo_company_teranex_1795100810852.jpg',
-  },
-  {
-    id: 'teranga-academy',
-    name: 'Institut Teranga Formation',
-    sector: 'Formation Professionnelle & Certifications',
-    ninea: '006741920 3B2',
-    city: 'Dakar Plateau, Sénégal',
-    logoUrl: '/src/assets/images/logo_org_academy_1795100810596.jpg',
-  },
-  {
-    id: 'ong-teranga-solidarite',
-    name: 'ONG Teranga Solidarité',
-    sector: 'Action Humanitaire, Eau, Éducation & Santé',
-    ninea: 'ONG-SN-2026-014',
-    city: 'Dakar · Matam · Kolda · Ziguinchor',
-    logoUrl: '/src/assets/images/logo_org_teranga_1795100810532.jpg',
-  },
-];
+const EMPTY_ORGANIZATION: OrganizationOption = {
+  id: '',
+  name: 'Mon Organisation',
+  sector: '',
+  ninea: '',
+  city: '',
+};
 
 export type ActiveSection =
   | 'dashboard'
@@ -158,7 +156,11 @@ export type ActiveSection =
   | 'operations'
   | 'missions'
   | 'reports'
+  | 'pv'
+  | 'contracts'
+  | 'doc_templates'
   | 'org_admin'
+  | 'settings'
   | 'notifications'
   | 'crm'
   | 'marketing'
@@ -169,6 +171,7 @@ export type ActiveSection =
   | 'learner'
   | 'instructor'
   | 'provider'
+  | 'client'
   | 'superadmin'
   | 'tenants'
   | 'tasks'
@@ -185,30 +188,35 @@ const ALL_NAV_ITEMS: SidebarNavItem[] = [
   { id: 'ngo_fundraising', title: 'Collecte de fonds & Dons', icon: HeartHandshake, group: 'Projets & Bailleurs' },
   { id: 'ngo_governance', title: 'Gouvernance, Plaintes & Audit', icon: Gavel, group: 'Projets & Bailleurs' },
   { id: 'ngo_portal', title: 'Portail Bailleur / Auditeur', icon: Eye, group: 'Projets & Bailleurs' },
-  { id: 'employees', title: 'Gestion des Employés', icon: UserCog },
-  { id: 'hr', title: 'RH, Congés & Pointage', icon: Users },
-  { id: 'missions', title: 'Ordres de Mission', icon: Plane },
-  { id: 'reports', title: 'Rapports Mission & Travail', icon: FileCheck2 },
-  { id: 'workflows', title: 'Demandes & Validations', icon: GitBranch },
-  { id: 'ged', title: 'GED & Documents', icon: FolderOpen },
-  { id: 'learning', title: 'Documentation & Apprentissage', icon: Library },
-  { id: 'comms', title: 'Notes & Annuaire', icon: Megaphone },
-  { id: 'operations', title: 'Courrier & Ressources', icon: Inbox },
-  { id: 'tasks', title: 'Tâches & Kanban', icon: CheckSquare },
-  { id: 'planning', title: 'Planning', icon: CalendarClock },
-  { id: 'superadmin', title: 'Superadmin & Utilisateurs', icon: Shield },
-  { id: 'tenants', title: 'Tenants & Facturation', icon: Building2 },
-  { id: 'org_admin', title: 'Admin Org & Marque', icon: Settings2 },
-  { id: 'crm', title: 'CRM & campagnes', icon: FileText },
-  { id: 'marketing', title: 'Marketing & Retargeting', icon: Target },
-  { id: 'accounting', title: 'SYSCOHADA', icon: Calculator },
-  { id: 'intranet', title: 'Teams & Équipes', icon: Video },
-  { id: 'events', title: 'Portail Organisateur', icon: CalendarDays },
-  { id: 'training', title: 'Portail Responsable Formation', icon: GraduationCap },
-  { id: 'learner', title: 'Espace Apprenant', icon: BookOpen },
-  { id: 'instructor', title: 'Espace Formateur', icon: Presentation },
-  { id: 'provider', title: 'Espace Prestataires', icon: Briefcase },
-  { id: 'notifications', title: 'Notifications', icon: Bell },
+  { id: 'intranet', title: 'Teams & Équipes', icon: Video, group: 'Quotidien & Équipes' },
+  { id: 'tasks', title: 'Tâches & Kanban', icon: CheckSquare, group: 'Quotidien & Équipes' },
+  { id: 'planning', title: 'Planning', icon: CalendarClock, group: 'Quotidien & Équipes' },
+  { id: 'missions', title: 'Ordres de Mission', icon: Plane, group: 'Quotidien & Équipes' },
+  { id: 'reports', title: 'Rapports Mission & Travail', icon: FileCheck2, group: 'Quotidien & Équipes' },
+  { id: 'pv', title: 'Rédacteur de PV', icon: ScrollText, group: 'Quotidien & Équipes' },
+  { id: 'contracts', title: 'Rédacteur de Contrat', icon: FileSignature, group: 'Quotidien & Équipes' },
+  { id: 'notifications', title: 'Notifications', icon: Bell, group: 'Quotidien & Équipes' },
+  { id: 'employees', title: 'Gestion des Employés', icon: UserCog, group: 'RH & Documents' },
+  { id: 'hr', title: 'RH, Congés & Pointage', icon: Users, group: 'RH & Documents' },
+  { id: 'workflows', title: 'Demandes & Validations', icon: GitBranch, group: 'RH & Documents' },
+  { id: 'ged', title: 'GED & Documents', icon: FolderOpen, group: 'RH & Documents' },
+  { id: 'doc_templates', title: 'Modèles & Factures', icon: Stamp, group: 'RH & Documents' },
+  { id: 'learning', title: 'Documentation & Apprentissage', icon: Library, group: 'RH & Documents' },
+  { id: 'comms', title: 'Notes & Annuaire', icon: Megaphone, group: 'RH & Documents' },
+  { id: 'operations', title: 'Courrier & Ressources', icon: Inbox, group: 'RH & Documents' },
+  { id: 'crm', title: 'CRM & campagnes', icon: FileText, group: 'Activités & Portails' },
+  { id: 'marketing', title: 'Marketing & Retargeting', icon: Target, group: 'Activités & Portails' },
+  { id: 'accounting', title: 'SYSCOHADA', icon: Calculator, group: 'Activités & Portails' },
+  { id: 'events', title: 'Portail Organisateur', icon: CalendarDays, group: 'Activités & Portails' },
+  { id: 'training', title: 'Portail Responsable Formation', icon: GraduationCap, group: 'Activités & Portails' },
+  { id: 'learner', title: 'Espace Apprenant', icon: BookOpen, group: 'Activités & Portails' },
+  { id: 'instructor', title: 'Espace Formateur', icon: Presentation, group: 'Activités & Portails' },
+  { id: 'provider', title: 'Espace Prestataires', icon: Briefcase, group: 'Activités & Portails' },
+  { id: 'client', title: 'Mon Portail Client', icon: FileCheck2, group: 'Activités & Portails' },
+  { id: 'superadmin', title: 'Superadmin & Utilisateurs', icon: Shield, group: 'Administration' },
+  { id: 'tenants', title: 'Tenants & Facturation', icon: Building2, group: 'Administration' },
+  { id: 'org_admin', title: 'Admin Org & Marque', icon: Settings2, group: 'Administration' },
+  { id: 'settings', title: 'Paramètres & Accès', icon: Settings, group: 'Administration' },
 ];
 
 const SECTION_META: Record<ActiveSection, { title: string }> = {
@@ -230,7 +238,11 @@ const SECTION_META: Record<ActiveSection, { title: string }> = {
   operations: { title: 'Courrier Institutionnel, Visiteurs & Ressources' },
   missions: { title: 'Ordres de Mission & Frais de Déplacement' },
   reports: { title: 'Outil de Rapports de Mission & Rapports de Travail' },
+  pv: { title: 'Rédacteur de Procès-Verbaux (PV)' },
+  contracts: { title: 'Rédacteur de Contrats & Conventions' },
+  doc_templates: { title: 'Personnalisation Documents (Factures, Devis, Rapports)' },
   org_admin: { title: 'Administration Organisation & Marque Blanche' },
+  settings: { title: 'Paramètres du Compte, Sécurité & Gestion des Accès' },
   notifications: { title: 'Centre de Notifications Intelligentes' },
   superadmin: { title: 'Administration Superadmin' },
   tenants: { title: 'Console Multi-Tenants & Facturation FCFA' },
@@ -243,6 +255,7 @@ const SECTION_META: Record<ActiveSection, { title: string }> = {
   learner: { title: 'Espace Apprenant B2B' },
   instructor: { title: 'Espace Formateur Pro' },
   provider: { title: 'Espace Prestataires Événementiels' },
+  client: { title: 'Portail Client — Devis, Commandes & Factures' },
   tasks: { title: 'Gestion des Tâches & Tableau Kanban' },
   planning: { title: 'Planning & Agenda Unifié' },
 };
@@ -251,6 +264,15 @@ function getAllowedSections(
   session: AuthSessionSummary,
   enabledModules?: string[],
 ): ActiveSection[] {
+  if (session.accessMode === 'CUSTOM' && Array.isArray(session.customAllowedSections)) {
+    const validKeys = new Set<string>(Object.keys(SECTION_META));
+    const isIntranetOwner = session.space === 'intranet' && session.role === 'OWNER';
+    const filtered = session.customAllowedSections.filter(
+      (s) => validKeys.has(s) && !(isIntranetOwner && (s === 'events' || s === 'training')),
+    ) as ActiveSection[];
+    return Array.from(new Set([...filtered, 'settings'])) as ActiveSection[];
+  }
+
   const isNgoActive =
     session.organizationType === 'ONG_ASSOCIATION' ||
     Boolean(session.ngoRole) ||
@@ -260,7 +282,7 @@ function getAllowedSections(
 
   if (session.ngoRole) {
     if (packNgoExplicitlyDisabled && session.ngoRole !== 'NGO_COUNTRY_DIRECTOR') {
-      return ['dashboard', 'notifications'];
+      return ['dashboard', 'notifications', 'settings'];
     }
     switch (session.ngoRole) {
       case 'NGO_COUNTRY_DIRECTOR':
@@ -277,14 +299,18 @@ function getAllowedSections(
           'hr',
           'missions',
           'reports',
+          'pv',
+          'contracts',
           'workflows',
           'ged',
+          'doc_templates',
           'comms',
           'operations',
           'tasks',
           'planning',
           'org_admin',
           'notifications',
+          'settings',
         ];
       case 'NGO_PROJECT_MANAGER':
         return [
@@ -296,12 +322,16 @@ function getAllowedSections(
           'ngo_partners',
           'missions',
           'reports',
+          'pv',
+          'contracts',
           'workflows',
           'ged',
+          'doc_templates',
           'comms',
           'tasks',
           'planning',
           'notifications',
+          'settings',
         ];
       case 'NGO_FINANCE_ADMIN':
         return [
@@ -313,11 +343,13 @@ function getAllowedSections(
           'missions',
           'workflows',
           'ged',
+          'doc_templates',
           'employees',
           'hr',
           'operations',
           'comms',
           'notifications',
+          'settings',
         ];
       case 'NGO_MEAL':
         return [
@@ -328,20 +360,23 @@ function getAllowedSections(
           'ngo_governance',
           'ged',
           'reports',
+          'pv',
+          'contracts',
           'tasks',
           'planning',
           'notifications',
+          'settings',
         ];
       case 'NGO_FIELD_AGENT':
-        return ['dashboard', 'ngo_field', 'missions', 'ged', 'comms', 'tasks', 'planning', 'notifications'];
+        return ['dashboard', 'ngo_field', 'missions', 'ged', 'comms', 'tasks', 'planning', 'notifications', 'settings'];
       case 'NGO_DONOR':
-        return ['dashboard', 'ngo_portal', 'notifications'];
+        return ['dashboard', 'ngo_portal', 'notifications', 'settings'];
       case 'NGO_PARTNER':
-        return ['dashboard', 'ngo_partners', 'comms', 'notifications'];
+        return ['dashboard', 'ngo_partners', 'comms', 'notifications', 'settings'];
       case 'NGO_BOARD':
-        return ['dashboard', 'ngo_governance', 'comms', 'notifications'];
+        return ['dashboard', 'ngo_governance', 'pv', 'comms', 'notifications', 'settings'];
       case 'NGO_AUDITOR':
-        return ['dashboard', 'ngo_portal', 'ngo_governance', 'notifications'];
+        return ['dashboard', 'ngo_portal', 'ngo_governance', 'notifications', 'settings'];
       case 'NGO_VOLUNTEER':
         return [
           'dashboard',
@@ -352,25 +387,29 @@ function getAllowedSections(
           'tasks',
           'planning',
           'notifications',
+          'settings',
         ];
     }
   }
 
   if (session.space === 'superadmin') {
-    return ['dashboard', 'superadmin', 'tenants'];
+    return ['dashboard', 'superadmin', 'tenants', 'settings'];
   }
   if (session.space === 'learner') {
-    return ['dashboard', 'learner', 'learning', 'intranet', 'planning', 'notifications'];
+    return ['dashboard', 'learner', 'learning', 'intranet', 'planning', 'notifications', 'settings'];
   }
   if (session.space === 'instructor') {
-    return ['dashboard', 'instructor', 'learning', 'marketing', 'intranet', 'planning', 'notifications'];
+    return ['dashboard', 'instructor', 'learning', 'marketing', 'intranet', 'planning', 'notifications', 'settings'];
   }
   if (session.space === 'provider') {
-    return ['dashboard', 'provider', 'learning', 'intranet', 'planning', 'notifications'];
+    return ['dashboard', 'provider', 'learning', 'intranet', 'planning', 'notifications', 'settings'];
+  }
+  if (session.space === 'client') {
+    return ['client', 'settings'];
   }
   if (session.space === 'accounting') {
     if (session.role === 'READ_ONLY') {
-      return ['dashboard', 'accounting', 'crm', 'notifications'];
+      return ['dashboard', 'accounting', 'crm', 'notifications', 'settings'];
     }
     return [
       'dashboard',
@@ -378,8 +417,11 @@ function getAllowedSections(
       'crm',
       'missions',
       'reports',
+      'pv',
+      'contracts',
       'workflows',
       'ged',
+      'doc_templates',
       'learning',
       'employees',
       'hr',
@@ -388,6 +430,7 @@ function getAllowedSections(
       'tasks',
       'planning',
       'notifications',
+      'settings',
     ];
   }
   const ngoOwnerExtras: ActiveSection[] = isNgoActive
@@ -409,8 +452,11 @@ function getAllowedSections(
       'hr',
       'missions',
       'reports',
+      'pv',
+      'contracts',
       'workflows',
       'ged',
+      'doc_templates',
       'learning',
       'comms',
       'operations',
@@ -421,9 +467,8 @@ function getAllowedSections(
       'marketing',
       'accounting',
       'intranet',
-      'events',
-      'training',
       'notifications',
+      'settings',
     ];
   }
   if (session.role === 'DIRECTION') {
@@ -434,8 +479,11 @@ function getAllowedSections(
       'hr',
       'missions',
       'reports',
+      'pv',
+      'contracts',
       'workflows',
       'ged',
+      'doc_templates',
       'learning',
       'comms',
       'operations',
@@ -448,6 +496,7 @@ function getAllowedSections(
       'events',
       'training',
       'notifications',
+      'settings',
     ];
   }
   if (session.role === 'MANAGER') {
@@ -458,8 +507,11 @@ function getAllowedSections(
       'hr',
       'missions',
       'reports',
+      'pv',
+      'contracts',
       'workflows',
       'ged',
+      'doc_templates',
       'learning',
       'comms',
       'operations',
@@ -471,6 +523,7 @@ function getAllowedSections(
       'events',
       'training',
       'notifications',
+      'settings',
     ];
   }
   return [
@@ -478,14 +531,18 @@ function getAllowedSections(
     'hr',
     'missions',
     'reports',
+    'pv',
+    'contracts',
     'workflows',
     'ged',
+    'doc_templates',
     'learning',
     'comms',
     'tasks',
     'planning',
     'intranet',
     'notifications',
+    'settings',
   ];
 }
 
@@ -507,6 +564,7 @@ function ConnexionRouteWrapper({
     spaceParam === 'learner' ||
     spaceParam === 'instructor' ||
     spaceParam === 'provider' ||
+    spaceParam === 'client' ||
     spaceParam === 'superadmin'
       ? spaceParam
       : undefined;
@@ -543,14 +601,38 @@ function AppRouterContent() {
       return null;
     }
   });
-  const [selectedOrgId, setSelectedOrgId] = useState<string>(ORGANIZATIONS[0].id);
+  const [selectedOrgId, setSelectedOrgId] = useState<string>(
+    () => getActiveOrganizationId() || '',
+  );
+  const [saasOrganizations, setSaasOrganizations] = useState<OrganizationOption[] | null>(null);
   const [activeSection, setActiveSection] = useState<ActiveSection>('dashboard');
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
   const [recentNotifications, setRecentNotifications] = useState<NotificationItem[]>([]);
-  const [brandAccentColor, setBrandAccentColor] = useState<string | undefined>(undefined);
-  const [brandCustomName, setBrandCustomName] = useState<string | undefined>(undefined);
-  const [brandLogoUrl, setBrandLogoUrl] = useState<string | undefined>(undefined);
+  const [activeBrandTheme, setActiveBrandTheme] = useState<OrgThemeConfig | null>(null);
+  const [activeUserPrefs, setActiveUserPrefs] = useState<UserSettingsPreferences | null>(null);
   const [orgEnabledModules, setOrgEnabledModules] = useState<string[] | undefined>(undefined);
+  const [pendingTeamsCall, setPendingTeamsCall] = useState<PendingTeamsCallJoinRequest | null>(null);
+  const hydratedUserThemeRef = useRef<string | null>(null);
+  const pendingDefaultLandingRef = useRef<boolean>(false);
+
+  const brandCustomName = activeBrandTheme?.displayName || undefined;
+  const brandLogoUrl = activeBrandTheme?.logoUrl;
+  const brandAccentColor = useMemo(() => {
+    if (activeUserPrefs?.accentPreset === 'custom' && activeUserPrefs.customAccentHex) {
+      return activeUserPrefs.customAccentHex;
+    }
+    if (
+      activeUserPrefs?.accentPreset &&
+      activeUserPrefs.accentPreset !== 'org_default' &&
+      activeUserPrefs.accentPreset !== 'custom'
+    ) {
+      return ACCENT_PRESET_COLORS[activeUserPrefs.accentPreset]?.hex;
+    }
+    if (activeBrandTheme?.useWhiteLabelColors !== false && activeBrandTheme?.primaryColor) {
+      return activeBrandTheme.primaryColor;
+    }
+    return undefined;
+  }, [activeBrandTheme, activeUserPrefs]);
 
   const [showcaseOverview, setShowcaseOverview] = useState<PublicShowcaseOverviewPayload | null>(
     null,
@@ -578,70 +660,143 @@ function AppRouterContent() {
       return;
     }
     const headers = buildAuthHeaders(session.space, false);
-    if (session.space === 'superadmin') {
-      setUnreadNotificationsCount(0);
-      setRecentNotifications([]);
-      try {
-        const meRes = await fetch('/api/superadmin/auth/me', { headers, credentials: 'include' });
-        if (meRes.ok) {
-          const meData = (await meRes.json()) as { user?: { avatarUrl?: string } };
-          if (meData.user && meData.user.avatarUrl !== session.avatarUrl) {
-            setSession((prev) => {
-              if (!prev) return prev;
-              const updated = { ...prev, avatarUrl: meData.user?.avatarUrl };
-              sessionStorage.setItem('tpd_portal_session', JSON.stringify(updated));
-              return updated;
-            });
-          }
-        }
-      } catch {
-        // silent sync
-      }
-      return;
-    }
     const allowed = getAllowedSections(session);
     try {
-      const [notifRes, adminRes, meRes] = await Promise.allSettled([
-        allowed.includes('notifications')
+      const [notifRes, brandRes, settingsRes, meRes, saasCtxRes] = await Promise.allSettled([
+        session.space !== 'superadmin' && allowed.includes('notifications')
           ? fetch('/api/notifications/overview', { headers, credentials: 'include' })
           : Promise.resolve(null),
-        allowed.includes('org_admin')
-          ? fetch('/api/org-admin/overview', { headers, credentials: 'include' })
-          : Promise.resolve(null),
+        fetch('/api/branding/active', { headers, credentials: 'include' }),
+        fetch('/api/settings/overview', { headers, credentials: 'include' }),
         fetch(`/api/${session.space}/auth/me`, { headers, credentials: 'include' }),
+        fetch('/api/saas/context', { headers, credentials: 'include' }),
       ]);
+
+      if (saasCtxRes.status === 'fulfilled' && saasCtxRes.value && saasCtxRes.value.ok) {
+        const ctxData = (await saasCtxRes.value.json()) as {
+          organizations?: Array<{
+            organizationId: string;
+            organizationName: string;
+            organizationType?: string;
+            logoUrl?: string;
+            roleCode?: string;
+          }>;
+          context?: { enabledModules?: string[]; organizationId?: string };
+        };
+        if (Array.isArray(ctxData.organizations) && ctxData.organizations.length > 0) {
+          setSaasOrganizations(
+            ctxData.organizations.map((o) => ({
+              id: o.organizationId,
+              name: o.organizationName,
+              sector: o.roleCode || o.organizationType || 'Organisation',
+              ninea: 'MULTI-TENANT',
+              city: 'Sénégal',
+              logoUrl: o.logoUrl,
+            })),
+          );
+        }
+      }
+
       if (notifRes.status === 'fulfilled' && notifRes.value && notifRes.value.ok) {
         const notifData = (await notifRes.value.json()) as NotificationsOverviewPayload;
         setUnreadNotificationsCount(notifData.unreadCount);
         setRecentNotifications(notifData.notifications.slice(0, 6));
-      } else if (!allowed.includes('notifications')) {
+      } else if (session.space === 'superadmin' || !allowed.includes('notifications')) {
         setUnreadNotificationsCount(0);
         setRecentNotifications([]);
       }
-      if (adminRes.status === 'fulfilled' && adminRes.value && adminRes.value.ok) {
-        const orgData = (await adminRes.value.json()) as OrgAdminOverviewPayload;
-        if (orgData.theme?.primaryColor) {
-          setBrandAccentColor(orgData.theme.primaryColor);
+
+      let resolvedOrgTheme: OrgThemeConfig | null = null;
+      if (brandRes.status === 'fulfilled' && brandRes.value && brandRes.value.ok) {
+        const brandData = (await brandRes.value.json()) as { theme?: OrgThemeConfig };
+        if (brandData.theme) {
+          resolvedOrgTheme = brandData.theme;
+          setActiveBrandTheme(brandData.theme);
+          if (Array.isArray(brandData.theme.enabledModules)) {
+            setOrgEnabledModules(brandData.theme.enabledModules);
+          }
         }
-        if (orgData.theme?.displayName && session.space === 'intranet') {
-          setBrandCustomName(orgData.theme.displayName);
-        }
-        if (Array.isArray(orgData.theme?.enabledModules)) {
-          setOrgEnabledModules(orgData.theme.enabledModules);
-        }
-        setBrandLogoUrl(orgData.theme?.logoUrl);
       }
+
+      if (settingsRes.status === 'fulfilled' && settingsRes.value && settingsRes.value.ok) {
+        const settingsData = (await settingsRes.value.json()) as SettingsOverviewPayload;
+        if (settingsData.whiteLabel && !resolvedOrgTheme) {
+          resolvedOrgTheme = settingsData.whiteLabel;
+          setActiveBrandTheme(settingsData.whiteLabel);
+        }
+        if (settingsData.preferences) {
+          setActiveUserPrefs(settingsData.preferences);
+          if (hydratedUserThemeRef.current !== session.userId) {
+            hydratedUserThemeRef.current = session.userId;
+            const initialMode =
+              settingsData.preferences.themeMode ||
+              resolvedOrgTheme?.defaultThemeMode ||
+              'light';
+            applyShellThemeMode(initialMode);
+          }
+          if (pendingDefaultLandingRef.current) {
+            pendingDefaultLandingRef.current = false;
+            const candidate = settingsData.preferences.defaultLandingSection as ActiveSection | undefined;
+            const updatedAllowed = getAllowedSections(session, resolvedOrgTheme?.enabledModules);
+            if (candidate && updatedAllowed.includes(candidate)) {
+              setActiveSection(candidate);
+            }
+          }
+        }
+      }
+
+      if (meRes.status === 'fulfilled' && meRes.value && (meRes.value.status === 401 || meRes.value.status === 403)) {
+        clearAllSpaceTokens();
+        sessionStorage.removeItem('tpd_portal_session');
+        setActiveOrganizationId(null);
+        setSession(null);
+        return;
+      }
+
       if (meRes.status === 'fulfilled' && meRes.value && meRes.value.ok) {
         const meData = (await meRes.value.json()) as {
-          user?: { avatarUrl?: string; companyLogoUrl?: string };
+          user?: {
+            name?: string;
+            email?: string;
+            role?: string;
+            ngoRole?: AuthSessionSummary['ngoRole'];
+            title?: string;
+            jobTitle?: string;
+            specialty?: string;
+            roleTitle?: string;
+            avatarUrl?: string;
+            companyLogoUrl?: string;
+            accessMode?: 'ROLE_DEFAULT' | 'CUSTOM';
+            customAllowedSections?: string[];
+          };
         };
-        if (meData.user && meData.user.avatarUrl !== session.avatarUrl) {
+        if (meData.user) {
+          const u = meData.user;
+          const nextSubtitle = u.title || u.jobTitle || u.specialty || u.roleTitle;
           setSession((prev) => {
             if (!prev) return prev;
-            const updated = {
+            const changed =
+              u.avatarUrl !== prev.avatarUrl ||
+              (u.companyLogoUrl !== undefined && u.companyLogoUrl !== prev.companyLogoUrl) ||
+              (u.name && u.name !== prev.name) ||
+              (u.email && u.email !== prev.email) ||
+              (u.role && u.role !== prev.role) ||
+              u.ngoRole !== prev.ngoRole ||
+              (nextSubtitle !== undefined && nextSubtitle !== prev.subtitle) ||
+              u.accessMode !== prev.accessMode ||
+              JSON.stringify(u.customAllowedSections || []) !== JSON.stringify(prev.customAllowedSections || []);
+            if (!changed) return prev;
+            const updated: AuthSessionSummary = {
               ...prev,
-              avatarUrl: meData.user?.avatarUrl,
-              companyLogoUrl: meData.user?.companyLogoUrl ?? prev.companyLogoUrl,
+              name: u.name || prev.name,
+              email: u.email || prev.email,
+              role: u.role || prev.role,
+              ngoRole: u.ngoRole,
+              subtitle: nextSubtitle ?? prev.subtitle,
+              avatarUrl: u.avatarUrl,
+              companyLogoUrl: u.companyLogoUrl ?? prev.companyLogoUrl,
+              accessMode: u.accessMode,
+              customAllowedSections: u.customAllowedSections,
             };
             sessionStorage.setItem('tpd_portal_session', JSON.stringify(updated));
             return updated;
@@ -653,18 +808,44 @@ function AppRouterContent() {
     }
   }, [session]);
 
-  const { authReady, firebaseUser, syncWorkspaceNow, signOutFirebase } = useFirebase();
-
   useEffect(() => {
     void fetchShellSync();
   }, [fetchShellSync, activeSection]);
 
   useEffect(() => {
-    if (!session || !authReady || !firebaseUser || !firebaseUser.emailVerified) return;
-    void syncWorkspaceNow(session).then(() => {
-      void fetchShellSync();
+    if (session || typeof window === 'undefined') return;
+    const hasOAuthHash = window.location.hash.includes('access_token=');
+    const hasOAuthQuery =
+      window.location.search.includes('code=') ||
+      window.location.search.includes('error_description=');
+    const hasPendingSpace = (() => {
+      try {
+        return sessionStorage.getItem('tpd_supabase_google_oauth_space') !== null;
+      } catch {
+        return false;
+      }
+    })();
+    if ((hasOAuthHash || hasOAuthQuery || hasPendingSpace) && location.pathname !== '/connexion') {
+      navigate('/connexion', { replace: true });
+    }
+  }, [session, location.pathname, navigate]);
+
+  useEffect(() => {
+    if (!session) {
+      resetRuntimeBrandingDom();
+      return;
+    }
+    const allowed = getAllowedSections(session, orgEnabledModules);
+    const safeSec: ActiveSection = allowed.includes(activeSection)
+      ? activeSection
+      : allowed[0] || 'dashboard';
+    applyRuntimeBrandingAndPrefs({
+      orgTheme: activeBrandTheme,
+      userPrefs: activeUserPrefs,
+      pageTitle: SECTION_META[safeSec]?.title,
+      isAuthenticated: true,
     });
-  }, [session, authReady, firebaseUser, syncWorkspaceNow, fetchShellSync]);
+  }, [session, activeSection, activeBrandTheme, activeUserPrefs, orgEnabledModules]);
 
   const handleMarkAllNotificationsRead = useCallback(async () => {
     if (!session) return;
@@ -720,27 +901,24 @@ function AppRouterContent() {
   );
 
   const personalOrgs = useMemo(() => {
-    if (!session) return ORGANIZATIONS;
-    if (session.space === 'intranet' && session.role === 'OWNER') {
-      return ORGANIZATIONS;
+    if (saasOrganizations && saasOrganizations.length > 0) {
+      return saasOrganizations;
     }
+    if (!session) return [];
     return [
       {
         id: session.organizationId,
         name: session.organizationName,
         subtitle: session.subtitle || session.role,
-        logoUrl:
-          session.companyLogoUrl ||
-          brandLogoUrl ||
-          ORGANIZATIONS.find((o) => o.id === session.organizationId)?.logoUrl,
+        logoUrl: session.companyLogoUrl || brandLogoUrl,
       },
     ];
-  }, [session, brandLogoUrl]);
+  }, [session, brandLogoUrl, saasOrganizations]);
 
   const currentOrg: OrganizationOption = useMemo(() => {
-    if (!session) return ORGANIZATIONS[0];
-    const match = ORGANIZATIONS.find((o) => o.id === selectedOrgId);
-    if (session.space === 'intranet' && session.role === 'OWNER' && match) {
+    if (!session) return EMPTY_ORGANIZATION;
+    const match = (saasOrganizations || []).find((o) => o.id === selectedOrgId);
+    if (match) {
       return match.id === session.organizationId && brandLogoUrl !== undefined
         ? { ...match, logoUrl: brandLogoUrl }
         : match;
@@ -749,41 +927,95 @@ function AppRouterContent() {
       id: session.organizationId,
       name: session.organizationName,
       sector: session.subtitle || session.role,
-      ninea: 'COMPTE PERSONNEL',
-      city: 'Dakar, Sénégal',
+      ninea: 'COMPTE',
+      city: 'Sénégal',
       logoUrl: session.companyLogoUrl || brandLogoUrl,
     };
-  }, [selectedOrgId, session, brandLogoUrl]);
+  }, [selectedOrgId, session, brandLogoUrl, saasOrganizations]);
+
+  const handleSelectOrganization = useCallback(
+    async (orgId: string) => {
+      setSelectedOrgId(orgId);
+      setActiveOrganizationId(orgId);
+      if (!session) return;
+      try {
+        const res = await fetch('/api/saas/auth/switch-organization', {
+          method: 'POST',
+          headers: buildAuthHeaders(session.space, true),
+          credentials: 'include',
+          body: JSON.stringify({ organizationId: orgId }),
+        });
+        if (res.ok) {
+          const payload = (await res.json()) as {
+            organization?: { id: string; name: string; enabledModules?: string[] };
+          };
+          if (payload.organization) {
+            setSession((prev) => {
+              if (!prev) return prev;
+              const updated: AuthSessionSummary = {
+                ...prev,
+                organizationId: payload.organization!.id,
+                organizationName: payload.organization!.name,
+              };
+              sessionStorage.setItem('tpd_portal_session', JSON.stringify(updated));
+              return updated;
+            });
+            if (Array.isArray(payload.organization.enabledModules)) {
+              setOrgEnabledModules(payload.organization.enabledModules);
+            }
+          }
+          void fetchShellSync();
+        }
+      } catch {
+        // silent switch fallback
+      }
+    },
+    [session, fetchShellSync],
+  );
 
   function handleAuthenticated(nextSession: AuthSessionSummary, targetSection?: ActiveSection) {
     sessionStorage.setItem('tpd_portal_session', JSON.stringify(nextSession));
+    const activeOrg = nextSession.organizationId || '';
+    setActiveOrganizationId(activeOrg || null);
+    hydratedUserThemeRef.current = null;
+    pendingDefaultLandingRef.current = !targetSection || targetSection === 'dashboard';
     setSession(nextSession);
-    setSelectedOrgId(nextSession.organizationId || ORGANIZATIONS[0].id);
+    setSelectedOrgId(activeOrg);
     const allowed = getAllowedSections(nextSession);
-    setActiveSection(targetSection && allowed.includes(targetSection) ? targetSection : 'dashboard');
-    setBrandAccentColor(undefined);
-    setBrandCustomName(undefined);
-    setBrandLogoUrl(nextSession.companyLogoUrl);
+    const fallbackSection: ActiveSection = allowed.includes('dashboard')
+      ? 'dashboard'
+      : allowed[0] || 'dashboard';
+    setActiveSection(
+      targetSection && allowed.includes(targetSection) ? targetSection : fallbackSection,
+    );
+    setActiveBrandTheme(null);
+    setActiveUserPrefs(null);
+    setSaasOrganizations(null);
   }
 
   async function handleSignOut() {
     clearAllSpaceTokens();
+    setActiveOrganizationId(null);
+    resetRuntimeBrandingDom();
     await Promise.allSettled([
-      signOutFirebase(),
+      signOutSupabaseBrowser(),
       fetch('/api/intranet/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/accounting/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/learner/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/instructor/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/provider/auth/logout', { method: 'POST', credentials: 'include' }),
+      fetch('/api/client/auth/logout', { method: 'POST', credentials: 'include' }),
       fetch('/api/superadmin/auth/logout', { method: 'POST', credentials: 'include' }),
     ]);
+    hydratedUserThemeRef.current = null;
+    pendingDefaultLandingRef.current = false;
     setSession(null);
+    setSaasOrganizations(null);
     setActiveSection('dashboard');
     setUnreadNotificationsCount(0);
     setRecentNotifications([]);
-    setBrandAccentColor(undefined);
-    setBrandCustomName(undefined);
-    setBrandLogoUrl(undefined);
+    setActiveBrandTheme(null);
+    setActiveUserPrefs(null);
     setOrgEnabledModules(undefined);
     navigate('/connexion');
   }
@@ -795,26 +1027,31 @@ function AppRouterContent() {
 
     const safeSection: ActiveSection = allowedSections.includes(activeSection)
       ? activeSection
-      : 'dashboard';
+      : allowedSections[0] || 'dashboard';
     const meta = SECTION_META[safeSection];
 
     return (
       <PlatformShell
         key={session.userId}
         brandTitle={brandCustomName || session.organizationName}
-        brandSubtitle={session.subtitle || session.role}
-        brandLogoUrl={currentOrg.logoUrl || brandLogoUrl}
+        brandSubtitle={activeBrandTheme?.brandSubtitle?.trim() || session.subtitle || session.role}
+        brandLogoUrl={brandLogoUrl ?? currentOrg.logoUrl}
         organizations={personalOrgs.map((o) => ({
           id: o.id,
-          name: o.name,
-          subtitle: 'subtitle' in o ? o.subtitle : o.sector,
+          name: o.id === session.organizationId && brandCustomName ? brandCustomName : o.name,
+          subtitle:
+            o.id === session.organizationId && activeBrandTheme?.brandSubtitle?.trim()
+              ? activeBrandTheme.brandSubtitle.trim()
+              : 'subtitle' in o
+              ? o.subtitle
+              : o.sector,
           logoUrl:
             o.id === session.organizationId && brandLogoUrl !== undefined
               ? brandLogoUrl
               : o.logoUrl,
         }))}
         selectedOrganizationId={currentOrg.id}
-        onSelectOrganization={setSelectedOrgId}
+        onSelectOrganization={(orgId) => void handleSelectOrganization(orgId)}
         navItems={visibleNavItems}
         activeId={safeSection}
         onSelectNav={(id) => {
@@ -841,7 +1078,13 @@ function AppRouterContent() {
             : undefined
         }
         onOpenVitrine={() => navigate('/')}
+        onOpenSettings={() => setActiveSection('settings')}
         accentColor={brandAccentColor}
+        defaultSidebarCollapsed={activeUserPrefs?.sidebarCollapsedDefault}
+        hidePlatformWatermark={activeBrandTheme?.hidePlatformWatermark}
+        legalEntityName={activeBrandTheme?.legalEntityName}
+        supportEmail={activeBrandTheme?.supportEmail}
+        supportPhone={activeBrandTheme?.supportPhone}
       >
         {safeSection === 'dashboard' && (
           <Dashboard
@@ -920,17 +1163,71 @@ function AppRouterContent() {
           <MissionsModule key={`mis-${session.userId}`} session={session} />
         )}
         {safeSection === 'reports' && (
-          <ReportsModule key={`rpt-${session.userId}`} session={session} organization={currentOrg} />
+          <ReportsModule
+            key={`rpt-${session.userId}`}
+            session={session}
+            organization={currentOrg}
+            onCustomizeTemplates={
+              allowedSections.includes('doc_templates')
+                ? () => setActiveSection('doc_templates')
+                : undefined
+            }
+          />
+        )}
+        {safeSection === 'pv' && (
+          <PvModule key={`pv-${session.userId}`} session={session} organization={currentOrg} />
+        )}
+        {safeSection === 'contracts' && (
+          <ContractsModule key={`ctr-${session.userId}`} session={session} organization={currentOrg} />
+        )}
+        {safeSection === 'doc_templates' && (
+          <DocumentTemplatesModule
+            key={`doctpl-${session.userId}`}
+            session={session}
+            onThemeUpdated={(theme) => {
+              setActiveBrandTheme(theme);
+              if (Array.isArray(theme.enabledModules)) {
+                setOrgEnabledModules(theme.enabledModules);
+              }
+            }}
+          />
         )}
         {safeSection === 'org_admin' && (
           <OrgAdminModule
             key={`org-${session.userId}`}
             session={session}
-            onThemeUpdated={(color, displayName, logoUrl) => {
-              setBrandAccentColor(color);
-              setBrandCustomName(displayName);
-              setBrandLogoUrl(logoUrl);
+            onThemeUpdated={(theme) => {
+              setActiveBrandTheme(theme);
+              if (Array.isArray(theme.enabledModules)) {
+                setOrgEnabledModules(theme.enabledModules);
+              }
             }}
+          />
+        )}
+        {safeSection === 'settings' && (
+          <SettingsModule
+            key={`set-${session.userId}`}
+            session={session}
+            allowedSections={allowedSections}
+            onSessionUpdated={(patch) => {
+              setSession((prev) => {
+                if (!prev) return prev;
+                const updated = { ...prev, ...patch };
+                sessionStorage.setItem('tpd_portal_session', JSON.stringify(updated));
+                return updated;
+              });
+            }}
+            onOrgModulesUpdated={(modules) => setOrgEnabledModules(modules)}
+            onWhiteLabelUpdated={(theme) => {
+              setActiveBrandTheme(theme);
+              if (Array.isArray(theme.enabledModules)) {
+                setOrgEnabledModules(theme.enabledModules);
+              }
+            }}
+            onPreferencesUpdated={(prefs) => setActiveUserPrefs(prefs)}
+            onOpenOrgAdmin={
+              allowedSections.includes('org_admin') ? () => setActiveSection('org_admin') : undefined
+            }
           />
         )}
         {safeSection === 'notifications' && (
@@ -946,14 +1243,29 @@ function AppRouterContent() {
           />
         )}
         {safeSection === 'crm' && (
-          <CrmDocumentsModule key={`crm-${session.userId}`} organization={currentOrg} session={session} />
+          <CrmDocumentsModule
+            key={`crm-${session.userId}`}
+            organization={currentOrg}
+            session={session}
+            onCustomizeTemplates={
+              allowedSections.includes('doc_templates')
+                ? () => setActiveSection('doc_templates')
+                : undefined
+            }
+          />
         )}
         {safeSection === 'marketing' && (
           <MarketingModule key={`mkt-${session.userId}`} session={session} organization={currentOrg} />
         )}
         {safeSection === 'accounting' && <AccountingModule key={`acc-${session.userId}`} />}
         {safeSection === 'intranet' && (
-          <IntranetModule key={`int-${session.userId}`} session={session} organization={currentOrg} />
+          <IntranetModule
+            key={`int-${session.userId}`}
+            session={session}
+            organization={currentOrg}
+            pendingCallToJoin={pendingTeamsCall}
+            onPendingCallHandled={() => setPendingTeamsCall(null)}
+          />
         )}
         {safeSection === 'events' && (
           <EventOrganizerPortalModule key={`ev-${session.userId}`} organization={currentOrg} session={session} />
@@ -964,6 +1276,9 @@ function AppRouterContent() {
         {safeSection === 'learner' && <LearnerPortalModule key={`lrn-${session.userId}`} />}
         {safeSection === 'instructor' && <InstructorPortalModule key={`inst-${session.userId}`} />}
         {safeSection === 'provider' && <ProviderPortalModule key={`prov-${session.userId}`} />}
+        {safeSection === 'client' && (
+          <ClientPortalModule key={`cli-${session.userId}`} session={session} />
+        )}
         {safeSection === 'superadmin' && (
           <SuperadminPortalModule
             key={`sup-${session.userId}`}
@@ -988,6 +1303,14 @@ function AppRouterContent() {
             onNavigateTasks={() => setActiveSection('tasks')}
           />
         )}
+        <TeamsIncomingCallBanner
+          session={session}
+          enabled={allowedSections.includes('intranet') && safeSection !== 'intranet'}
+          onAcceptCall={(req) => {
+            setPendingTeamsCall(req);
+            setActiveSection('intranet');
+          }}
+        />
       </PlatformShell>
     );
   };
@@ -1120,12 +1443,46 @@ function AppRouterContent() {
           />
         }
       />
+      <Route path="/signer/:token" element={<SignatureCeremonyPage />} />
       <Route
         path="/dons"
         element={
           <VitrineLayout session={session}>
             <PublicDonationPage />
           </VitrineLayout>
+        }
+      />
+      <Route
+        path="/paiement-acompte"
+        element={
+          <VitrineLayout session={session}>
+            <PublicDepositPaymentPage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/paiement-acompte/:token"
+        element={
+          <VitrineLayout session={session}>
+            <PublicDepositPaymentPage />
+          </VitrineLayout>
+        }
+      />
+      <Route
+        path="/portail-client"
+        element={
+          session?.space === 'client' ? (
+            <Navigate to="/app" replace />
+          ) : (
+            <LoginScreen
+              initialSpace="client"
+              onBackToVitrine={() => navigate('/')}
+              onAuthenticated={(nextSession, btnTarget) => {
+                handleAuthenticated(nextSession, btnTarget);
+                navigate('/app');
+              }}
+            />
+          )
         }
       />
       <Route

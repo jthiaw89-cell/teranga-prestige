@@ -13,6 +13,7 @@ import {
   Layers,
   ListChecks,
   MapPin,
+  Palette,
   Plane,
   Plus,
   RotateCcw,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildAuthHeaders } from '../lib/authHeaders';
+import { resolveActiveIssuerProfile } from '../lib/commercialDocumentPdf';
 import { exportWorkReportPdf } from '../lib/reportPdfExport';
 import { ProfileAvatar } from './ui/MediaAvatar';
 import type { AuthSessionSummary } from './LoginScreen';
@@ -42,6 +44,7 @@ import type {
 interface Props {
   session: AuthSessionSummary;
   organization?: OrganizationOption;
+  onCustomizeTemplates?: () => void;
 }
 
 type ReportsTab = 'list' | 'editor' | 'templates';
@@ -194,7 +197,11 @@ function computeDraftCompleteness(d: DraftFormState): { pct: number; words: numb
   return { pct, words: full ? full.split(/\s+/).filter(Boolean).length : 0 };
 }
 
-export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
+export const ReportsModule: React.FC<Props> = ({
+  session,
+  organization,
+  onCustomizeTemplates,
+}) => {
   const [data, setData] = useState<WorkReportsOverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -599,7 +606,10 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
     }
   }
 
-  const orgName = organization?.name || session.organizationName || 'Teranga Prestige Digital';
+  const issuer = resolveActiveIssuerProfile();
+  const orgName = issuer.isWhiteLabel
+    ? issuer.nomCommercial
+    : organization?.name || session.organizationName || issuer.nomCommercial;
 
   return (
     <div className="space-y-5">
@@ -629,6 +639,16 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onCustomizeTemplates && (
+            <button
+              type="button"
+              onClick={onCustomizeTemplates}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+            >
+              <Palette className="w-3.5 h-3.5" />
+              Modèle &amp; Logo PDF
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleStartNewReport('RAPPORT_MISSION')}
@@ -1806,7 +1826,7 @@ export const ReportsModule: React.FC<Props> = ({ session, organization }) => {
 
             {/* Live Structured Document Preview */}
             {showLivePreview && (
-              <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden h-fit sticky top-4">
+              <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden h-fit sticky top-20 lg:top-24">
                 <div className="bg-slate-900 text-white p-4 border-b-2 border-emerald-500">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
                     {TYPE_META[draft.type].label}
